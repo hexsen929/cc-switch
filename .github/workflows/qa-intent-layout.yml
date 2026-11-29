@@ -1,0 +1,35 @@
+name: Intent layout preview
+on:
+  push:
+    branches: [codex/qa-intent-layout-152]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/layout-tools" --no-package-lock --ignore-scripts playwright-core@1.55.0
+          if ! fc-list :lang=zh | grep -q .; then sudo apt-get update -qq && sudo apt-get install -y fonts-noto-cjk; fi
+      - name: Measure real editor
+        run: |
+          pnpm exec vite --host 127.0.0.1 > "$RUNNER_TEMP/qa-vite.log" 2>&1 &
+          dev_pid=$!
+          trap 'kill "$dev_pid" 2>/dev/null || true' EXIT
+          for i in {1..45}; do curl -fsS http://127.0.0.1:3000/qa-intent.html -o /dev/null && break; sleep 1; done
+          QA_PW="$RUNNER_TEMP/layout-tools/node_modules/playwright-core" QA_CHROME="$(command -v google-chrome)" node qa-layout.cjs || { tail -60 "$RUNNER_TEMP/qa-vite.log"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: intent-layout-evidence
+          path: ui-evidence/
+          retention-days: 7
