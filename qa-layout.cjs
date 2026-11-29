@@ -6,7 +6,7 @@ const {chromium} = require(process.env.QA_PW);
  const results=[], failures=[]; fs.mkdirSync('ui-evidence',{recursive:true});
  try {
   for(const [w,theme] of [[360,'compact'],[600,'compact'],[940,'compact'],[600,'comfortable-dark']]){
-   const page=await browser.newPage({viewport:{width:w+32,height:1160},deviceScaleFactor:1});
+   const page=await browser.newPage({viewport:{width:w+66,height:1160},deviceScaleFactor:1});
    const errors=[];page.on('pageerror',e=>errors.push(e.message));
    const name='intent-'+w+'-'+theme;
    try{
@@ -28,7 +28,7 @@ const {chromium} = require(process.env.QA_PW);
       }).map(e=>[e.tagName,e.className,e.getAttribute('role'),Math.round(e.getBoundingClientRect().x),Math.round(e.getBoundingClientRect().right)])};
     });
     console.log('geometry',name,JSON.stringify(overflow), 'input', m.width);
-    if(overflow.scroll>overflow.width+1)failures.push(name+' horizontal overflow '+JSON.stringify(overflow));
+    if(overflow.scroll>overflow.width+1 || overflow.page>overflow.viewport+1 || overflow.offenders.length)failures.push(name+' horizontal overflow '+JSON.stringify(overflow));
     await row.locator('.intent-model-fetch').focus();await page.keyboard.press('Enter');
     const choice=page.getByRole('option',{name:'selected-test-model'});await choice.waitFor();await choice.click();
     assert.equal(await row.locator('input').inputValue(),'selected-test-model');

@@ -33,5 +33,8 @@ mockIPC((cmd) => {
 });
 await i18nReady; await i18n.changeLanguage("zh");
 const root=document.querySelector("#root") as HTMLElement;
-root.style.width = width+"px"; root.style.margin = "16px auto"; root.style.padding = "0";
+// Match the border and p-5 gutter of the actual card in RoutingSection.
+// Width in the test is the space available to the editor inside that card.
+root.style.width = (width+42)+"px"; root.style.margin = "12px auto";
+root.className="min-w-0 space-y-4 rounded-panel border border-border bg-surface p-5";
 createRoot(root).render(<QueryClientProvider client={queryClient}><IntentRoutingPanel appType="claude"/></QueryClientProvider>);
