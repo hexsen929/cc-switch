@@ -5467,7 +5467,7 @@ mod bookkeeping {
         );
         assert!(requests[1].get("temperature").is_none(), "{}", requests[1]);
         for request in requests.iter() {
-            assert!(!request.to_string().contains("retry-fixture@example.com"));
+            assert!(!request.to_string().contains("merge-check"));
         }
         let mut first_without_rejected_field = requests[0].clone();
         first_without_rejected_field
