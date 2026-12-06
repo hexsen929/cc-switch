@@ -1106,7 +1106,12 @@
           "xfce4Terminal": "Xfce4 Terminal",
           "alacritty": "Alacritty",
           "kitty": "Kitty",
-          "ghostty": "Ghostty"
+          "ghostty": "Ghostty",
+          "ptyxis": "Ptyxis",
+          "gnomeConsole": "GNOME Console",
+          "terminator": "Terminator",
+          "wezterm": "WezTerm",
+          "foot": "foot"
         }
       },
       "rexHelp": "Automatically detects Rex Beta.app or Rex Beta 中文.app and uses its bundled CLI. Renaming the Chinese app or deleting the English app needs no PATH setup. For automatic switching to new sessions, enable Settings → Rex Server → Remote Control in Rex; otherwise select the running CC-Switch session in its sidebar."
@@ -2447,6 +2452,9 @@
     "reasoningModeHint": "Aktivieren, wenn die Upstream-Chat-API das Denken ein- und ausschalten kann. Kimi, GLM und Qwen können das in der Regel.",
     "reasoningEffortToggle": "Unterstützt Reasoning-Aufwand",
     "reasoningEffortHint": "Aktivieren, wenn der Upstream Denktiefe wie low/high/max unterstützt. Aktiviert auch den Denkmodus und ordnet das reasoning.effort von Codex dem Upstream-Chat-Parameter zu.",
+    "thinkingParamLabel": "Feld für den Denkschalter",
+    "thinkingParamHint": "Das Anfragefeld, mit dem dem Upstream mitgeteilt wird, ob das Denken ein- oder ausgeschaltet ist. Wählen Sie „Nicht senden“, wenn der Upstream nur reasoning_effort akzeptiert und ein thinking-Feld ablehnt.",
+    "thinkingParamNone": "Nicht senden",
     "reasoningGroupTitle": "Reasoning-Fähigkeit",
     "keyFieldsHint": "Endpunkt, Schlüssel, Modell, Reasoning-Aufwand, Kontextfenster und Kompatibilitätsschalter folgen dem Anbieter; alles andere ist eine globale Codex-Einstellung, die nach dem Speichern für jeden Anbieter gilt.",
     "inactiveFieldsHint": "Von einer älteren Version in diesem Anbieter gespeichert; beim Wechseln werden sie nicht mehr angewendet. Klicken Sie auf einen Eintrag, um sein TOML zu kopieren und oben einzufügen, falls Sie es brauchen.",
