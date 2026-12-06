@@ -27,6 +27,7 @@ import { KNOWN_APP_TYPES, type AppTypeFilter } from "@/types/usage";
 import type { EnvConflict } from "@/types/env";
 import type { SubscriptionQuota } from "@/types/subscription";
 import {
+  invalidateAgyLoginCaches,
   invalidateClaudeOfficialLoginCaches,
   invalidateGrokCliLoginCaches,
 } from "@/lib/query/subscription";
@@ -267,6 +268,7 @@ function App() {
   const [providerSearchOpen, setProviderSearchOpen] = useState(false);
   const [connectionStatusSlot, setConnectionStatusSlot] =
     useState<HTMLDivElement | null>(null);
+  const isQoder = activeApp === "qoder";
   useEffect(() => {
     setProviderSearchOpen(false);
   }, [activeApp, currentView]);
@@ -488,7 +490,7 @@ function App() {
   // Copilot CLI 的自带模型卡同理：「添加」只写进 providers.json，默认模型在 copilot 里用 /model 选
   const handleAddNativeProvider = async (
     provider: Provider,
-    app: "kimi" | "copilot",
+    app: "kimi" | "copilot" | "qoder",
   ) => {
     try {
       await providersApi.addToLiveConfig(provider.id, app);
@@ -567,6 +569,12 @@ function App() {
             if (event.appType === "claude") {
               // 托盘切卡、应用项目同样可能把默认登录收成新账号
               await invalidateClaudeOfficialLoginCaches(queryClient);
+            }
+            if (event.appType === "agy") {
+              // 托盘切卡同样可能切换 Antigravity 网关或绑定账号；只等快速的登录状态，额度后台异步刷新
+              await invalidateAgyLoginCaches(queryClient, {
+                awaitQuota: false,
+              });
             }
             if (event.appType === "grokbuild") {
               // 托盘切卡同样可能把 Grok CLI 原登录收成新账号、换成绑定的号
@@ -1574,6 +1582,7 @@ function App() {
             activeApp !== "dsh" &&
             activeApp !== "kimi" &&
             activeApp !== "workbuddy" &&
+            !isQoder &&
             (settingsData?.showProfileSwitcher ?? false) && (
               <ProfileSwitcher activeApp={activeApp} />
             )}
@@ -1610,6 +1619,7 @@ function App() {
             <Button
               variant="solid"
               size="regular"
+              data-tour="add-provider"
               onClick={() => openAddProvider(currentModeView)}
             >
               <Plus className="h-4 w-4" />
@@ -1736,7 +1746,9 @@ function App() {
             onSwitch={(provider) =>
               void (appHas(activeApp, "piFamily")
                 ? handleEnablePiProvider(provider, activeApp)
-                : activeApp === "kimi" || activeApp === "copilot"
+                : activeApp === "kimi" ||
+                    activeApp === "copilot" ||
+                    activeApp === "qoder"
                   ? handleAddNativeProvider(provider, activeApp)
                   : switchProvider(provider))
             }
@@ -1752,7 +1764,9 @@ function App() {
               activeApp === "opencode" ? handleDisableOmoSlim : undefined
             }
             onSetAsDefault={
-              activeApp === "openclaw" || activeApp === "opencode"
+              activeApp === "openclaw" ||
+              activeApp === "opencode" ||
+              activeApp === "qoder"
                 ? (provider, modelId) =>
                     void setAsDefaultModel(provider, modelId)
                 : activeApp === "hermes" || activeApp === "kimi"
@@ -1861,7 +1875,11 @@ function App() {
                   </Badge>
                 </>
               }
-              actions={<RefreshAllQuotaButton />}
+              actions={
+                <span data-tour="auth-refresh" className="inline-flex">
+                  <RefreshAllQuotaButton />
+                </span>
+              }
             />
             <div
               id="main-content"
@@ -2107,7 +2125,18 @@ function App() {
       />
 
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      <FirstRunNoticeDialog
+        onBeforeOpen={() => {
+          // 教程要圈的元素都在供应商页上：从设置 → 关于重新打开时先回到这一页
+          closeProviderPanels();
+          setCurrentView("providers");
+        }}
+        onNavigatePage={(page) => {
+          closeProviderPanels();
+          if (page === "usage") setUsageAppFilter("all");
+          setCurrentView(page);
+        }}
+      />
       <NewLayoutDialog />
       <WhatsNewNotice />
     </WindowControlsContext.Provider>

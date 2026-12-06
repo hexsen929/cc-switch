@@ -27,6 +27,7 @@ describe("appConfig provider lifecycle", () => {
     "omp",
     "copilot",
     "workbuddy",
+    "qoder",
   ])("classifies %s as additive", (appId) => {
     expect(isAdditiveAppId(appId)).toBe(true);
   });
@@ -53,6 +54,21 @@ describe("Antigravity capabilities", () => {
     expect(APP_IDS_WITH.prompts).toContain("agy");
     expect(promptAppOf("agy")).toBe("agy");
     expect(promptFileName("agy")).toBe("AGENTS.md");
+  });
+});
+
+describe("Qoder capabilities", () => {
+  it("keeps native resources additive without enabling fork routing or Profiles", () => {
+    expect(isAdditiveAppId("qoder")).toBe(true);
+    expect(SKILLS_APP_IDS).toContain("qoder");
+    expect(MCP_APP_IDS).toContain("qoder");
+    expect(APP_IDS_WITH.prompts).toContain("qoder");
+    expect(promptAppOf("qoder")).toBe("qoder");
+    expect(promptFileName("qoder")).toBe("AGENTS.md");
+    expect(isProxyAppId("qoder")).toBe(false);
+    expect(isModeAppId("qoder")).toBe(false);
+    expect(isStackAppId("qoder")).toBe(false);
+    expect(APP_PROFILE_SCOPE.qoder).toBeUndefined();
   });
 });
 

@@ -235,24 +235,24 @@ impl RequestContext {
             optimizer_config,
             copilot_optimizer_config,
             privacy_filter_config,
-            current_provider,
+            (current_provider, queue),
             stack_mode,
         ) = state
             .db
             .run_blocking(move |db| {
+                let stack_mode = check_stack && crate::mode::stack::stack_mode_now(&app);
+                let providers = if needs_route {
+                    crate::mode::current::routing_providers(db, &app, check_stack && !stack_mode)?
+                } else {
+                    (None, Vec::new())
+                };
                 Ok((
                     db.get_rectifier_config().unwrap_or_default(),
                     db.get_optimizer_config().unwrap_or_default(),
                     db.get_copilot_optimizer_config().unwrap_or_default(),
                     db.get_privacy_filter_config().unwrap_or_default(),
-                    if needs_route {
-                        crate::mode::current::provider_in_use(db, &app)
-                            .ok()
-                            .flatten()
-                    } else {
-                        None
-                    },
-                    check_stack && crate::mode::stack::stack_mode_now(&app),
+                    providers,
+                    stack_mode,
                 ))
             })
             .await
@@ -461,9 +461,10 @@ impl RequestContext {
                     };
                     let mut selected = state
                         .provider_router
-                        .select_providers_explained(
+                        .select_providers_from_snapshot(
                             &app_type,
                             routing_current,
+                            queue,
                             app_config.auto_failover_enabled,
                             sticky_session,
                             |p, reason| {

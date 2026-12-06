@@ -35,6 +35,7 @@ fn commits_with_db(app: &AppType) -> bool {
             | AppType::Codebuddy
             | AppType::WorkBuddy
             | AppType::ZCode
+            | AppType::Qoder
     )
 }
 
@@ -172,14 +173,25 @@ impl McpService {
                 save_with_pi()
             }
         };
+        let save_with_qoder = || {
+            if server.apps.qoder || prev_apps.qoder {
+                mcp::qoder::sync_and_commit(
+                    &server.id,
+                    server.apps.qoder.then_some(&server.server),
+                    save_with_zcode,
+                )
+            } else {
+                save_with_zcode()
+            }
+        };
         if server.apps.mcode || prev_apps.mcode {
             mcp::mcode::sync_and_commit(
                 &server.id,
                 server.apps.mcode.then_some(&server.server),
-                save_with_zcode,
+                save_with_qoder,
             )?;
         } else {
-            save_with_zcode()?;
+            save_with_qoder()?;
         }
 
         // 全局开关只改基线：当前供应商的额外启用/禁用仍然生效。
@@ -271,10 +283,17 @@ impl McpService {
                     delete_with_pi()
                 }
             };
+            let delete_with_qoder = || {
+                if server.apps.qoder {
+                    mcp::qoder::sync_and_commit(id, None, delete_with_zcode)
+                } else {
+                    delete_with_zcode()
+                }
+            };
             if server.apps.mcode {
-                mcp::mcode::sync_and_commit(id, None, delete_with_zcode)?;
+                mcp::mcode::sync_and_commit(id, None, delete_with_qoder)?;
             } else {
-                delete_with_zcode()?;
+                delete_with_qoder()?;
             }
             // A false agy flag carries no ownership history. Even an identical disabled
             // native entry may belong to the user; leave it intact without proof of ownership.
@@ -345,6 +364,8 @@ impl McpService {
                     mcp::mcode::sync_and_commit(server_id, spec, commit)?;
                 } else if app == AppType::ZCode {
                     mcp::zcode::sync_and_commit(server_id, spec, commit)?;
+                } else if app == AppType::Qoder {
+                    mcp::qoder::sync_and_commit(server_id, spec, commit)?;
                 } else if app == AppType::Omp {
                     mcp::omp::sync_and_commit(
                         server_id,
@@ -461,6 +482,7 @@ impl McpService {
             AppType::WorkBuddy => mcp::workbuddy::sync(&server.id, Some(&server.server))?,
             AppType::Codebuddy => mcp::codebuddy::sync(&server.id, Some(&server.server))?,
             AppType::ZCode => mcp::sync_single_server_to_zcode(&server.id, &server.server)?,
+            AppType::Qoder => mcp::qoder::sync(&server.id, Some(&server.server))?,
         }
         Ok(())
     }
@@ -529,6 +551,7 @@ impl McpService {
             AppType::WorkBuddy => mcp::workbuddy::sync(id, None)?,
             AppType::Codebuddy => mcp::codebuddy::sync(id, None)?,
             AppType::ZCode => mcp::remove_server_from_zcode(id)?,
+            AppType::Qoder => mcp::qoder::sync(id, None)?,
         }
         Ok(())
     }
@@ -750,6 +773,7 @@ impl McpService {
             AppType::Omp => return mcp::omp::import(state),
             AppType::Copilot => return mcp::copilot::import(state),
             AppType::Codebuddy => return mcp::codebuddy::import(state),
+            AppType::Qoder => return mcp::qoder::import(state),
             AppType::ClaudeDesktop | AppType::OpenClaw => return Ok(0),
         };
 
@@ -815,6 +839,7 @@ impl McpService {
             AppType::Omp,
             AppType::Copilot,
             AppType::ZCode,
+            AppType::Qoder,
         ] {
             match Self::import_from_app(state, &app) {
                 Ok(count) => total += count,

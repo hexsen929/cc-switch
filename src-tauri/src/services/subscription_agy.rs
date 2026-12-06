@@ -214,6 +214,9 @@ pub(crate) async fn gateway_in_use() -> bool {
 /// 并在 Windows 上对原生 `.exe` 清空 `PATH` 与当前目录回退以防拉起外部控制台子进程。
 fn build_usage_command(bin: &std::path::Path) -> tokio::process::Command {
     let mut command = crate::agy_config::background_command(bin);
+    if let Some(dir) = crate::agy_config::override_root_dir() {
+        command.arg(format!("--gemini_dir={}", dir.display()));
+    }
     command
         .args(["--print", "/usage", "--output-format", "json"])
         // 只问官方登录：GUI 进程里残留的 Key 会让 agy 改走 Key 模式。
@@ -222,6 +225,17 @@ fn build_usage_command(bin: &std::path::Path) -> tokio::process::Command {
     crate::agy_config::apply_neutral_current_dir(&mut command);
     crate::agy_config::isolate_windows_background_exe(&mut command, bin);
     command
+}
+
+fn uses_file_token_storage(is_set: impl FnMut(&str) -> bool) -> bool {
+    [
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    ]
+    .into_iter()
+    .any(is_set)
 }
 
 fn keychain_quota_failure(read: Result<Option<String>, AppError>) -> Option<SubscriptionQuota> {
@@ -277,9 +291,10 @@ pub(crate) async fn get_agy_subscription_quota() -> Result<SubscriptionQuota, St
         return Ok(SubscriptionQuota::not_found(TOOL));
     };
     // 查额度是后台操作，缺少可用的钥匙串凭据时别让 agy 回退到交互式登录。
-    // 显式选择 ADC 的 CLI 不依赖这个钥匙串条目。
+    // ADC 和文件凭据模式不依赖这个钥匙串条目。
     if keychain::supported()
         && !std::env::var("AGY_ADC_AUTH").is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+        && !uses_file_token_storage(|name| std::env::var_os(name).is_some())
     {
         let failure =
             tokio::task::spawn_blocking(|| keychain_quota_failure(SystemKeychain::agy().read()))
@@ -357,6 +372,19 @@ fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_or_explicit_file_storage_skips_keychain_precheck() {
+        assert!(!uses_file_token_storage(|_| false));
+        for name in [
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "SSH_TTY",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        ] {
+            assert!(uses_file_token_storage(|candidate| candidate == name));
+        }
+    }
 
     #[test]
     fn quota_requires_a_usable_local_login() {

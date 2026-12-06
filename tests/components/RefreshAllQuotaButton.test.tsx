@@ -8,8 +8,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
 
+const markDshForceRefreshMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@/components/providers/DshAccount", () => ({
   DSH_ACCOUNT_STATUS_KEY: ["dsh-account-status"],
+  markDshForceRefresh: markDshForceRefreshMock,
 }));
 
 vi.mock("react-i18next", () => ({
@@ -97,6 +100,7 @@ describe("RefreshAllQuotaButton", () => {
       probe.queryFn.mockClear();
     }
     expect(manualRow).not.toHaveBeenCalled();
+    expect(markDshForceRefreshMock).not.toHaveBeenCalled();
 
     fireEvent.click(button);
     await waitFor(() => {
@@ -105,6 +109,7 @@ describe("RefreshAllQuotaButton", () => {
       }
       expect(manualRow).toHaveBeenCalledTimes(1);
     });
+    expect(markDshForceRefreshMock).toHaveBeenCalledTimes(1);
     for (const probe of unrelated) {
       expect(probe.queryFn).not.toHaveBeenCalled();
     }

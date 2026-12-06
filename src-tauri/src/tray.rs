@@ -38,7 +38,8 @@ pub const TRAY_ID: &str = "cc-switch";
 /// 进托盘的应用，顺序默认和侧栏一致（`APP_IDS`）；实际显示哪些、什么顺序看
 /// [`shown_tray_apps`]。累加式应用没有「当前供应商」，子菜单见 [`TrayMode::Additive`]；
 /// Antigravity 沿用供应商卡片切换。
-pub const TRAY_APPS: [AppType; AppType::ALL.len()] = AppType::ALL;
+pub static TRAY_APPS: std::sync::LazyLock<Vec<AppType>> =
+    std::sync::LazyLock::new(|| AppType::ALL.into_iter().collect());
 
 /// 托盘实际显示的应用：应用页里没隐藏的，按应用页排的顺序（`appOrder`）。
 fn shown_tray_apps(settings: &crate::settings::AppSettings) -> Vec<AppType> {
@@ -197,7 +198,7 @@ fn map_locale_to_tray_language(locale: &str) -> &'static str {
 }
 
 /// 读取系统区域并映射为托盘语言码；取不到区域时回退到 `zh`。
-fn detect_system_tray_language() -> &'static str {
+pub(crate) fn detect_system_tray_language() -> &'static str {
     sys_locale::get_locale()
         .as_deref()
         .map(map_locale_to_tray_language)
@@ -1856,6 +1857,8 @@ fn provider_opens_app(app: &AppType, provider: &Provider) -> bool {
         }
         AppType::WorkBuddy => crate::workbuddy_config::is_official_provider(provider),
         AppType::Codebuddy => crate::codebuddy_config::is_official_provider(provider),
+        // Qoder 官方账号卡：换号要经授权中心，点了跳到应用页
+        AppType::Qoder => crate::services::provider::qoder::is_official(provider),
         _ => false,
     }
 }
@@ -1898,6 +1901,9 @@ fn added_provider_ids(
             crate::omp_config::get_providers().map(|providers| providers.keys().cloned().collect())
         }
         AppType::ZCode => crate::zcode_config::get_providers()
+            .map(|providers| providers.keys().cloned().collect()),
+        // 两个版本共用卡片，按当前版本的 settings.json 现算
+        AppType::Qoder => crate::qoder_models::providers(crate::qoder_config::current_edition())
             .map(|providers| providers.keys().cloned().collect()),
         // 原生配置应用：标记跟着写入一起提交，不用读客户端文件。
         _ => Ok(rows
@@ -1959,6 +1965,12 @@ fn collect_app_snapshot(
 ) -> Result<AppSnapshot, AppError> {
     // 读不出来的行不进托盘（没有能切换的内容），也不拖垮整个菜单。
     let rows = app_state.db.get_provider_rows(app)?.readable;
+    // 另一个版本收录的 Qoder 账号卡不显示（同主界面）
+    let rows = if *app == AppType::Qoder {
+        crate::services::provider::qoder::without_hidden_accounts(rows)
+    } else {
+        rows
+    };
     let providers: Vec<ProviderEntry> = sort_providers(&rows)
         .into_iter()
         .map(|(_, provider)| provider_entry(app, provider, accounts))
@@ -3723,6 +3735,7 @@ pub(crate) fn reveal_main_window(window: &tauri::WebviewWindow, _source: &'stati
     #[cfg(target_os = "windows")]
     let _ = window.set_skip_taskbar(false);
     let _ = window.unminimize();
+    #[cfg(not(target_os = "linux"))]
     crate::window_fit::fit_to_work_area(window);
     let _ = window.show();
     let _ = window.set_focus();

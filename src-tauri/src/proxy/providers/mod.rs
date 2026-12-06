@@ -51,6 +51,7 @@ pub mod transform_codex_responses_namespace;
 pub mod transform_codex_responses_reorder;
 pub mod transform_codex_responses_xai_sanitize;
 pub mod transform_gemini;
+pub mod transform_native_responses;
 pub mod transform_responses;
 pub mod xai_oauth_auth;
 
@@ -146,7 +147,7 @@ pub fn get_adapter(app_type: &AppType) -> Option<Box<dyn ProviderAdapter>> {
         | AppType::Copilot
         | AppType::WorkBuddy
         | AppType::Codebuddy => return None,
-        AppType::ZCode => return None,
+        AppType::ZCode | AppType::Qoder => return None,
     })
 }
 

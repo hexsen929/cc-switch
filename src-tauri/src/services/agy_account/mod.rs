@@ -80,8 +80,6 @@ struct AccountData {
     email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    picture: Option<String>,
     /// agy 钥匙串里那份 JSON 原样保存（以后 agy 新增的字段也跟着走）
     credential: Value,
     authenticated_at: i64,
@@ -118,7 +116,6 @@ pub struct AgyAccount {
     pub id: String,
     pub email: Option<String>,
     pub name: Option<String>,
-    pub picture: Option<String>,
     pub authenticated_at: i64,
     pub requires_reauth: bool,
 }
@@ -142,7 +139,6 @@ impl From<&AccountData> for AgyAccount {
             id: data.sub.clone(),
             email: data.email.clone(),
             name: data.name.clone(),
-            picture: data.picture.clone(),
             authenticated_at: data.authenticated_at,
             requires_reauth: data.requires_reauth,
         }
@@ -1187,10 +1183,9 @@ fn absorb(
             existing.requires_reauth = false;
             changed = true;
         }
-        // 续期后的 id_token 不带名字和头像，有新值才更新
+        // 续期后的 id_token 不带名字，有新值才更新
         changed |= fill(&mut existing.email, claims.email);
         changed |= fill(&mut existing.name, claims.name);
-        changed |= fill(&mut existing.picture, claims.picture);
         return (Some(sub), changed);
     }
     let dismissed = store.dismissed.contains(&sub);
@@ -1270,7 +1265,6 @@ fn upsert(
             sub: sub.clone(),
             email: None,
             name: None,
-            picture: None,
             credential: Value::Null,
             authenticated_at: now,
             requires_reauth: false,
@@ -1281,7 +1275,6 @@ fn upsert(
     entry.authenticated_at = now;
     fill(&mut entry.email, claims.email.clone());
     fill(&mut entry.name, claims.name.clone());
-    fill(&mut entry.picture, claims.picture.clone());
     AgyAccount::from(&*entry)
 }
 
@@ -1379,7 +1372,6 @@ fn match_stored(store: &StoreFile, credential: &Value) -> Option<identity::Ident
             sub: Some(account.sub.clone()),
             email: email.or_else(|| account.email.clone()),
             name: None,
-            picture: None,
         });
     }
     let email = email?;
@@ -1391,7 +1383,6 @@ fn match_stored(store: &StoreFile, credential: &Value) -> Option<identity::Ident
         sub: Some(sub.clone()),
         email: Some(stored_email.clone()),
         name: None,
-        picture: None,
     })
 }
 
@@ -1419,7 +1410,6 @@ fn identify(store: &StoreFile, credential: &Value) -> Option<identity::IdentityC
             sub: Some(identity::email_account_id(&email)),
             email: Some(email),
             name: None,
-            picture: None,
         }),
     }
 }

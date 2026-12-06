@@ -164,6 +164,7 @@ impl SkillService {
                     | AppType::Copilot
                     | AppType::WorkBuddy
                     | AppType::Codebuddy
+                    | AppType::Qoder
             ) && !skill.apps.is_enabled_for(&app)
             {
                 continue;

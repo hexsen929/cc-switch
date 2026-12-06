@@ -240,16 +240,54 @@ fn open_block_stop_events(
     events
 }
 
-/// Convert upstream chunks incrementally before the public usage-backfill buffer.
-fn create_anthropic_sse_stream_inner<E: std::error::Error + Send + 'static>(
+/// Sends each `content_block_stop` frame together with the next frame of a
+/// converted Anthropic SSE stream instead of on its own.
+///
+/// OpenAI-style upstreams report usage only when the response completes, so a
+/// converted stream opens with a zero-usage `message_start` and carries the
+/// real usage on its terminal `message_delta`. Claude Code records a content
+/// block in its transcript when the block's stop arrives and copies the
+/// `message_delta` usage only onto records it has not written yet. Because
+/// upstreams can take a while to send their terminal event after the last
+/// item, the last block was usually recorded with zero usage. Native Anthropic
+/// streams send `message_delta` right after the last stop; holding stops until
+/// the next frame restores that. Earlier stops go out as soon as the next
+/// block starts. No frame is dropped or reordered.
+pub(crate) fn hold_block_stops_until_next_event(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    async_stream::stream! {
+        tokio::pin!(stream);
+        let mut held_stops: Vec<Bytes> = Vec::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(frame) if frame.starts_with(b"event: content_block_stop\n") => {
+                    held_stops.push(frame);
+                }
+                item => {
+                    for stop in held_stops.drain(..) {
+                        yield Ok(stop);
+                    }
+                    yield item;
+                }
+            }
+        }
+        for stop in held_stops {
+            yield Ok(stop);
+        }
+    }
+}
+
+/// 创建 Anthropic SSE 流
+pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    // Inner generator: emits Anthropic SSE in real time as upstream Chat
-    // Completions chunks arrive. Note that for many OpenAI-compatible
-    // providers (e.g. cyhgyl.filegear-sg.me, generic OpenAI), `usage` only
-    // arrives in the FINAL chunk (with `stream_options.include_usage=true`),
-    // so the `message_start` it emits has zeroed input/cache tokens. The
-    // public wrapper back-fills those from message_delta.
+    hold_block_stops_until_next_event(convert_openai_sse_stream(stream))
+}
+
+fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let mut sse = SseBuffer::new();
         let mut message_id = None;
@@ -855,137 +893,6 @@ fn create_anthropic_sse_stream_inner<E: std::error::Error + Send + 'static>(
                 log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop (at stream end)");
                 yield Ok(Bytes::from(sse_data));
             }
-        }
-    }
-}
-
-/// 创建 Anthropic SSE 流：完整缓冲后回填输入/缓存 usage，再按原顺序下发。
-pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
-    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    let inner = create_anthropic_sse_stream_inner(stream);
-
-    // Outer wrapper: buffers all Anthropic SSE events from `inner`, then
-    // back-fills `message_start.usage` with real input/cache token counts
-    // taken from the final `message_delta.usage` before flushing.
-    //
-    // Why this exists: OpenAI Chat Completions only ships token usage in the
-    // final chunk (when `stream_options.include_usage=true`), but the
-    // Anthropic streaming protocol requires `input_tokens` (and cache
-    // fields) to live on `message_start`. The Anthropic SDK used by Claude
-    // Code only updates `output_tokens` from `message_delta`, so leaving
-    // `message_start.usage` at zero causes the transcript JSONL to record
-    // 0 tokens, which makes ccline show "0 tokens" for users on Chat
-    // Completions bridges (e.g. api.cyhgyl.filegear-sg.me, generic OpenAI).
-    //
-    // Trade-off: live streaming UX is replaced by a single flush at upstream
-    // completion, in exchange for correct usage reporting.
-    async_stream::stream! {
-        let inner = crate::proxy::sse::bounded_sse_chunks(inner);
-        tokio::pin!(inner);
-        let mut sse = SseBuffer::new();
-        let mut events: Vec<(String, Value)> = Vec::new();
-        let mut final_usage: Option<Value> = None;
-
-        while let Some(item) = inner.next().await {
-            match item {
-                Ok(bytes) => {
-                    if let Err(error) = sse.push_bytes(&bytes) {
-                        yield Err(error);
-                        return;
-                    }
-                    while let Some(block) = sse.next_block() {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-                        let mut event_type: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(evt) = strip_sse_field(line, "event") {
-                                event_type = Some(evt.trim().to_string());
-                            } else if let Some(d) = strip_sse_field(line, "data") {
-                                data_parts.push(d.to_string());
-                            }
-                        }
-                        if data_parts.is_empty() {
-                            continue;
-                        }
-                        let data_str = data_parts.join("\n");
-                        let data: Value = match serde_json::from_str(&data_str) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        let name = event_type.unwrap_or_default();
-                        if name == "message_delta" {
-                            if let Some(u) = data.get("usage") {
-                                if !u.is_null()
-                                    && u.get("input_tokens")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|n| n > 0)
-                                        .unwrap_or(false)
-                                {
-                                    final_usage = Some(u.clone());
-                                }
-                            }
-                        }
-                        events.push((name, data));
-                    }
-                }
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            }
-        }
-
-        // Back-fill message_start.usage with real input/cache tokens from
-        // the final message_delta.usage. We keep output_tokens=0 in
-        // message_start (Anthropic standard) — the SDK fills it from
-        // message_delta.usage.output_tokens.
-        if let Some(usage) = final_usage.as_ref() {
-            for (name, data) in events.iter_mut() {
-                if name == "message_start" {
-                    if let Some(msg) = data.get_mut("message").and_then(|m| m.as_object_mut()) {
-                        let mut new_usage = serde_json::Map::new();
-                        for key in [
-                            "input_tokens",
-                            "cache_creation_input_tokens",
-                            "cache_read_input_tokens",
-                            "service_tier",
-                            "server_tool_use",
-                        ] {
-                            if let Some(v) = usage.get(key) {
-                                if !v.is_null() {
-                                    new_usage.insert(key.to_string(), v.clone());
-                                }
-                            }
-                        }
-                        new_usage
-                            .entry("input_tokens".to_string())
-                            .or_insert_with(|| json!(0));
-                        new_usage.insert("output_tokens".to_string(), json!(0));
-                        msg.insert("usage".to_string(), Value::Object(new_usage));
-                    }
-                    break;
-                }
-            }
-        }
-
-        // Flush all events in original order.
-        for (name, data) in events {
-            let sse = if name.is_empty() {
-                format!(
-                    "data: {}\n\n",
-                    serde_json::to_string(&data).unwrap_or_default()
-                )
-            } else {
-                format!(
-                    "event: {}\ndata: {}\n\n",
-                    name,
-                    serde_json::to_string(&data).unwrap_or_default()
-                )
-            };
-            yield Ok(Bytes::from(sse));
         }
     }
 }
@@ -1929,9 +1836,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn public_stream_backfills_tail_usage_and_closes_at_done() {
-        // Retain events until the protocol ends so tail usage can populate
-        // message_start, but do not wait for transport EOF after [DONE].
+    async fn public_stream_delivers_content_then_complete_tail_usage_and_closes_at_done() {
+        use crate::proxy::usage::parser::TokenUsage;
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
         let upstream = async_stream::stream! {
             while let Some(item) = rx.recv().await {
@@ -1941,13 +1847,30 @@ mod tests {
         let converted = create_anthropic_sse_stream(upstream);
         tokio::pin!(converted);
 
-        tx.send(Ok(Bytes::from(content_chunk("backfill", "hello"))))
+        tx.send(Ok(Bytes::from(content_chunk("usage-tail", "hello"))))
             .await
             .unwrap();
-        assert!(
-            converted.next().now_or_never().is_none(),
-            "public stream must retain content while final usage is unavailable"
+        let mut events = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), converted.next())
+                .await
+                .expect("visible content must arrive before final usage")
+                .expect("conversion must remain open")
+                .unwrap();
+            let event = parse_event(&event);
+            let content = event_type(&event) == Some("content_block_delta");
+            events.push(event);
+            if content {
+                break;
+            }
+        }
+        assert_eq!(
+            collect_delta_text(&events, "text_delta", "/delta/text"),
+            "hello"
         );
+        assert!(!events
+            .iter()
+            .any(|event| event_type(event) == Some("content_block_stop")));
 
         tx.send(Ok(Bytes::from(concat!(
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
@@ -1959,52 +1882,91 @@ mod tests {
         let chunks: Vec<_> =
             tokio::time::timeout(std::time::Duration::from_secs(5), converted.collect())
                 .await
-                .expect("[DONE] must finish the public stream even while the sender is open");
+                .expect("[DONE] must finish even while the sender is open");
         drop(tx);
-        let events: Vec<Value> = chunks
-            .into_iter()
-            .map(|chunk| parse_event(&chunk.unwrap()))
-            .collect();
+        events.extend(chunks.into_iter().map(|chunk| parse_event(&chunk.unwrap())));
         assert_eq!(
             events.iter().filter_map(event_type).collect::<Vec<_>>(),
-            vec![
+            [
                 "message_start",
                 "content_block_start",
                 "content_block_delta",
                 "content_block_stop",
                 "message_delta",
-                "message_stop",
+                "message_stop"
             ]
         );
         assert_eq!(
-            events[0]["message"]["usage"],
+            events[4]["usage"],
             json!({
-                "input_tokens": 50,
-                "output_tokens": 0,
-                "cache_read_input_tokens": 40,
-                "cache_creation_input_tokens": 10,
+                "input_tokens": 50, "output_tokens": 7,
+                "cache_read_input_tokens": 40, "cache_creation_input_tokens": 10,
             })
         );
-        assert_eq!(events[4]["usage"]["input_tokens"], 50);
-        assert_eq!(events[4]["usage"]["output_tokens"], 7);
+        let usage = TokenUsage::from_claude_stream_events(&events).unwrap();
         assert_eq!(
-            collect_delta_text(&events, "text_delta", "/delta/text"),
-            "hello"
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens,
+                usage.cache_creation_tokens
+            ),
+            (50, 7, 40, 10)
         );
+    }
+
+    #[tokio::test]
+    async fn terminal_usage_preserves_cache_only_input_and_matches_nonstreaming() {
+        use crate::proxy::usage::parser::TokenUsage;
+        for (prompt, read, write) in [(100, 100, 0), (100, 0, 100), (100, 40, 10)] {
+            let response = json!({
+                "id": "usage-buckets", "model": "fixture", "choices": [{
+                    "message": {"role": "assistant", "content": "answer"}, "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": prompt, "completion_tokens": 7,
+                    "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": write}}
+            });
+            let input = format!(
+                "{}data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{}}}\n\ndata: [DONE]\n\n",
+                content_chunk("usage-buckets", "answer"), response["usage"]
+            );
+            let events = collect_anthropic_events(&input).await;
+            let streamed = TokenUsage::from_claude_stream_events(&events).unwrap();
+            let nonstream = super::super::transform::openai_to_anthropic(response).unwrap();
+            let nonstream = TokenUsage::from_claude_response(&nonstream).unwrap();
+            assert_eq!(
+                (
+                    streamed.input_tokens,
+                    streamed.output_tokens,
+                    streamed.cache_read_tokens,
+                    streamed.cache_creation_tokens
+                ),
+                (prompt - read - write, 7, read, write)
+            );
+            assert_eq!(
+                (
+                    nonstream.input_tokens,
+                    nonstream.output_tokens,
+                    nonstream.cache_read_tokens,
+                    nonstream.cache_creation_tokens
+                ),
+                (prompt - read - write, 7, read, write)
+            );
+        }
     }
 
     #[tokio::test]
     async fn inner_conversion_progresses_during_continuous_reasoning() {
         // InlineThinkSplitter 的 Reasoning 态必须逐增量产出思考内容，不等闭合标签。
-        // 本测试只验证内部转换器；public 流另有完整缓冲策略，以便在结束时
-        // 回填 message_start 的输入/缓存 usage，不承诺逐增量对客户端下发。
+        // Public conversion now only holds block stops, so continuous reasoning
+        // must also progress without waiting for final usage or closing tags.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
         let upstream = async_stream::stream! {
             while let Some(item) = rx.recv().await {
                 yield item;
             }
         };
-        let converted = create_anthropic_sse_stream_inner(upstream);
+        let converted = create_anthropic_sse_stream(upstream);
         tokio::pin!(converted);
 
         // 流首开标签：确立 Reasoning 态，本身不产生输出。
@@ -2407,5 +2369,119 @@ mod tests {
         )
         .await
         .expect("a terminal response must not await another upstream chunk");
+    }
+
+    /// Converts `before`, reads every event the client can already get while
+    /// the upstream holds back `after`, then releases `after` and reads the rest.
+    async fn events_around_upstream_pause(
+        before: Vec<String>,
+        after: Vec<String>,
+    ) -> (Vec<Value>, Vec<Value>) {
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        let upstream = async_stream::stream! {
+            for chunk in before {
+                yield Ok::<_, std::io::Error>(Bytes::from(chunk));
+            }
+            let _ = released.await;
+            for chunk in after {
+                yield Ok(Bytes::from(chunk));
+            }
+        };
+        let converted = create_anthropic_sse_stream(upstream);
+        tokio::pin!(converted);
+        let mut sent_before_release = Vec::new();
+        while let Some(Some(chunk)) = converted.next().now_or_never() {
+            sent_before_release.push(parse_event(&chunk.unwrap()));
+        }
+        release.send(()).unwrap();
+        let sent_after_release = converted
+            .map(|chunk| parse_event(&chunk.unwrap()))
+            .collect()
+            .await;
+        (sent_before_release, sent_after_release)
+    }
+
+    #[tokio::test]
+    async fn test_last_block_stop_is_sent_with_the_usage_message_delta() {
+        // OpenAI upstreams send usage in a chunk after finish_reason. Claude Code
+        // records a block when its stop arrives, so a stop sent ahead of the
+        // usage left that record with the zero usage of message_start.
+        let usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":900}}}\n\n";
+        for (delta, finish_reason, stop_reason) in [
+            (
+                r#"{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"get_time","arguments":"{}"}}]}"#,
+                "tool_calls",
+                "tool_use",
+            ),
+            (r#"{"content":"It is noon."}"#, "stop", "end_turn"),
+        ] {
+            let (before, after) = events_around_upstream_pause(
+                vec![
+                    format!("data: {{\"id\":\"chatcmpl_u\",\"model\":\"gpt-4o\",\"choices\":[{{\"delta\":{delta}}}]}}\n\n"),
+                    format!("data: {{\"id\":\"chatcmpl_u\",\"model\":\"gpt-4o\",\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{finish_reason}\"}}]}}\n\n"),
+                ],
+                vec![usage.to_string(), "data: [DONE]\n\n".to_string()],
+            )
+            .await;
+
+            assert!(
+                before
+                    .iter()
+                    .any(|event| event_type(event) == Some("content_block_delta")),
+                "{finish_reason}: content must stream before the usage arrives"
+            );
+            assert!(
+                !before
+                    .iter()
+                    .any(|event| event_type(event) == Some("content_block_stop")),
+                "{finish_reason}: the last block must stay open until the usage arrives"
+            );
+            let after_types: Vec<_> = after.iter().filter_map(event_type).collect();
+            assert_eq!(
+                after_types,
+                ["content_block_stop", "message_delta", "message_stop"],
+                "{finish_reason}"
+            );
+            assert_eq!(after[1]["delta"]["stop_reason"], stop_reason);
+            assert_eq!(
+                after[1]["usage"],
+                json!({"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 900})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_held_block_stops_are_never_dropped_or_reordered() {
+        let frame = |name: &str| {
+            Ok::<_, std::io::Error>(Bytes::from(format!(
+                "event: {name}\ndata: {{\"type\":\"{name}\"}}\n\n"
+            )))
+        };
+        let input = vec![
+            frame("content_block_start"),
+            frame("content_block_stop"),
+            frame("content_block_stop"),
+            Err(std::io::Error::other("reset")),
+            frame("error"),
+            frame("content_block_stop"),
+        ];
+        let output: Vec<String> = hold_block_stops_until_next_event(futures::stream::iter(input))
+            .map(|item| match item {
+                Ok(frame) => event_type(&parse_event(&frame)).unwrap().to_string(),
+                Err(error) => format!("Err({error})"),
+            })
+            .collect()
+            .await;
+        assert_eq!(
+            output,
+            [
+                "content_block_start",
+                "content_block_stop",
+                "content_block_stop",
+                "Err(reset)",
+                "error",
+                "content_block_stop",
+            ]
+        );
     }
 }

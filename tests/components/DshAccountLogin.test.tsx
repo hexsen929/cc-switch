@@ -48,6 +48,8 @@ vi.mock("@/components/settings/auth/ManagedAccountsGroup", () => ({
 
 const signedOut: DshAccountStatus = {
   signedIn: false,
+  grantFingerprint: null,
+  queried: false,
   expired: false,
   issuer: null,
   profile: null,

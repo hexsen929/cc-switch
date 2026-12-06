@@ -2074,7 +2074,7 @@ fn mcode_toggle_rejects_external_changes_before_persisting_state() {
 
 #[test]
 #[serial_test::serial]
-fn kimi_workbuddy_and_codebuddy_unmanaged_copy_survives_resync_migration_and_uninstall() {
+fn native_client_unmanaged_copy_survives_resync_migration_and_uninstall() {
     for (app, native_content) in [
         (AppType::Kimi, "same-content"),
         (AppType::Kimi, "external"),
@@ -2082,6 +2082,8 @@ fn kimi_workbuddy_and_codebuddy_unmanaged_copy_survives_resync_migration_and_uni
         (AppType::WorkBuddy, "external"),
         (AppType::Codebuddy, "same-content"),
         (AppType::Codebuddy, "external"),
+        (AppType::Qoder, "same-content"),
+        (AppType::Qoder, "external"),
     ] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
@@ -2119,9 +2121,13 @@ fn kimi_workbuddy_and_codebuddy_unmanaged_copy_survives_resync_migration_and_uni
 
 #[test]
 #[serial_test::serial]
-fn kimi_workbuddy_and_codebuddy_skill_enable_rejects_external_directory_without_changing_files_or_flags(
-) {
-    for app in [AppType::Kimi, AppType::WorkBuddy, AppType::Codebuddy] {
+fn native_client_skill_enable_rejects_external_directory_without_changing_files_or_flags() {
+    for app in [
+        AppType::Kimi,
+        AppType::WorkBuddy,
+        AppType::Codebuddy,
+        AppType::Qoder,
+    ] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
@@ -5844,4 +5850,104 @@ fn junction_fallback_is_treated_as_a_managed_link() {
     let percent_source = ssot_dir.join("%PATH%");
     write_skill(&percent_source, "percent");
     assert!(SkillService::create_junction(&percent_source, &app_dir.join("%PATH%")).is_err());
+}
+
+#[test]
+#[serial_test::serial]
+fn agy_skills_dir_honors_override_dir() {
+    let dir = tempdir().expect("tempdir");
+    let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", dir.path());
+    let custom_root = dir.path().join("custom-gemini");
+    let prev = crate::settings::get_settings();
+    let mut next = prev.clone();
+    next.agy_config_dir = Some(custom_root.to_string_lossy().into_owned());
+    crate::settings::update_settings(next).expect("save override");
+
+    let resolved = SkillService::get_app_skills_dir(&AppType::Agy).expect("resolve agy skills dir");
+    assert_eq!(resolved, custom_root.join("config").join("skills"));
+
+    crate::settings::update_settings(prev).expect("restore settings");
+}
+
+#[test]
+#[serial_test::serial]
+fn qoder_skill_toggle_keeps_repository_identity_and_clears_native_disable_markers() {
+    let temp = tempdir().unwrap();
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let _qoder_dirs = EnvVars::new()
+        .set("QODER_CONFIG_DIR", temp.path().join("qoder"))
+        .set("QODERCN_CONFIG_DIR", temp.path().join("qoder-cn"));
+    let db = Arc::new(Database::memory().unwrap());
+    let mut skill = poisoned_skill("local:test-skill", "test-skill");
+    skill.repo_url = Some("https://forgejo.example/team/skills".into());
+    skill.repo_host = Some("forgejo.example".into());
+    skill.apps.codebuddy = true;
+    skill.apps.zcode = true;
+    db.save_skill(&skill).unwrap();
+    let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
+    write_skill(&source, "managed");
+    let settings_path =
+        crate::qoder_config::data_dir(crate::qoder_config::current_edition()).join("settings.json");
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &settings_path,
+        r#"{"skills":{"disabled":["test-skill","other"]},"skillOverrides":{"test-skill":"off"}}"#,
+    )
+    .unwrap();
+
+    SkillService::toggle_app(&db, &skill.id, &AppType::Qoder, true).unwrap();
+
+    let saved = db.get_installed_skill(&skill.id).unwrap().unwrap();
+    assert!(saved.apps.qoder);
+    assert!(saved.apps.codebuddy);
+    assert!(saved.apps.zcode);
+    assert_eq!(saved.repo_url, skill.repo_url);
+    assert_eq!(saved.repo_host, skill.repo_host);
+    assert!(SkillService::skill_exists_in_app(
+        &skill.directory,
+        &AppType::Qoder
+    ));
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(config["skills"]["disabled"], serde_json::json!(["other"]));
+    assert!(config["skillOverrides"].get("test-skill").is_none());
+
+    SkillService::set_index(
+        &db,
+        &AppType::Qoder,
+        [skill.id.clone()].into_iter().collect(),
+    )
+    .unwrap();
+    assert!(SkillService::indexed_ids(&AppType::Qoder)
+        .unwrap()
+        .contains(&skill.id));
+    assert!(!SkillService::skill_exists_in_app(
+        &skill.directory,
+        &AppType::Qoder
+    ));
+    assert!(SkillService::toggle_app(&db, &skill.id, &AppType::Qoder, false).is_err());
+    SkillService::sync_to_app(&db, &AppType::Qoder).unwrap();
+    assert!(!SkillService::skill_exists_in_app(
+        &skill.directory,
+        &AppType::Qoder
+    ));
+    SkillService::set_index(&db, &AppType::Qoder, Default::default()).unwrap();
+    assert!(SkillService::skill_exists_in_app(
+        &skill.directory,
+        &AppType::Qoder
+    ));
+
+    SkillService::toggle_app(&db, &skill.id, &AppType::Qoder, false).unwrap();
+    assert!(
+        !db.get_installed_skill(&skill.id)
+            .unwrap()
+            .unwrap()
+            .apps
+            .qoder
+    );
+    assert!(!SkillService::skill_exists_in_app(
+        &skill.directory,
+        &AppType::Qoder
+    ));
 }

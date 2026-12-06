@@ -214,11 +214,11 @@ fn tray_lists_every_app_in_sidebar_order() {
             "WorkBuddy",
             "CodeBuddy",
             "ZCode",
+            "Qoder CLI",
         ]
     );
     // 新应用接进来时别再漏掉托盘。
-    let all: Vec<AppType> = AppType::all().collect();
-    assert!(all.iter().all(|app| TRAY_APPS.contains(app)));
+    assert!(AppType::all().all(|app| TRAY_APPS.contains(&app)));
 }
 
 #[test]
@@ -2868,7 +2868,7 @@ fn all_apps_include_antigravity_once_with_its_selected_provider_card() {
 
     let model = collect_panel_model(&fixture.state).unwrap();
     let apps: Vec<&str> = model.apps.iter().map(|app| app.app.as_str()).collect();
-    let expected: Vec<&str> = AppType::ALL.iter().map(AppType::as_str).collect();
+    let expected: Vec<&str> = TRAY_APPS.iter().map(AppType::as_str).collect();
     assert_eq!(apps, expected);
     let agy = model.apps.iter().find(|app| app.app == "agy").unwrap();
     assert_eq!(agy.current.as_deref(), Some("selected"));
@@ -3214,6 +3214,7 @@ fn shown_tray_apps_follow_app_page_order_and_visibility() {
             AppType::WorkBuddy,
             AppType::Codebuddy,
             AppType::ZCode,
+            AppType::Qoder,
             AppType::Codex,
             AppType::Gemini,
             AppType::GrokBuild,

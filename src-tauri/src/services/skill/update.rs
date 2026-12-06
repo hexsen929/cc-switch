@@ -493,6 +493,7 @@ impl SkillService {
             AppType::Copilot,
             AppType::WorkBuddy,
             AppType::Codebuddy,
+            AppType::Qoder,
         ] {
             if skill.apps.is_enabled_for(&app) && !Self::indexed_ids(&app)?.contains(&skill.id) {
                 let destination =
@@ -520,7 +521,8 @@ impl SkillService {
             || skill.apps.dsh
             || skill.apps.copilot
             || skill.apps.workbuddy
-            || skill.apps.codebuddy;
+            || skill.apps.codebuddy
+            || skill.apps.qoder;
         if !transactional_update {
             Self::replace_dir_staged(&source, &dest)?;
         }
@@ -599,6 +601,7 @@ impl SkillService {
                     | AppType::Copilot
                     | AppType::WorkBuddy
                     | AppType::Codebuddy
+                    | AppType::Qoder
             ) {
                 continue;
             }

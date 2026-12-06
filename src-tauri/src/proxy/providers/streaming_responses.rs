@@ -9,6 +9,7 @@
 //! 与 Chat Completions 的 delta chunk 模型完全不同，需要独立的状态机处理。
 
 use super::reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text};
+use super::streaming::hold_block_stops_until_next_event;
 use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason,
     merge_web_search_result_metadata, responses_to_anthropic_with_web_search_options,
@@ -2395,9 +2396,10 @@ pub(crate) fn create_anthropic_sse_stream_from_responses_with_web_search_options
         max_web_search_uses,
         can_preserve_web_search_citations,
     );
-    let ordered_stream =
-        order_anthropic_web_search_result_stream(raw_stream, hosted_web_search_name);
-    backfill_anthropic_message_start_usage(ordered_stream)
+    hold_block_stops_until_next_event(order_anthropic_web_search_result_stream(
+        raw_stream,
+        hosted_web_search_name,
+    ))
 }
 
 /// The closing `message_delta` + `message_stop` of a completed response. The
@@ -4772,130 +4774,6 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
             for bytes in out.drain(..) {
                 yield Ok(bytes);
             }
-        }
-    }
-}
-
-fn backfill_anthropic_message_start_usage(
-    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
-) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    // This wrapper buffers all Anthropic SSE events, then back-fills
-    // the `message_start.usage` with real token counts taken from the final
-    // `message_delta.usage` before flushing.
-    //
-    // Why this exists: the OpenAI Responses API only ships token usage in its
-    // final `response.completed` event, but the Anthropic streaming protocol
-    // requires `input_tokens` (and cache fields) to live on `message_start`.
-    // The Anthropic SDK used by Claude Code only updates `output_tokens` from
-    // `message_delta`, so leaving `message_start.usage` at zero causes the
-    // transcript JSONL to record 0 tokens, which in turn makes ccline show
-    // "0 tokens". Buffering until completion is the only correct fix.
-    //
-    // Trade-off: we lose live streaming UX (the client sees the full response
-    // only after upstream completes). For typical Responses-API providers the
-    // entire response usually arrives within a few seconds, which is an
-    // acceptable cost for correct usage reporting.
-    async_stream::stream! {
-        let stream = crate::proxy::sse::bounded_sse_chunks(stream);
-        tokio::pin!(stream);
-        let mut sse = SseBuffer::new();
-        let mut events: Vec<(String, Value)> = Vec::new();
-        let mut final_usage: Option<Value> = None;
-
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(bytes) => {
-                    if let Err(error) = sse.push_bytes(&bytes) {
-                        yield Err(error);
-                        return;
-                    }
-                    while let Some(block) = sse.next_block() {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-                        let mut event_type: Option<String> = None;
-                        let mut data_parts: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(evt) = strip_sse_field(line, "event") {
-                                event_type = Some(evt.trim().to_string());
-                            } else if let Some(d) = strip_sse_field(line, "data") {
-                                data_parts.push(d.to_string());
-                            }
-                        }
-                        if data_parts.is_empty() {
-                            continue;
-                        }
-                        let data_str = data_parts.join("\n");
-                        let data: Value = match serde_json::from_str(&data_str) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        let name = event_type.unwrap_or_default();
-                        if name == "message_delta" {
-                            if let Some(u) = data.get("usage") {
-                                if !u.is_null() {
-                                    final_usage = Some(u.clone());
-                                }
-                            }
-                        }
-                        events.push((name, data));
-                    }
-                }
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            }
-        }
-
-        // Back-fill message_start.usage with real input/cache tokens from
-        // the final message_delta.usage. We keep output_tokens=0 in
-        // message_start (Anthropic standard) — the SDK fills it from
-        // message_delta.usage.output_tokens.
-        if let Some(usage) = final_usage.as_ref() {
-            for (name, data) in events.iter_mut() {
-                if name == "message_start" {
-                    if let Some(msg) = data.get_mut("message").and_then(|m| m.as_object_mut()) {
-                        let mut new_usage = serde_json::Map::new();
-                        for key in [
-                            "input_tokens",
-                            "cache_creation_input_tokens",
-                            "cache_read_input_tokens",
-                            "service_tier",
-                            "server_tool_use",
-                        ] {
-                            if let Some(v) = usage.get(key) {
-                                if !v.is_null() {
-                                    new_usage.insert(key.to_string(), v.clone());
-                                }
-                            }
-                        }
-                        new_usage
-                            .entry("input_tokens".to_string())
-                            .or_insert_with(|| json!(0));
-                        new_usage.insert("output_tokens".to_string(), json!(0));
-                        msg.insert("usage".to_string(), Value::Object(new_usage));
-                    }
-                    break;
-                }
-            }
-        }
-
-        // Flush all events in original order.
-        for (name, data) in events {
-            let sse = if name.is_empty() {
-                format!(
-                    "data: {}\n\n",
-                    serde_json::to_string(&data).unwrap_or_default()
-                )
-            } else {
-                format!(
-                    "event: {}\ndata: {}\n\n",
-                    name,
-                    serde_json::to_string(&data).unwrap_or_default()
-                )
-            };
-            yield Ok(Bytes::from(sse));
         }
     }
 }
