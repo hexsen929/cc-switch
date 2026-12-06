@@ -422,6 +422,9 @@ fn check_revision(path: &Path, expected: Option<&[u8]>) -> Result<(), AppError> 
 
 fn revision_text(bytes: Option<&[u8]>) -> Result<&str, AppError> {
     std::str::from_utf8(bytes.unwrap_or_default())
+        // Match read_text's parsing view without changing the raw revision used
+        // for compare-and-swap checks and byte-for-byte rollback.
+        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text))
         .map_err(|_| AppError::Config("Invalid DeepSeek Harness profile encoding".into()))
 }
 
@@ -2130,6 +2133,21 @@ mod tests {
         )
         .unwrap();
         assert!(get_providers_from(&path, &credentials).unwrap().is_empty());
+
+        let original_profile = fs::read(&path).unwrap();
+        let original_credentials = fs::read(&credentials).unwrap();
+        let error = save_paths_and_commit(
+            std::slice::from_ref(&path),
+            &credentials,
+            "gateway",
+            Some(editor_config()),
+            true,
+            || Err::<(), _>(AppError::Database("injected failure".into())),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("injected failure"));
+        assert_eq!(fs::read(&path).unwrap(), original_profile);
+        assert_eq!(fs::read(&credentials).unwrap(), original_credentials);
 
         save_paths_and_commit(
             std::slice::from_ref(&path),

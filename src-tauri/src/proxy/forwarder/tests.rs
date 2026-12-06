@@ -6995,6 +6995,21 @@ mod system_proxy_quit {
             // 代理还在时构建的全局客户端固化了它，代理随后退出
             env.set(Some("http://127.0.0.1:1"));
             http_client::apply_proxy(None).expect("build global client while proxy is running");
+            // Forwarding uses a separate lazily initialized no-redirect pool.
+            // Warm it before the proxy quits; otherwise the first forwarding
+            // request builds a fresh pool and correctly succeeds without retry.
+            let (_, stale_forwarding_client) = http_client::upstream_for_url(&url)
+                .expect("build forwarding client while proxy is running");
+            let refused = stale_forwarding_client
+                .post(&url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .expect_err("forwarding pool must retain the stale proxy");
+            assert_eq!(
+                crate::proxy::error::classify_reqwest_error(&refused),
+                crate::proxy::error::NetworkErrorKind::Refused
+            );
             env.set(None);
             let generation = http_client::generation();
 

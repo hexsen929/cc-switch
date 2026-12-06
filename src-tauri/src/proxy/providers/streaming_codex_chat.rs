@@ -1092,7 +1092,7 @@ mod tests {
             .collect()
     }
 
-    fn assert_message_phase_matches_output(output: &str, expected: Option<&str>) {
+    fn assert_message_phase_matches_output(output: &str, expected: Option<&str>) -> Value {
         let events = parse_sse_events(output);
         let done = events
             .iter()
@@ -1100,15 +1100,17 @@ mod tests {
                 event["type"] == "response.output_item.done" && event["item"]["type"] == "message"
             })
             .expect("message done");
-        let terminal = events
+        let terminals: Vec<_> = events
             .iter()
-            .find(|event| {
+            .filter(|event| {
                 matches!(
                     event["type"].as_str(),
-                    Some("response.completed" | "response.failed")
+                    Some("response.completed" | "response.incomplete" | "response.failed")
                 )
             })
-            .expect("response terminal");
+            .collect();
+        assert_eq!(terminals.len(), 1, "exactly one response terminal");
+        let terminal = terminals[0];
         let item = terminal["response"]["output"]
             .as_array()
             .unwrap()
@@ -1117,25 +1119,65 @@ mod tests {
             .expect("message in final output");
         assert_eq!(done["item"]["phase"].as_str(), expected);
         assert_eq!(*item, done["item"]);
+        terminal.clone()
     }
 
     #[tokio::test]
     async fn chat_stream_message_phase_distinguishes_progress_answer_and_unfinished_text() {
-        for (reason, expected) in [
-            (Some("stop"), Some("final_answer")),
-            (Some("length"), None),
-            (Some("content_filter"), None),
-            (Some("unknown"), None),
-            (None, None),
+        for (reason, expected, terminal_type, status, incomplete_reason) in [
+            (
+                Some("stop"),
+                Some("final_answer"),
+                "response.completed",
+                "completed",
+                None,
+            ),
+            (
+                Some("length"),
+                None,
+                "response.completed",
+                "incomplete",
+                Some("max_output_tokens"),
+            ),
+            (
+                Some("content_filter"),
+                None,
+                "response.incomplete",
+                "incomplete",
+                Some("content_filter"),
+            ),
+            (
+                Some("unknown"),
+                None,
+                "response.completed",
+                "completed",
+                None,
+            ),
+            (None, None, "response.completed", "completed", None),
         ] {
             let chunk = format!(
                 "data: {}\n\n",
                 json!({
-                    "id": "phase", "choices": [{"delta": {"content": "Answer"}, "finish_reason": reason}]
+                    "id": "phase", "choices": [{"delta": {"content": "Answer"}, "finish_reason": reason}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 6,
+                        "prompt_tokens_details": {"cached_tokens": 3}}
                 })
             );
             let output = collect(vec![&chunk, "data: [DONE]\n\n"]).await;
-            assert_message_phase_matches_output(&output, expected);
+            let terminal = assert_message_phase_matches_output(&output, expected);
+            assert_eq!(terminal["type"], terminal_type, "{reason:?}");
+            assert_eq!(terminal["response"]["status"], status, "{reason:?}");
+            assert_eq!(
+                terminal["response"]["incomplete_details"]["reason"].as_str(),
+                incomplete_reason,
+                "{reason:?}"
+            );
+            assert_eq!(terminal["response"]["usage"]["input_tokens"], 10);
+            assert_eq!(terminal["response"]["usage"]["output_tokens"], 6);
+            assert_eq!(
+                terminal["response"]["usage"]["input_tokens_details"]["cached_tokens"],
+                3
+            );
         }
         let progress = format!(
             "data: {}\n\n",
@@ -1147,7 +1189,14 @@ mod tests {
             })
         );
         let output = collect(vec![&progress, "data: [DONE]\n\n"]).await;
-        assert_message_phase_matches_output(&output, Some("commentary"));
+        let terminal = assert_message_phase_matches_output(&output, Some("commentary"));
+        assert_eq!(terminal["type"], "response.completed");
+        assert_eq!(terminal["response"]["status"], "completed");
+        assert!(terminal["response"]["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "function_call"));
 
         let refusal = format!(
             "data: {}\n\n",
@@ -1156,7 +1205,9 @@ mod tests {
             })
         );
         let output = collect(vec![&refusal, "data: [DONE]\n\n"]).await;
-        assert_message_phase_matches_output(&output, None);
+        let terminal = assert_message_phase_matches_output(&output, None);
+        assert_eq!(terminal["type"], "response.completed");
+        assert_eq!(terminal["response"]["status"], "completed");
     }
 
     #[test]

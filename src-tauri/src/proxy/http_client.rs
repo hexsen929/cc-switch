@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
         // General-purpose callers retain their original redirect behavior.
-        let response = get()
+        let response = super::get()
             .get(&url)
             .timeout(Duration::from_secs(5))
             .send()

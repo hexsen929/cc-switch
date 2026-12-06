@@ -1275,7 +1275,12 @@ mod tests {
     fn qoder_native_resources_do_not_enable_proxy_stack_or_profile() {
         let app = AppType::Qoder;
         assert!(app.is_additive_mode());
-        assert!(app.spec().skills && app.spec().mcp && app.spec().prompts);
+        let mut mcp = McpApps::default();
+        mcp.set_enabled_for(&app, true);
+        assert!(mcp.is_enabled_for(&app));
+        let mut skills = SkillApps::default();
+        skills.set_enabled_for(&app, true);
+        assert!(skills.is_enabled_for(&app));
         assert!(!app.supports_local_proxy());
         assert!(!app.has_route_mode());
         assert!(!app.spec().stack);
