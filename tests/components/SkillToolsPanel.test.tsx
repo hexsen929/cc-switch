@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
   remove: vi.fn(),
   check: vi.fn(),
   update: vi.fn(),
+  planUninstall: vi.fn(),
+  uninstall: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
@@ -22,6 +24,8 @@ vi.mock("@/lib/api/skillTools", () => ({
     remove: m.remove,
     check: m.check,
     update: m.update,
+    planUninstall: m.planUninstall,
+    uninstall: m.uninstall,
   },
 }));
 vi.mock("@/lib/toast", () => ({
@@ -72,6 +76,32 @@ describe("SkillToolsPanel", () => {
     m.update.mockResolvedValue({
       check: { ...status, currentVersion: "1.4.0", updateAvailable: false },
       output: "Installed",
+    });
+    m.planUninstall.mockResolvedValue({
+      record: entry,
+      executablePath: "/opt/homebrew/bin/agent-desktop",
+      realPath:
+        "/opt/homebrew/lib/node_modules/agent-desktop/bin/agent-desktop",
+      program: "/opt/homebrew/bin/npm",
+      args: [
+        "uninstall",
+        "--global",
+        "--prefix",
+        "/opt/homebrew",
+        "agent-desktop",
+      ],
+      ownedPath: "/opt/homebrew/lib/node_modules/agent-desktop",
+      affectedSkills: ["agent-desktop"],
+      otherRecords: [],
+    });
+    m.uninstall.mockResolvedValue({
+      check: {
+        ...status,
+        executablePath: null,
+        currentVersion: null,
+        updateAvailable: false,
+      },
+      output: "Uninstalled selected package",
     });
   });
 
@@ -220,5 +250,59 @@ describe("SkillToolsPanel", () => {
       screen.getByRole("button", { name: "skillTools.update" }),
     ).toBeEnabled();
     expect(m.success).not.toHaveBeenCalled();
+  });
+
+  it("previews the selected installation and uninstalls only after confirmation, keeping the record", async () => {
+    renderPanel();
+    await screen.findByRole("region", { name: entry.name });
+    await userEvent.click(
+      screen.getByRole("button", { name: "skillTools.uninstall" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(m.planUninstall).toHaveBeenCalledWith(entry.id);
+    expect(m.uninstall).not.toHaveBeenCalled();
+    expect(
+      within(dialog).getByText("/opt/homebrew/bin/agent-desktop"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/--prefix/)).toHaveTextContent(
+      "/opt/homebrew",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "skillTools.uninstall" }),
+    );
+    await waitFor(() =>
+      expect(m.uninstall).toHaveBeenCalledWith(
+        expect.objectContaining({ record: entry }),
+      ),
+    );
+    expect(
+      await screen.findByText("Uninstalled selected package"),
+    ).toBeInTheDocument();
+    expect(m.remove).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("region", { name: entry.name }),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "common.close",
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "skillTools.install" }),
+    ).toBeEnabled();
+  });
+
+  it("does not execute uninstall when its preview is cancelled", async () => {
+    renderPanel();
+    await screen.findByRole("region", { name: entry.name });
+    await userEvent.click(
+      screen.getByRole("button", { name: "skillTools.uninstall" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "common.cancel" }),
+    );
+    expect(m.uninstall).not.toHaveBeenCalled();
+    expect(m.remove).not.toHaveBeenCalled();
   });
 });

@@ -6640,6 +6640,17 @@
     "updateTitle": "Install or update {{name}}?",
     "updateDescription": "Runs the configured package manager or update command, then verifies the executable version. The package may run its installation scripts.",
     "output": "Command output",
-    "verified": "The command finished and the executable version was checked."
+    "verified": "The command finished and the executable version was checked.",
+    "uninstall": "Uninstall software",
+    "planMissing": "Review an uninstall plan before continuing.",
+    "uninstalled": "The selected installation was removed. The tool record and Skills were kept.",
+    "uninstallUnavailable": "Configure an uninstall command in Edit before uninstalling this standalone tool.",
+    "uninstallTitle": "Uninstall {{name}}?",
+    "uninstallDescription": "Uninstalls the selected software installation. Skill files and the tool record are kept. Skills and MCP servers that depend on this installation will no longer be able to run this tool.",
+    "affectedSkills": "Affected Skills: {{names}}",
+    "sharedRecords": "Other records sharing this installation: {{names}}",
+    "uninstallVerified": "The selected installation was verified as removed. If another installation is available, its path is shown.",
+    "uninstallProgram": "Uninstall executable (optional)",
+    "uninstallArgs": "Uninstall arguments (one per line)"
   }
 }

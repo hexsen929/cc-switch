@@ -1,0 +1,19 @@
+{
+  "version": "4.0.50",
+  "items": [
+    {
+      "type": "new",
+      "zh": "Skills 新增依赖工具，可管理二进制版本和更新",
+      "zh-TW": "Skills 新增依賴工具，可管理二進位版本與更新",
+      "en": "Manage Skill dependency tools, their versions and updates from Skills",
+      "ja": "Skills から依存ツールのバージョン確認と更新が可能に"
+    },
+    {
+      "type": "new",
+      "zh": "依赖工具可单独卸载软件，也可只移除管理记录",
+      "zh-TW": "依賴工具可單獨解除安裝軟體，也可僅移除管理記錄",
+      "en": "Uninstall a dependency tool or stop managing it while keeping the software",
+      "ja": "依存ソフトのアンインストールと管理解除を個別に実行可能に"
+    }
+  ]
+}

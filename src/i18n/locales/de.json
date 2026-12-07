@@ -6640,6 +6640,17 @@
     "updateTitle": "{{name}} installieren oder aktualisieren?",
     "updateDescription": "Führt den konfigurierten Paketmanager oder Aktualisierungsbefehl aus und prüft anschließend die Programmversion. Das Paket kann Installationsskripte ausführen.",
     "output": "Befehlsausgabe",
-    "verified": "Der Befehl wurde abgeschlossen und die Programmversion geprüft."
+    "verified": "Der Befehl wurde abgeschlossen und die Programmversion geprüft.",
+    "uninstall": "Software deinstallieren",
+    "planMissing": "Prüfen Sie vor dem Fortfahren den Deinstallationsplan.",
+    "uninstalled": "Die ausgewählte Installation wurde entfernt. Tool-Eintrag und Skills wurden beibehalten.",
+    "uninstallUnavailable": "Konfigurieren Sie unter Bearbeiten einen Deinstallationsbefehl für dieses eigenständige Tool.",
+    "uninstallTitle": "{{name}} deinstallieren?",
+    "uninstallDescription": "Deinstalliert die ausgewählte Softwareinstallation. Skill-Dateien und Tool-Eintrag bleiben erhalten. Skills und MCP-Server, die diese Installation verwenden, können das Tool danach nicht mehr ausführen.",
+    "affectedSkills": "Betroffene Skills: {{names}}",
+    "sharedRecords": "Weitere Einträge mit dieser Installation: {{names}}",
+    "uninstallVerified": "Die ausgewählte Installation wurde nachweislich entfernt. Falls eine weitere Installation vorhanden ist, wird deren Pfad angezeigt.",
+    "uninstallProgram": "Programm für die Deinstallation (optional)",
+    "uninstallArgs": "Deinstallationsargumente (eines pro Zeile)"
   }
 }

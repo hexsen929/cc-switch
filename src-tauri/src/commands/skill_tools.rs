@@ -15,6 +15,15 @@ use super::misc::tool_process::{wait_child_output, CommandDeadline};
 static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
+mod uninstall;
+pub use uninstall::*;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillToolCommand {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillTool {
@@ -25,6 +34,8 @@ pub struct SkillTool {
     #[serde(default)]
     pub linked_skills: Vec<String>,
     pub source: ToolSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uninstall: Option<SkillToolCommand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +156,16 @@ fn validate_record(record: &SkillTool) -> Result<(), String> {
         || record.linked_skills.iter().any(|s| !valid_text(s, 240))
     {
         return Err("Invalid tool name, executable, version arguments or linked Skills".into());
+    }
+    if let Some(command) = &record.uninstall {
+        if !matches!(record.source, ToolSource::Command { .. })
+            || !validate_program(&command.program)
+            || !validate_args(&command.args)
+        {
+            return Err(
+                "An explicit uninstall command is only supported for command-managed tools".into(),
+            );
+        }
     }
     match &record.source {
         ToolSource::Command {
@@ -679,6 +700,7 @@ mod tests {
                 manager: String::new(),
                 allow_scripts: Vec::new(),
             },
+            uninstall: None,
         }
     }
 

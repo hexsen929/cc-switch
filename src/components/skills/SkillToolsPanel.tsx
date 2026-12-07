@@ -18,6 +18,7 @@ import {
   type SkillTool,
   type SkillToolCheck,
   type SkillToolSource,
+  type SkillToolUninstallPlan,
 } from "@/lib/api/skillTools";
 import type { InstalledSkill } from "@/lib/api/skills";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -63,10 +64,14 @@ export function SkillToolsPanel({
   const busyRef = useRef(false);
   const [editing, setEditing] = useState<SkillTool | null>(null);
   const [confirmation, setConfirmation] = useState<{
-    kind: "remove" | "update";
+    kind: "remove" | "update" | "uninstall";
     record: SkillTool;
+    plan?: SkillToolUninstallPlan;
   } | null>(null);
   const [output, setOutput] = useState<string | null>(null);
+  const [outputAction, setOutputAction] = useState<"update" | "uninstall">(
+    "update",
+  );
   const busy = busyId !== null || editing !== null || confirmation !== null;
 
   useEffect(() => {
@@ -112,11 +117,19 @@ export function SkillToolsPanel({
         });
         toast.success(t("skillTools.removed"));
       } else {
-        const result = await skillToolsApi.update(record.id);
+        const uninstalling = kind === "uninstall";
+        if (uninstalling && !confirmation.plan)
+          throw new Error(t("skillTools.planMissing"));
+        const result = uninstalling
+          ? await skillToolsApi.uninstall(confirmation.plan!)
+          : await skillToolsApi.update(record.id);
         setChecks((previous) => ({ ...previous, [record.id]: result.check }));
+        setOutputAction(uninstalling ? "uninstall" : "update");
         setOutput(result.output);
         toast.success(
-          t("skillTools.updated", { version: result.check.currentVersion }),
+          uninstalling
+            ? t("skillTools.uninstalled")
+            : t("skillTools.updated", { version: result.check.currentVersion }),
         );
       }
     });
@@ -212,6 +225,30 @@ export function SkillToolsPanel({
                           ? "skillTools.install"
                           : "skillTools.update",
                       )}
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      size="compact"
+                      disabled={
+                        busy ||
+                        (status !== undefined && !status.executablePath) ||
+                        (record.source.kind === "command" && !record.uninstall)
+                      }
+                      title={
+                        record.source.kind === "command" && !record.uninstall
+                          ? t("skillTools.uninstallUnavailable")
+                          : undefined
+                      }
+                      onClick={() =>
+                        void operate(record.id, async () => {
+                          const plan = await skillToolsApi.planUninstall(
+                            record.id,
+                          );
+                          setConfirmation({ kind: "uninstall", record, plan });
+                        })
+                      }
+                    >
+                      {t("skillTools.uninstall")}
                     </Button>
                     <Button
                       variant="quiet"
@@ -315,7 +352,9 @@ export function SkillToolsPanel({
               {t(
                 confirmation?.kind === "remove"
                   ? "skillTools.removeTitle"
-                  : "skillTools.updateTitle",
+                  : confirmation?.kind === "uninstall"
+                    ? "skillTools.uninstallTitle"
+                    : "skillTools.updateTitle",
                 { name: confirmation?.record.name },
               )}
             </DialogTitle>
@@ -323,7 +362,9 @@ export function SkillToolsPanel({
               {t(
                 confirmation?.kind === "remove"
                   ? "skillTools.removeDescription"
-                  : "skillTools.updateDescription",
+                  : confirmation?.kind === "uninstall"
+                    ? "skillTools.uninstallDescription"
+                    : "skillTools.updateDescription",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -331,6 +372,32 @@ export function SkillToolsPanel({
             <pre className="mx-6 overflow-auto whitespace-pre-wrap break-all rounded-control bg-subtle p-3 text-caption">
               {commandPreview(confirmation.record)}
             </pre>
+          )}
+          {confirmation?.kind === "uninstall" && confirmation.plan && (
+            <div className="mx-6 min-h-0 space-y-2 overflow-auto text-body">
+              <p className="break-all font-mono text-caption">
+                {confirmation.plan.executablePath}
+              </p>
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-control bg-subtle p-3 text-caption">
+                {[confirmation.plan.program, ...confirmation.plan.args]
+                  .map((arg) => JSON.stringify(arg))
+                  .join(" ")}
+              </pre>
+              {confirmation.plan.affectedSkills.length > 0 && (
+                <p>
+                  {t("skillTools.affectedSkills", {
+                    names: confirmation.plan.affectedSkills.join(", "),
+                  })}
+                </p>
+              )}
+              {confirmation.plan.otherRecords.length > 0 && (
+                <p>
+                  {t("skillTools.sharedRecords", {
+                    names: confirmation.plan.otherRecords.join(", "),
+                  })}
+                </p>
+              )}
+            </div>
           )}
           <DialogFooter>
             <Button variant="neutral" onClick={() => setConfirmation(null)}>
@@ -340,7 +407,9 @@ export function SkillToolsPanel({
               {t(
                 confirmation?.kind === "remove"
                   ? "skillTools.remove"
-                  : "common.confirm",
+                  : confirmation?.kind === "uninstall"
+                    ? "skillTools.uninstall"
+                    : "common.confirm",
               )}
             </Button>
           </DialogFooter>
@@ -355,7 +424,13 @@ export function SkillToolsPanel({
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("skillTools.output")}</DialogTitle>
-            <DialogDescription>{t("skillTools.verified")}</DialogDescription>
+            <DialogDescription>
+              {t(
+                outputAction === "uninstall"
+                  ? "skillTools.uninstallVerified"
+                  : "skillTools.verified",
+              )}
+            </DialogDescription>
           </DialogHeader>
           <pre className="mx-6 min-h-0 overflow-auto whitespace-pre-wrap break-all rounded-control bg-subtle p-3 text-caption">
             {output}
@@ -397,6 +472,12 @@ function ToolEditor({
   const [updateArgs, setUpdateArgs] = useState(
     record.source.kind === "command" ? record.source.args.join("\n") : "",
   );
+  const [uninstallProgram, setUninstallProgram] = useState(
+    record.uninstall?.program ?? "",
+  );
+  const [uninstallArgs, setUninstallArgs] = useState(
+    record.uninstall?.args.join("\n") ?? "",
+  );
   const [saving, setSaving] = useState(false);
   const [allowScripts, setAllowScripts] = useState(
     record.source.kind === "npm" ? record.source.allowScripts.join(",") : "",
@@ -410,9 +491,11 @@ function ToolEditor({
         : kind === "npm"
           ? { kind, package: draft.executable, manager: "", allowScripts: [] }
           : { kind, package: draft.executable, manager: "" };
-    setDraft({ ...draft, source });
+    setDraft({ ...draft, source, uninstall: undefined });
     setUpdateArgs("");
     setAllowScripts("");
+    setUninstallProgram("");
+    setUninstallArgs("");
   };
   const patchSource = (patch: Partial<SkillToolSource>) =>
     setDraft({
@@ -431,6 +514,10 @@ function ToolEditor({
         name: draft.name.trim(),
         executable: draft.executable.trim(),
         versionArgs: lines(versionArgs),
+        uninstall:
+          draft.source.kind === "command" && uninstallProgram.trim()
+            ? { program: uninstallProgram.trim(), args: lines(uninstallArgs) }
+            : undefined,
         source:
           draft.source.kind === "command"
             ? { ...draft.source, args: lines(updateArgs) }
@@ -539,6 +626,21 @@ function ToolEditor({
                       patchSource({ repository: e.target.value.trim() })
                     }
                     placeholder="owner/repository"
+                  />
+                </label>
+                <label className="block space-y-1 text-body">
+                  {t("skillTools.uninstallProgram")}
+                  <Input
+                    required={uninstallArgs.trim().length > 0}
+                    value={uninstallProgram}
+                    onChange={(e) => setUninstallProgram(e.target.value)}
+                  />
+                </label>
+                <label className="block space-y-1 text-body">
+                  {t("skillTools.uninstallArgs")}
+                  <Textarea
+                    value={uninstallArgs}
+                    onChange={(e) => setUninstallArgs(e.target.value)}
                   />
                 </label>
               </>

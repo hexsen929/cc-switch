@@ -6640,6 +6640,17 @@
     "updateTitle": "安装或更新 {{name}}？",
     "updateDescription": "执行设置的包管理器或自更新命令，完成后重新验证二进制版本。软件包可能会执行安装脚本。",
     "output": "执行结果",
-    "verified": "命令已完成，已重新检查可执行文件版本。"
+    "verified": "命令已完成，已重新检查可执行文件版本。",
+    "uninstall": "卸载软件",
+    "planMissing": "请先查看卸载方案再继续。",
+    "uninstalled": "所选软件安装已卸载，工具记录和 Skill 已保留。",
+    "uninstallUnavailable": "请先在「编辑」中为此独立工具配置卸载命令。",
+    "uninstallTitle": "卸载 {{name}}？",
+    "uninstallDescription": "卸载选中的软件安装，保留 Skill 文件和工具记录。依赖这份安装的 Skill 和 MCP 服务将无法调用该工具。",
+    "affectedSkills": "受影响的 Skill：{{names}}",
+    "sharedRecords": "共用这份安装的其他记录：{{names}}",
+    "uninstallVerified": "已验证所选安装已移除。如果还有另一份安装，会显示其路径。",
+    "uninstallProgram": "执行卸载的程序（选填）",
+    "uninstallArgs": "卸载参数（每行一个）"
   }
 }

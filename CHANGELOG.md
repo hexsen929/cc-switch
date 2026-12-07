@@ -5,6 +5,13 @@ All notable changes to CC Switch will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.50] - 2026-12-08
+
+### Added
+
+- **Skill dependency tools**: user-managed records for npm, Homebrew formulae, pipx, uv and explicit updater commands, including version checks, installation and updates.
+- **Dependency uninstall**: preview the selected installation and affected Skills, revalidate its package ownership, execute its uninstaller and verify removal. Stop managing remains a separate operation that keeps the software.
+
 ## [4.0.49] - 2026-12-06
 
 Settings → App config now has a configuration directory for every managed app: Claude Desktop, MiniMax Code, Kimi Code, Antigravity, GitHub Copilot CLI, WorkBuddy, CodeBuddy and Qoder CLI join the eleven that had one. Codex Chat Completions providers can choose which request field turns thinking on, Linux adds Ptyxis, GNOME Console, Terminator, WezTerm and foot to the terminal list, and Antigravity deep links import OpenAI-compatible gateways. Linux WebView acceleration, on by default since 4.0.48, now needs WebKitGTK 2.54.4 or newer, because older versions leak file descriptors on NVIDIA and the window hung after hours of use. Other fixes cover text file attachments dropped by format conversion, GPT-6.2 prompt caching through OpenAI Responses providers, tool calls reported as `end_turn` when upstreams send an empty `finish_reason`, Grok Build crashing on replies without `annotations`, the Azure OpenAI Codex preset ignoring the entered key, WSL installs not finding npm from nvm / mise, the global proxy not reloading after sync or import, Codex quota protection staying blocked after a refresh, and more.

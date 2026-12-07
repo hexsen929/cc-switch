@@ -6640,6 +6640,17 @@
     "updateTitle": "安裝或更新 {{name}}？",
     "updateDescription": "執行設定的套件管理器或自行更新命令，完成後重新驗證執行檔版本。套件可能會執行安裝指令碼。",
     "output": "執行結果",
-    "verified": "命令已完成，已重新檢查執行檔版本。"
+    "verified": "命令已完成，已重新檢查執行檔版本。",
+    "uninstall": "解除安裝軟體",
+    "planMissing": "請先檢視解除安裝方案再繼續。",
+    "uninstalled": "所選軟體已解除安裝，工具記錄與 Skill 均已保留。",
+    "uninstallUnavailable": "請先在「編輯」中為此獨立工具設定解除安裝命令。",
+    "uninstallTitle": "解除安裝 {{name}}？",
+    "uninstallDescription": "解除安裝所選軟體，保留 Skill 檔案與工具記錄。依賴此安裝的 Skill 和 MCP 服務將無法呼叫該工具。",
+    "affectedSkills": "受影響的 Skill：{{names}}",
+    "sharedRecords": "共用此安裝的其他記錄：{{names}}",
+    "uninstallVerified": "已確認所選安裝已移除。若還有其他安裝，會顯示其路徑。",
+    "uninstallProgram": "執行解除安裝的程式（選填）",
+    "uninstallArgs": "解除安裝參數（每行一個）"
   }
 }

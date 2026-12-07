@@ -6640,6 +6640,17 @@
     "updateTitle": "{{name}} yüklensin veya güncellensin mi?",
     "updateDescription": "Yapılandırılan paket yöneticisini veya güncelleme komutunu çalıştırır ve ardından program sürümünü doğrular. Paket, yükleme betikleri çalıştırabilir.",
     "output": "Komut çıktısı",
-    "verified": "Komut tamamlandı ve çalıştırılabilir dosyanın sürümü denetlendi."
+    "verified": "Komut tamamlandı ve çalıştırılabilir dosyanın sürümü denetlendi.",
+    "uninstall": "Yazılımı kaldır",
+    "planMissing": "Devam etmeden önce kaldırma planını inceleyin.",
+    "uninstalled": "Seçilen yükleme kaldırıldı. Araç kaydı ve Skill’ler korundu.",
+    "uninstallUnavailable": "Bu bağımsız aracı kaldırmak için Düzenle ekranında bir kaldırma komutu yapılandırın.",
+    "uninstallTitle": "{{name}} kaldırılsın mı?",
+    "uninstallDescription": "Seçilen yazılım yüklemesini kaldırır. Skill dosyaları ve araç kaydı korunur. Bu yüklemeye bağlı Skill’ler ve MCP sunucuları artık bu aracı çalıştıramaz.",
+    "affectedSkills": "Etkilenen Skill’ler: {{names}}",
+    "sharedRecords": "Bu yüklemeyi paylaşan diğer kayıtlar: {{names}}",
+    "uninstallVerified": "Seçilen yüklemenin kaldırıldığı doğrulandı. Başka bir yükleme varsa yolu gösterilir.",
+    "uninstallProgram": "Kaldırmayı çalıştıracak program (isteğe bağlı)",
+    "uninstallArgs": "Kaldırma bağımsız değişkenleri (her satıra bir tane)"
   }
 }
