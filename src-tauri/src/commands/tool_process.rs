@@ -58,7 +58,7 @@ pub(crate) fn terminate_child_tree(child: &mut std::process::Child) -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(super) fn isolate_child_process_group(cmd: &mut std::process::Command) {
+pub(crate) fn isolate_child_process_group(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
 
     // setsid 而非 process_group(0)：新会话自带新进程组（组长=自身，
@@ -78,7 +78,7 @@ pub(super) fn isolate_child_process_group(cmd: &mut std::process::Command) {
     }
 }
 
-pub(super) fn wait_child_output(
+pub(crate) fn wait_child_output(
     mut child: std::process::Child,
     deadline: Option<CommandDeadline>,
 ) -> Result<std::process::Output, String> {

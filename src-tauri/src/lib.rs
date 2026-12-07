@@ -1689,6 +1689,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::list_skill_tools,
+            commands::save_skill_tool,
+            commands::remove_skill_tool,
+            commands::check_skill_tool,
+            commands::update_skill_tool,
             crate::search_mcp::get_search_mcp_config,
             crate::search_mcp::get_search_mcp_quotas,
             crate::search_mcp::set_search_mcp_config,

@@ -90,6 +90,7 @@ import {
 } from "./SkillsPage";
 import { RepoManagerPanel } from "./RepoManagerPanel";
 import { SkillImportDialog } from "./SkillImportDialog";
+import { SkillToolsPanel } from "./SkillToolsPanel";
 import { SkillRestoreDialog } from "./SkillRestoreDialog";
 import { SkillsStorageSheet } from "./SkillsStorageSheet";
 import { useSkillsResync } from "./useSkillsResync";
@@ -107,7 +108,7 @@ const APP_COLUMN_WIDTH = 36;
 const matrixMinWidth = (appCount: number) =>
   8 + 24 + 8 + NAME_MIN_WIDTH + appCount * APP_COLUMN_WIDTH + 40 + 8;
 
-type SkillsView = "installed" | "repos" | "skillssh";
+type SkillsView = "installed" | "repos" | "skillssh" | "tools";
 type StatusFilter = "all" | "updates" | "none" | `app:${AppId}`;
 
 interface WriteFailure {
@@ -159,6 +160,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const resolvedInitialView: SkillsView =
     initialView === "discover" ? "repos" : initialView;
   const [view, setView] = useState<SkillsView>(resolvedInitialView);
+  const [toolsBusy, setToolsBusy] = useState(false);
   // 「仓库 / skills.sh」第一次打开后就一直挂着（隐藏而不卸载），来回切不再重新加载
   const [reposMounted, setReposMounted] = useState(
     resolvedInitialView === "repos",
@@ -268,7 +270,8 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
     confirm !== null ||
     repoManagerOpen ||
     indexOpen;
-  const navigationBlocked = writePending || mutationPending || dialogOpen;
+  const navigationBlocked =
+    writePending || mutationPending || dialogOpen || toolsBusy;
   const interactionBlocked = navigationBlocked || isCheckingUpdates;
   // 外观上的禁用晚 300ms 才出现：点一个格子写得很快时不让整页按钮闪一下变灰。
   // 写入本身仍由写锁（writeLockRef / interactionBlocked）拦着。
@@ -1036,7 +1039,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         />
         {t("skillsPage.discover.reload")}
       </Button>
-    ) : (
+    ) : view === "skillssh" ? (
       <Button
         type="button"
         variant="quiet"
@@ -1054,7 +1057,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         />
         {t("common.refresh")}
       </Button>
-    );
+    ) : null;
 
   // 可更新的数量只在工具栏的「全部更新（N 个）」上说一次；要只看可更新的，用筛选菜单
   const header = (
@@ -1152,6 +1155,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       className="h-11"
       value={view}
       onValueChange={(next) => {
+        if (toolsBusy) return;
         if (next !== "installed" && navigationBlocked) return;
         setView(next);
       }}
@@ -1169,6 +1173,10 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         {
           value: "skillssh",
           label: "skills.sh",
+        },
+        {
+          value: "tools",
+          label: t("skillTools.tab"),
         },
       ]}
     />
@@ -1481,6 +1489,12 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       {header}
       <div id="main-content" className="flex min-h-0 flex-1 flex-col">
         <div className="shrink-0 px-6 pt-1">{viewTabs}</div>
+        {view === "tools" && (
+          <SkillToolsPanel
+            skills={installedSkills}
+            onBusyChange={setToolsBusy}
+          />
+        )}
         {/* 仓库与 skills.sh 打开过就一直挂着，切回来不重新加载；不在看的那段只是隐藏 */}
         {reposMounted && (
           <div
