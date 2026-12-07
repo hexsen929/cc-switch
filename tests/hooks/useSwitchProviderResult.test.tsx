@@ -258,6 +258,21 @@ describe("provider switch result transport", () => {
     });
     expect(client.getQueryData(initialSubQuotaKey)).toEqual(validAgyQuota);
 
+    // Hold the old generation's cancellation so its reset cannot finish before
+    // other invalidations run. A switch must not refetch this account again in
+    // that gap, and must still return while the quota work is pending.
+    let releaseCancellation!: () => void;
+    const cancellationGate = new Promise<void>((resolve) => {
+      releaseCancellation = resolve;
+    });
+    const cancelQueries = client.cancelQueries.bind(client);
+    const cancelSpy = vi
+      .spyOn(client, "cancelQueries")
+      .mockImplementationOnce(async (...args) => {
+        await cancelQueries(...args);
+        await cancellationGate;
+      });
+
     await act(async () => {
       await result.current.switchMutation.mutateAsync("provider-b");
     });
@@ -269,6 +284,19 @@ describe("provider switch result transport", () => {
         agyAuthStatusQuery.queryKey,
       )?.default_account_id,
     ).toBe("b");
+    try {
+      expect(cancelSpy).toHaveBeenCalledWith({
+        queryKey: subscriptionKeys.quota("agy"),
+      });
+      expect(client.getQueryData(subscriptionKeys.agyCurrentScope)).toBe(0);
+      expect(client.getQueryState(initialSubQuotaKey)?.isInvalidated).toBe(
+        false,
+      );
+      expect(subscriptionQuotaCalls).toBe(1);
+    } finally {
+      await act(async () => releaseCancellation());
+      cancelSpy.mockRestore();
+    }
     await waitFor(() => {
       expect(accountQuotaCalls).toBe(2);
       expect(subscriptionQuotaCalls).toBe(2);

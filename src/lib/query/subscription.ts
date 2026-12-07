@@ -69,8 +69,10 @@ export async function invalidateAgyQuotaCaches(
 ) {
   await resetAgyNotFoundQuotas(queryClient);
   const tasks: Promise<void>[] = [
+    // Reset removes the old prefix and advances the observed generation. An
+    // invalidation of that same prefix in parallel could refetch the old
+    // account while reset is awaiting cancellation, then fetch the new one too.
     resetAgyCurrentQuota(queryClient),
-    queryClient.invalidateQueries({ queryKey: subscriptionKeys.quota("agy") }),
     queryClient.invalidateQueries({ queryKey: ["agy_oauth", "last_quota"] }),
   ];
   if (currentAccountId === undefined) {
