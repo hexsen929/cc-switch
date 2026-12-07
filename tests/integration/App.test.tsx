@@ -415,7 +415,7 @@ describe("App integration with MSW", () => {
   });
 
   // 托盘切到 Antigravity 供应商时只等快速的登录状态，不能被 7–30s 的额度查询卡住后续事件处理
-  it("refreshes Antigravity auth status and fires quota invalidations without blocking on provider-switched", async () => {
+  it("refreshes Antigravity auth status and resets the quota scope without blocking on provider-switched", async () => {
     server.use(
       http.post("http://tauri.local/auth_get_status", async ({ request }) => {
         const body = (await request.json()) as { authProvider?: string };
@@ -451,6 +451,13 @@ describe("App integration with MSW", () => {
       default_account_id: "a",
       accounts: [],
     });
+    const quotaPrefix = ["subscription", "quota", "agy"];
+    const scopeKey = ["subscription", "agy-current-scope"];
+    const oldQuotaKey = [...quotaPrefix, 0];
+    client.setQueryData(scopeKey, 0);
+    client.setQueryData(oldQuotaKey, { account: "a" });
+    const cancelSpy = vi.spyOn(client, "cancelQueries");
+    const removeSpy = vi.spyOn(client, "removeQueries");
 
     const originalInvalidate = client.invalidateQueries.bind(client);
     const invalidateSpy = vi
@@ -475,8 +482,12 @@ describe("App integration with MSW", () => {
       expect(invalidateSpy).toHaveBeenCalledWith({
         queryKey: ["managed-auth-status", "agy_oauth"],
       });
-      expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: ["subscription", "quota", "agy"],
+      expect(cancelSpy).toHaveBeenCalledWith({ queryKey: quotaPrefix });
+      expect(removeSpy).toHaveBeenCalledWith({ queryKey: quotaPrefix });
+      expect(client.getQueryData(scopeKey)).toBe(1);
+      expect(client.getQueryState(oldQuotaKey)).toBeUndefined();
+      expect(invalidateSpy).not.toHaveBeenCalledWith({
+        queryKey: quotaPrefix,
       });
       expect(invalidateSpy).toHaveBeenCalledWith({
         queryKey: ["agy_oauth", "last_quota"],
