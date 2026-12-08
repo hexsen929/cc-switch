@@ -836,11 +836,11 @@ mod tests {
             &[],
         );
         assert_eq!(result.tools.len(), 2);
-        assert!(result.tools.iter().any(|t| t.owner == "application"
-            && t.owner_path
-                .as_deref()
-                .and_then(|p| Path::new(p).canonicalize().ok())
-                == app.canonicalize().ok()));
+        assert!(result
+            .tools
+            .iter()
+            .any(|t| t.owner == "application"
+                && t.owner_path.as_deref() == Some(app.to_str().unwrap())));
         assert!(result
             .tools
             .iter()
