@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "依賴工具",
-    "description": "自動從已安裝 Skill 識別本機依賴。來源明確的套件可納入管理，應用程式或 Skill 附帶的程式會標明更新方式。",
+    "description": "管理 Skill 使用的二進位工具。新增後可檢查版本、更新、編輯或移除管理；Skill 檔案與工具版本分別管理。",
     "add": "新增工具",
     "empty": "尚無工具記錄。可新增任何 Skill 使用的工具，無需修改程式碼。",
     "command": "自行更新命令",
@@ -6651,26 +6651,6 @@
     "sharedRecords": "共用此安裝的其他記錄：{{names}}",
     "uninstallVerified": "已確認所選安裝已移除。若還有其他安裝，會顯示其路徑。",
     "uninstallProgram": "執行解除安裝的程式（選填）",
-    "uninstallArgs": "解除安裝參數（每行一個）",
-    "scan": "重新掃描依賴",
-    "scanning": "正在掃描已安裝的 Skill 與本機程式…",
-    "discoveredTitle": "識別到的依賴",
-    "managedTitle": "已管理的工具",
-    "scanSummary": "已掃描 {{count}} 個 Skill，識別到 {{tools}} 個工具",
-    "manage": "納入管理",
-    "configure": "設定管理方式",
-    "added": "工具已納入管理。",
-    "owners": {
-      "npm": "npm 套件",
-      "brew": "Homebrew Formula",
-      "pipx": "pipx 獨立環境",
-      "uv": "uv 工具環境",
-      "application": "應用程式內建工具，請隨應用程式更新",
-      "bundled": "Skill 附帶程式，請隨 Skill 更新",
-      "python": "Python 命令，需指定實際環境後管理",
-      "system": "系統工具",
-      "unknown": "需設定實際安裝來源",
-      "missing": "Skill 宣告的依賴，本機未找到"
-    }
+    "uninstallArgs": "解除安裝參數（每行一個）"
   }
 }

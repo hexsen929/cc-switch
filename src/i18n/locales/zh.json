@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "依赖工具",
-    "description": "自动从已安装 Skill 识别本机依赖。来源明确的软件包可纳入管理，应用或 Skill 附带的程序会标明更新方式。",
+    "description": "管理 Skill 使用的二进制工具。添加后可检查版本、更新、编辑或移除管理；Skill 文件和工具版本分别管理。",
     "add": "添加工具",
     "empty": "还没有工具记录。可添加任意 Skill 使用的工具，无需修改代码。",
     "command": "自更新命令",
@@ -6651,26 +6651,6 @@
     "sharedRecords": "共用这份安装的其他记录：{{names}}",
     "uninstallVerified": "已验证所选安装已移除。如果还有另一份安装，会显示其路径。",
     "uninstallProgram": "执行卸载的程序（选填）",
-    "uninstallArgs": "卸载参数（每行一个）",
-    "scan": "重新扫描依赖",
-    "scanning": "正在扫描已安装的 Skill 和本机程序…",
-    "discoveredTitle": "识别到的依赖",
-    "managedTitle": "已管理的工具",
-    "scanSummary": "已扫描 {{count}} 个 Skill，识别到 {{tools}} 个工具",
-    "manage": "纳入管理",
-    "configure": "配置管理方式",
-    "added": "工具已纳入管理。",
-    "owners": {
-      "npm": "npm 软件包",
-      "brew": "Homebrew Formula",
-      "pipx": "pipx 独立环境",
-      "uv": "uv 工具环境",
-      "application": "应用自带程序，请随应用更新",
-      "bundled": "Skill 附带程序，请随 Skill 更新",
-      "python": "Python 命令，需指定实际环境后管理",
-      "system": "系统工具",
-      "unknown": "需配置实际安装来源",
-      "missing": "Skill 声明的依赖，本机未找到"
-    }
+    "uninstallArgs": "卸载参数（每行一个）"
   }
 }

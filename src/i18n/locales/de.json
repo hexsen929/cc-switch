@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "Abhängige Tools",
-    "description": "Abhängigkeiten werden aus installierten Skills und lokalen Programmen erkannt. Bestätigte Pakete können verwaltet werden; bei enthaltenen Programmen wird die zuständige Anwendung oder der Skill angezeigt.",
+    "description": "Verwalten Sie Programme, die von Skills verwendet werden. Fügen Sie ein Tool hinzu, um seine Version zu prüfen, es zu aktualisieren, zu bearbeiten oder die Verwaltung zu beenden. Skill-Dateien und Programmversionen werden getrennt verwaltet.",
     "add": "Tool hinzufügen",
     "empty": "Noch keine Tool-Einträge vorhanden. Fügen Sie ein von einem Skill verwendetes Programm hinzu; Codeänderungen sind nicht erforderlich.",
     "command": "Aktualisierungsbefehl",
@@ -6651,26 +6651,6 @@
     "sharedRecords": "Weitere Einträge mit dieser Installation: {{names}}",
     "uninstallVerified": "Die ausgewählte Installation wurde nachweislich entfernt. Falls eine weitere Installation vorhanden ist, wird deren Pfad angezeigt.",
     "uninstallProgram": "Programm für die Deinstallation (optional)",
-    "uninstallArgs": "Deinstallationsargumente (eines pro Zeile)",
-    "scan": "Abhängigkeiten erneut suchen",
-    "scanning": "Installierte Skills und lokale Programme werden durchsucht…",
-    "discoveredTitle": "Erkannte Abhängigkeiten",
-    "managedTitle": "Verwaltete Tools",
-    "scanSummary": "{{count}} Skills durchsucht · {{tools}} Tools gefunden",
-    "manage": "Tool verwalten",
-    "configure": "Verwaltung konfigurieren",
-    "added": "Tool zur Verwaltung hinzugefügt.",
-    "owners": {
-      "npm": "npm-Paket",
-      "brew": "Homebrew-Formula",
-      "pipx": "pipx-Umgebung",
-      "uv": "uv-Tool-Umgebung",
-      "application": "In einer Anwendung enthalten; über diese Anwendung aktualisieren",
-      "bundled": "Im Skill enthalten; über den Skill aktualisieren",
-      "python": "Python-Befehl; zur Verwaltung die tatsächliche Umgebung wählen",
-      "system": "Systemtool",
-      "unknown": "Installationsquelle muss konfiguriert werden",
-      "missing": "Vom Skill vorausgesetzt; auf diesem Computer nicht gefunden"
-    }
+    "uninstallArgs": "Deinstallationsargumente (eines pro Zeile)"
   }
 }

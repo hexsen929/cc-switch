@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "Bağımlı araçlar",
-    "description": "Yüklü Skill’lerden ve yerel programlardan bağımlılıklar otomatik algılanır. Doğrulanan paketler yönetime eklenebilir; birlikte gelen araçları hangi uygulamanın veya Skill’in güncellediği gösterilir.",
+    "description": "Skill’lerin kullandığı çalıştırılabilir programları yönetin. Bir araç ekleyerek sürümünü denetleyebilir, güncelleyebilir, kaydını düzenleyebilir veya yönetimini bırakabilirsiniz. Skill dosyaları ve program sürümleri ayrı yönetilir.",
     "add": "Araç ekle",
     "empty": "Henüz araç kaydı yok. Kod değişikliği yapmadan bir Skill’in kullandığı programı ekleyebilirsiniz.",
     "command": "Güncelleme komutu",
@@ -6651,26 +6651,6 @@
     "sharedRecords": "Bu yüklemeyi paylaşan diğer kayıtlar: {{names}}",
     "uninstallVerified": "Seçilen yüklemenin kaldırıldığı doğrulandı. Başka bir yükleme varsa yolu gösterilir.",
     "uninstallProgram": "Kaldırmayı çalıştıracak program (isteğe bağlı)",
-    "uninstallArgs": "Kaldırma bağımsız değişkenleri (her satıra bir tane)",
-    "scan": "Bağımlılıkları yeniden tara",
-    "scanning": "Yüklü Skill’ler ve yerel programlar taranıyor…",
-    "discoveredTitle": "Algılanan bağımlılıklar",
-    "managedTitle": "Yönetilen araçlar",
-    "scanSummary": "{{count}} Skill tarandı · {{tools}} araç bulundu",
-    "manage": "Yönetime ekle",
-    "configure": "Yönetimi yapılandır",
-    "added": "Araç yönetime eklendi.",
-    "owners": {
-      "npm": "npm paketi",
-      "brew": "Homebrew formülü",
-      "pipx": "pipx ortamı",
-      "uv": "uv araç ortamı",
-      "application": "Uygulamayla birlikte gelir; uygulama üzerinden güncelleyin",
-      "bundled": "Skill ile birlikte gelir; Skill üzerinden güncelleyin",
-      "python": "Python komutu; yönetmek için gerçek ortamını seçin",
-      "system": "Sistem aracı",
-      "unknown": "Yükleme kaynağı yapılandırılmalı",
-      "missing": "Skill tarafından belirtilmiş; bu bilgisayarda bulunamadı"
-    }
+    "uninstallArgs": "Kaldırma bağımsız değişkenleri (her satıra bir tane)"
   }
 }

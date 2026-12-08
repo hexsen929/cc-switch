@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "종속 도구",
-    "description": "설치된 Skill에서 로컬 종속 도구를 자동으로 찾습니다. 확인된 패키지는 관리에 추가할 수 있으며 앱이나 Skill에 포함된 도구는 업데이트 주체를 표시합니다.",
+    "description": "Skill이 사용하는 실행 프로그램을 관리합니다. 도구를 추가하면 버전 확인, 업데이트, 편집 또는 관리 해제를 할 수 있습니다. Skill 파일과 프로그램 버전은 별도로 관리됩니다.",
     "add": "도구 추가",
     "empty": "등록된 도구가 없습니다. 코드 변경 없이 Skill이 사용하는 실행 프로그램을 추가할 수 있습니다.",
     "command": "업데이트 명령",
@@ -6651,26 +6651,6 @@
     "sharedRecords": "이 설치를 공유하는 다른 기록: {{names}}",
     "uninstallVerified": "선택한 설치가 제거되었음을 확인했습니다. 다른 설치가 있으면 해당 경로를 표시합니다.",
     "uninstallProgram": "제거를 실행할 프로그램(선택 사항)",
-    "uninstallArgs": "제거 인수(한 줄에 하나)",
-    "scan": "종속성 다시 검색",
-    "scanning": "설치된 Skill과 로컬 프로그램을 검색하는 중…",
-    "discoveredTitle": "감지된 종속성",
-    "managedTitle": "관리 중인 도구",
-    "scanSummary": "Skill {{count}}개 검색 · 도구 {{tools}}개 발견",
-    "manage": "관리 추가",
-    "configure": "관리 방식 설정",
-    "added": "도구를 관리에 추가했습니다.",
-    "owners": {
-      "npm": "npm 패키지",
-      "brew": "Homebrew Formula",
-      "pipx": "pipx 환경",
-      "uv": "uv 도구 환경",
-      "application": "앱에 포함된 프로그램입니다. 앱을 통해 업데이트하세요",
-      "bundled": "Skill에 포함된 프로그램입니다. Skill을 통해 업데이트하세요",
-      "python": "Python 명령입니다. 관리할 실제 환경을 선택하세요",
-      "system": "시스템 도구",
-      "unknown": "설치 출처를 설정해야 합니다",
-      "missing": "Skill에 선언된 종속성입니다. 이 컴퓨터에서 찾지 못했습니다"
-    }
+    "uninstallArgs": "제거 인수(한 줄에 하나)"
   }
 }

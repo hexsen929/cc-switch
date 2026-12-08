@@ -41,35 +41,8 @@ export interface SkillToolRunResult {
   output: string;
 }
 
-export interface DiscoveredSkillTool {
-  name: string;
-  executablePath: string | null;
-  linkedSkills: string[];
-  owner:
-    | "npm"
-    | "brew"
-    | "pipx"
-    | "uv"
-    | "application"
-    | "bundled"
-    | "python"
-    | "system"
-    | "unknown"
-    | "missing";
-  ownerPath: string | null;
-  suggestedRecord: SkillTool | null;
-  managedId: string | null;
-}
-
-export interface SkillToolDiscovery {
-  tools: DiscoveredSkillTool[];
-  scannedSkills: number;
-  warnings: string[];
-}
-
 export const skillToolsApi = {
   list: () => invoke<SkillTool[]>("list_skill_tools"),
-  discover: () => invoke<SkillToolDiscovery>("discover_skill_tools"),
   save: (record: SkillTool) => invoke<SkillTool>("save_skill_tool", { record }),
   remove: (id: string) => invoke<void>("remove_skill_tool", { id }),
   check: (id: string) => invoke<SkillToolCheck>("check_skill_tool", { id }),

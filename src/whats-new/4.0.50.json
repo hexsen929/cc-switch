@@ -3,13 +3,6 @@
   "items": [
     {
       "type": "new",
-      "zh": "依赖工具自动识别 Skill 使用的本机程序和附带二进制",
-      "zh-TW": "依賴工具自動識別 Skill 使用的本機程式與附帶二進位檔",
-      "en": "Automatically detect local programs and bundled binaries used by installed Skills",
-      "ja": "インストール済み Skill のローカル依存ツールと付属バイナリを自動検出"
-    },
-    {
-      "type": "new",
       "zh": "Skills 新增依赖工具，可管理二进制版本和更新",
       "zh-TW": "Skills 新增依賴工具，可管理二進位版本與更新",
       "en": "Manage Skill dependency tools, their versions and updates from Skills",
