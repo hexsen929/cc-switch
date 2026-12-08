@@ -7347,6 +7347,7 @@ mod agy_model_list_tests {
             "Antigravity",
             "agy",
             Some(target),
+            None,
         )
         .await
         .unwrap();
