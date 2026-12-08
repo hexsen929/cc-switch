@@ -3,17 +3,31 @@
   "items": [
     {
       "type": "new",
-      "zh": "Skills 新增依赖工具，可管理二进制版本和更新",
-      "zh-TW": "Skills 新增依賴工具，可管理二進位版本與更新",
-      "en": "Manage Skill dependency tools, their versions and updates from Skills",
-      "ja": "Skills から依存ツールのバージョン確認と更新が可能に"
+      "zh": "Antigravity 直连时也能调 Gemini 4 的思考等级",
+      "zh-TW": "Antigravity 直連時也能調整 Gemini 4 的思考等級",
+      "en": "Antigravity can adjust Gemini 4 reasoning levels when connecting directly",
+      "ja": "Antigravity の直接接続でも Gemini 4 の思考レベルを調整可能に"
     },
     {
       "type": "new",
-      "zh": "依赖工具可单独卸载软件，也可只移除管理记录",
-      "zh-TW": "依賴工具可單獨解除安裝軟體，也可僅移除管理記錄",
-      "en": "Uninstall a dependency tool or stop managing it while keeping the software",
-      "ja": "依存ソフトのアンインストールと管理解除を個別に実行可能に"
+      "zh": "Antigravity 路由和聚合模式下可用 /effort 切换思考等级",
+      "zh-TW": "Antigravity 路由和聚合模式下可用 /effort 切換思考等級",
+      "en": "Switch Antigravity reasoning levels with /effort in routing and aggregation",
+      "ja": "Antigravity のルーティングと集約で /effort による思考レベル切替に対応"
+    },
+    {
+      "type": "new",
+      "zh": "WorkBuddy 新增 73 个供应商预设",
+      "zh-TW": "WorkBuddy 新增 73 個供應商預設",
+      "en": "73 more provider presets for WorkBuddy",
+      "ja": "WorkBuddy に 73 件のプロバイダープリセットを追加"
+    },
+    {
+      "type": "new",
+      "zh": "Skills 依赖工具支持版本管理、更新和卸载",
+      "zh-TW": "Skills 依賴工具支援版本管理、更新與解除安裝",
+      "en": "Manage, update and uninstall Skill dependency tools",
+      "ja": "Skill 依存ツールのバージョン管理・更新・アンインストールに対応"
     }
   ]
 }

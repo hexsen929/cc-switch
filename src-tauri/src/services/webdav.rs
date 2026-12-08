@@ -3,7 +3,9 @@
 //! Low-level HTTP primitives for WebDAV operations (PUT, GET, HEAD, MKCOL, PROPFIND).
 //! The sync protocol logic lives in [`super::webdav_sync`].
 
+use bytes::Bytes;
 use reqwest::{Method, RequestBuilder, StatusCode, Url};
+use std::error::Error;
 use std::time::Duration;
 
 use crate::error::AppError;
@@ -237,22 +239,53 @@ pub(crate) async fn put_bytes_conditional(
     content_type: &str,
     condition: Option<&super::sync_protocol::ManifestPrecondition>,
 ) -> Result<Option<String>, AppError> {
-    let client = http_client::get();
-    let mut request = client
-        .put(url)
-        .header("Content-Type", content_type)
-        .timeout(transfer_timeout(bytes.len() as u64))
-        .body(bytes);
-    match condition {
-        Some(super::sync_protocol::ManifestPrecondition::Missing) => {
-            request = request.header("If-None-Match", "*");
+    put_bytes_with_client(
+        &http_client::get(),
+        url,
+        auth,
+        bytes,
+        content_type,
+        condition,
+    )
+    .await
+}
+
+async fn put_bytes_with_client(
+    client: &reqwest::Client,
+    url: &str,
+    auth: &WebDavAuth,
+    bytes: Vec<u8>,
+    content_type: &str,
+    condition: Option<&super::sync_protocol::ManifestPrecondition>,
+) -> Result<Option<String>, AppError> {
+    let timeout = transfer_timeout(bytes.len() as u64);
+    let bytes = Bytes::from(bytes);
+    let request = || {
+        let mut request = client
+            .put(url)
+            .header("Content-Type", content_type)
+            .timeout(timeout)
+            .body(bytes.clone());
+        match condition {
+            Some(super::sync_protocol::ManifestPrecondition::Missing) => {
+                request = request.header("If-None-Match", "*");
+            }
+            Some(super::sync_protocol::ManifestPrecondition::Match(etag)) => {
+                request = request.header("If-Match", etag);
+            }
+            None => {}
         }
-        Some(super::sync_protocol::ManifestPrecondition::Match(etag)) => {
-            request = request.header("If-Match", etag);
-        }
-        None => {}
+        apply_auth(request, auth)
+    };
+    let mut result = request().send().await;
+    // An unconditional PUT can safely replay the same immutable bytes once.
+    // A conditional manifest commit may already have succeeded when its response
+    // was lost. Leave reconciliation to the sync protocol rather than retrying
+    // with a stale ETag and falsely reporting a concurrent-write conflict.
+    if condition.is_none() && result.as_ref().is_err_and(is_incomplete_http_response) {
+        result = request().send().await;
     }
-    let resp = apply_auth(request, auth).send().await.map_err(|error| {
+    let resp = result.map_err(|error| {
         webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, error)
     })?;
     if resp.status() == StatusCode::PRECONDITION_FAILED {
@@ -266,6 +299,20 @@ pub(crate) async fn put_bytes_conditional(
             .map(str::to_string));
     }
     Err(webdav_status_error("PUT", resp.status(), url))
+}
+
+fn is_incomplete_http_response(error: &reqwest::Error) -> bool {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 /// GET bytes from a remote WebDAV URL. Returns `None` on 404.
@@ -450,6 +497,162 @@ fn ensure_content_length_within_limit(
 mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderValue, CONTENT_LENGTH};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn put_retries_once_after_an_incomplete_http_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/backup.sql", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "PUT /backup.sql HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = [0; 4];
+                reader.read_exact(&mut body).await.unwrap();
+                assert_eq!(&body, b"data");
+                if attempt == 1 {
+                    socket
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+                socket.shutdown().await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            put_bytes_with_client(
+                &client,
+                &url,
+                &None,
+                b"data".to_vec(),
+                "application/sql",
+                None,
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn conditional_manifest_put_does_not_replay_an_incomplete_response() {
+        use crate::services::sync_protocol::ManifestPrecondition;
+
+        for condition in [
+            ManifestPrecondition::Missing,
+            ManifestPrecondition::Match("\"previous\"".into()),
+        ] {
+            let expected = match &condition {
+                ManifestPrecondition::Missing => "if-none-match: *",
+                ManifestPrecondition::Match(_) => "if-match: \"previous\"",
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+                assert!(headers.to_ascii_lowercase().contains(expected));
+                let mut body = [0; 4];
+                reader.read_exact(&mut body).await.unwrap();
+                assert_eq!(&body, b"data");
+                drop(reader);
+                socket.shutdown().await.unwrap();
+                drop(socket);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                        .await
+                        .is_err(),
+                    "a manifest commit must not be replayed with its old precondition"
+                );
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                assert!(put_bytes_with_client(
+                    &client,
+                    &url,
+                    &None,
+                    b"data".to_vec(),
+                    "application/json",
+                    Some(&condition)
+                )
+                .await
+                .is_err());
+                server.await.unwrap();
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_manifest_put_preserves_the_returned_etag() {
+        use crate::services::sync_protocol::ManifestPrecondition;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/manifest.json", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = [0; 4];
+            reader.read_exact(&mut body).await.unwrap();
+            drop(reader);
+            socket
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nETag: \"next\"\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            socket.shutdown().await.unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let etag = put_bytes_with_client(
+                &client,
+                &url,
+                &None,
+                b"data".to_vec(),
+                "application/json",
+                Some(&ManifestPrecondition::Missing),
+            )
+            .await
+            .unwrap();
+            assert_eq!(etag.as_deref(), Some("\"next\""));
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn build_remote_url_encodes_path_segments() {

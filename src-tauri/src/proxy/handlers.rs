@@ -3457,13 +3457,13 @@ pub async fn handle_agy(
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    // 聚合模型：先换成成员的上游模型名（可能还带着变体的 `@<档位>`），下面再处理变体。
+    // 聚合模型：先换成成员的上游模型名（可能还带着变体的 `@effort-<档位>`），下面再处理变体。
     let stack = match resolve_agy_stack_target(&state, &mut path, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
     };
     let mut body_changed = stack.is_some() && !path.starts_with("/v1beta/");
-    // 推理强度变体：去掉 `@<档位>`、覆盖强度。只有改过才重写 body 字节（重试按字节重放）。
+    // 推理强度变体：去掉 `@effort-<档位>`、覆盖强度。只有改过才重写 body 字节（重试按字节重放）。
     if let Some((rewritten, level)) =
         crate::proxy::providers::agy::rewrite_effort_variant(&path, &mut body)
     {
@@ -3569,7 +3569,7 @@ pub async fn handle_agy(
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
             }
-            // genai 请求体没有 `model`，失败行也要记上游名，不然会落回带 `@<档位>` 的
+            // genai 请求体没有 `model`，失败行也要记上游名，不然会落回带 `@effort-<档位>` 的
             // `request_model`，按模型统计多出一行
             ctx.outbound_model = err
                 .outbound_model
