@@ -19,6 +19,7 @@ import {
   type SkillToolCheck,
   type SkillToolSource,
   type SkillToolUninstallPlan,
+  type DiscoveredSkillTool,
 } from "@/lib/api/skillTools";
 import type { InstalledSkill } from "@/lib/api/skills";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -57,6 +58,18 @@ export function SkillToolsPanel({
   const records = useQuery({
     queryKey: QUERY_KEY,
     queryFn: skillToolsApi.list,
+  });
+  const discovery = useQuery({
+    queryKey: [
+      "skill-tool-discovery",
+      skills
+        .map((skill) => skill.directory)
+        .sort()
+        .join("\n"),
+    ],
+    queryFn: skillToolsApi.discover,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
   const [checks, setChecks] = useState<Record<string, SkillToolCheck>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -132,8 +145,26 @@ export function SkillToolsPanel({
             : t("skillTools.updated", { version: result.check.currentVersion }),
         );
       }
+      void client.invalidateQueries({ queryKey: ["skill-tool-discovery"] });
     });
   };
+
+  const managed = (tool: DiscoveredSkillTool) =>
+    records.data?.some(
+      (record) =>
+        record.id === tool.managedId ||
+        record.executable === tool.executablePath,
+    ) ?? false;
+  const discovered =
+    discovery.data?.tools.filter((tool) => !managed(tool)) ?? [];
+  const addDiscovered = (tool: DiscoveredSkillTool) =>
+    void operate(`discovery:${tool.executablePath ?? tool.name}`, async () => {
+      if (!tool.suggestedRecord) return;
+      await skillToolsApi.save(tool.suggestedRecord);
+      await client.invalidateQueries({ queryKey: QUERY_KEY });
+      void client.invalidateQueries({ queryKey: ["skill-tool-discovery"] });
+      toast.success(t("skillTools.added"));
+    });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -141,15 +172,30 @@ export function SkillToolsPanel({
         <p className="max-w-3xl text-body text-fg-2">
           {t("skillTools.description")}
         </p>
-        <Button
-          variant="neutral"
-          size="regular"
-          disabled={busy}
-          onClick={() => setEditing(emptyRecord())}
-        >
-          <Plus className="h-4 w-4" />
-          {t("skillTools.add")}
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          <Button
+            variant="neutral"
+            size="regular"
+            disabled={busy || discovery.isFetching}
+            onClick={() => void discovery.refetch()}
+          >
+            {discovery.isFetching ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {t("skillTools.scan")}
+          </Button>
+          <Button
+            variant="neutral"
+            size="regular"
+            disabled={busy}
+            onClick={() => setEditing(emptyRecord())}
+          >
+            <Plus className="h-4 w-4" />
+            {t("skillTools.add")}
+          </Button>
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-6 pb-6">
         {records.isLoading && <p role="status">{t("common.loading")}</p>}
@@ -161,10 +207,107 @@ export function SkillToolsPanel({
             </Button>
           </div>
         )}
-        {records.data?.length === 0 && (
-          <p className="rounded-panel border border-border p-6 text-body text-fg-2">
-            {t("skillTools.empty")}
-          </p>
+        {records.data?.length === 0 &&
+          !discovery.isPending &&
+          discovered.length === 0 && (
+            <p className="rounded-panel border border-border p-6 text-body text-fg-2">
+              {t("skillTools.empty")}
+            </p>
+          )}
+        <section
+          aria-label={t("skillTools.discoveredTitle")}
+          className="mb-4 space-y-3"
+        >
+          <h2 className="text-section font-medium">
+            {t("skillTools.discoveredTitle")}
+          </h2>
+          {discovery.isPending && (
+            <p role="status" className="text-body text-fg-2">
+              {t("skillTools.scanning")}
+            </p>
+          )}
+          {discovery.isError && (
+            <p role="alert" className="text-body text-danger">
+              {extractErrorMessage(discovery.error)}
+            </p>
+          )}
+          {discovery.data && (
+            <p className="text-caption text-fg-3">
+              {t("skillTools.scanSummary", {
+                count: discovery.data.scannedSkills,
+                tools: discovery.data.tools.length,
+              })}
+            </p>
+          )}
+          {discovery.data?.warnings.map((warning) => (
+            <p key={warning} className="text-caption text-warning-text">
+              {warning}
+            </p>
+          ))}
+          {discovered.map((tool) => (
+            <article
+              key={tool.executablePath ?? `missing:${tool.name}`}
+              aria-label={tool.name}
+              className="rounded-panel border border-border bg-surface p-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <h3 className="text-section font-medium">{tool.name}</h3>
+                  <p className="text-caption text-fg-2">
+                    {t("skillTools.linked", {
+                      names: tool.linkedSkills.join(", "),
+                    })}
+                  </p>
+                  <p className="text-caption text-fg-3">
+                    {t(`skillTools.owners.${tool.owner}`)}
+                  </p>
+                  {tool.executablePath && (
+                    <p className="break-all font-mono text-caption text-fg-3">
+                      {tool.executablePath}
+                    </p>
+                  )}
+                  {tool.ownerPath && (
+                    <p className="break-all font-mono text-caption text-fg-3">
+                      {tool.ownerPath}
+                    </p>
+                  )}
+                </div>
+                {tool.suggestedRecord ? (
+                  <Button
+                    variant="neutral"
+                    size="compact"
+                    disabled={busy}
+                    onClick={() => addDiscovered(tool)}
+                  >
+                    {t("skillTools.manage")}
+                  </Button>
+                ) : !["application", "bundled", "system", "missing"].includes(
+                    tool.owner,
+                  ) && tool.executablePath ? (
+                  <Button
+                    variant="neutral"
+                    size="compact"
+                    disabled={busy}
+                    onClick={() =>
+                      setEditing({
+                        ...emptyRecord(),
+                        name: tool.name,
+                        executable: tool.executablePath!,
+                        linkedSkills: tool.linkedSkills,
+                      })
+                    }
+                  >
+                    {t("skillTools.configure")}
+                  </Button>
+                ) : null}
+              </div>
+            </article>
+          ))}
+        </section>
+        {(records.data?.length ?? 0) > 0 && (
+          <h2 className="mb-3 text-section font-medium">
+            {t("skillTools.managedTitle")}
+          </h2>
         )}
         <div className="space-y-3">
           {records.data?.map((record) => {
@@ -336,6 +479,9 @@ export function SkillToolsPanel({
               return next;
             });
             await client.invalidateQueries({ queryKey: QUERY_KEY });
+            void client.invalidateQueries({
+              queryKey: ["skill-tool-discovery"],
+            });
             setEditing(null);
           }}
         />

@@ -1690,6 +1690,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_skill_tools,
+            commands::discover_skill_tools,
             commands::save_skill_tool,
             commands::remove_skill_tool,
             commands::check_skill_tool,

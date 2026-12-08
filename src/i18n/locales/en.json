@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "Tools",
-    "description": "Manage executables used by Skills. Add a tool once, then check, update, edit or stop managing it here. Skill files and executable versions are managed separately.",
+    "description": "Dependencies are detected from installed Skills and local programs. Verified packages can be added to management; bundled and application-owned tools show who updates them.",
     "add": "Add tool",
     "empty": "No tools are managed yet. Add any executable used by a Skill; no code changes are needed.",
     "command": "Update command",
@@ -6651,6 +6651,26 @@
     "sharedRecords": "Other records sharing this installation: {{names}}",
     "uninstallVerified": "The selected installation was verified as removed. If another installation is available, its path is shown.",
     "uninstallProgram": "Uninstall executable (optional)",
-    "uninstallArgs": "Uninstall arguments (one per line)"
+    "uninstallArgs": "Uninstall arguments (one per line)",
+    "scan": "Rescan dependencies",
+    "scanning": "Scanning installed Skills and local programs…",
+    "discoveredTitle": "Detected dependencies",
+    "managedTitle": "Managed tools",
+    "scanSummary": "Scanned {{count}} Skills · found {{tools}} tools",
+    "manage": "Manage tool",
+    "configure": "Configure management",
+    "added": "Tool added to management.",
+    "owners": {
+      "npm": "npm package",
+      "brew": "Homebrew formula",
+      "pipx": "pipx environment",
+      "uv": "uv tool environment",
+      "application": "Included with an application; update through that application",
+      "bundled": "Bundled with the Skill; update through the Skill",
+      "python": "Python command; select its actual environment to manage it",
+      "system": "System tool",
+      "unknown": "Installation source needs configuration",
+      "missing": "Declared by the Skill; not found on this computer"
+    }
   }
 }

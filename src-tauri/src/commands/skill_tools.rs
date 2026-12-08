@@ -17,6 +17,8 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 mod uninstall;
 pub use uninstall::*;
+mod discovery;
+pub use discovery::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillToolCommand {
@@ -139,8 +141,10 @@ fn validate_package(package: &str, npm: bool, brew: bool) -> bool {
     if npm {
         NPM.is_match(package)
     } else if brew {
+        static FORMULA: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+@-]*$").unwrap());
         let parts: Vec<_> = package.split('/').collect();
-        matches!(parts.len(), 1 | 3) && parts.iter().all(|part| PACKAGE.is_match(part))
+        matches!(parts.len(), 1 | 3) && parts.iter().all(|part| FORMULA.is_match(part))
     } else {
         PACKAGE.is_match(package)
     }

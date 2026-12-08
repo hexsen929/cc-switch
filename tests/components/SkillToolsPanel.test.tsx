@@ -7,6 +7,7 @@ import type { SkillTool, SkillToolCheck } from "@/lib/api/skillTools";
 
 const m = vi.hoisted(() => ({
   list: vi.fn(),
+  discover: vi.fn(),
   save: vi.fn(),
   remove: vi.fn(),
   check: vi.fn(),
@@ -20,6 +21,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@/lib/api/skillTools", () => ({
   skillToolsApi: {
     list: m.list,
+    discover: m.discover,
     save: m.save,
     remove: m.remove,
     check: m.check,
@@ -70,6 +72,7 @@ describe("SkillToolsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     m.list.mockResolvedValue([entry]);
+    m.discover.mockResolvedValue({ tools: [], scannedSkills: 0, warnings: [] });
     m.check.mockResolvedValue(status);
     m.save.mockResolvedValue({ ...entry, id: "new-record" });
     m.remove.mockResolvedValue(undefined);
@@ -304,5 +307,113 @@ describe("SkillToolsPanel", () => {
     );
     expect(m.uninstall).not.toHaveBeenCalled();
     expect(m.remove).not.toHaveBeenCalled();
+  });
+
+  it("automatically scans on entry and shows application and bundled dependencies without installing them", async () => {
+    m.discover.mockResolvedValue({
+      scannedSkills: 3,
+      warnings: [],
+      tools: [
+        {
+          name: "wechatide",
+          executablePath: "/Applications/Devtools.app/Contents/MacOS/wechatide",
+          linkedSkills: ["wechatide-skill"],
+          owner: "application",
+          ownerPath: "/Applications/Devtools.app",
+          suggestedRecord: null,
+          managedId: null,
+        },
+        {
+          name: "panda-dex-dumper",
+          executablePath: "/skills/rev-dex-dumper/panda-dex-dumper",
+          linkedSkills: ["rev-dex-dumper"],
+          owner: "bundled",
+          ownerPath: "/skills/rev-dex-dumper",
+          suggestedRecord: null,
+          managedId: null,
+        },
+      ],
+    });
+    renderPanel();
+    expect(
+      await screen.findByRole("article", { name: "wechatide" }),
+    ).toHaveTextContent("/Applications/Devtools.app");
+    expect(
+      screen.getByRole("article", { name: "panda-dex-dumper" }),
+    ).toHaveTextContent("skillTools.owners.bundled");
+    expect(m.discover).toHaveBeenCalledTimes(1);
+    expect(m.save).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+    expect(
+      within(screen.getByRole("article", { name: "wechatide" })).queryByRole(
+        "button",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("adds a verified discovery with its package and Skill associations without executing it", async () => {
+    const suggested = {
+      ...entry,
+      id: "",
+      name: "browser-helper",
+      executable: "/opt/homebrew/bin/browser-helper",
+      linkedSkills: ["browser-skill"],
+    };
+    m.discover.mockResolvedValue({
+      scannedSkills: 1,
+      warnings: [],
+      tools: [
+        {
+          name: suggested.name,
+          executablePath: suggested.executable,
+          linkedSkills: suggested.linkedSkills,
+          owner: "npm",
+          ownerPath: "/opt/homebrew",
+          suggestedRecord: suggested,
+          managedId: null,
+        },
+      ],
+    });
+    renderPanel();
+    const candidate = await screen.findByRole("article", {
+      name: suggested.name,
+    });
+    m.list.mockResolvedValue([entry, { ...suggested, id: "new-record" }]);
+    await userEvent.click(
+      within(candidate).getByRole("button", { name: "skillTools.manage" }),
+    );
+    await waitFor(() => expect(m.save).toHaveBeenCalledWith(suggested));
+    expect(
+      await screen.findByRole("region", { name: suggested.name }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("article", { name: suggested.name }),
+    ).not.toBeInTheDocument();
+    expect(m.check).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+  });
+
+  it("does not duplicate an already managed installation from a scan", async () => {
+    m.discover.mockResolvedValue({
+      scannedSkills: 1,
+      warnings: [],
+      tools: [
+        {
+          name: "agent-desktop",
+          executablePath: "/opt/homebrew/bin/agent-desktop",
+          linkedSkills: ["agent-desktop"],
+          owner: "npm",
+          ownerPath: "/opt/homebrew",
+          suggestedRecord: entry,
+          managedId: entry.id,
+        },
+      ],
+    });
+    renderPanel();
+    await screen.findByRole("region", { name: entry.name });
+    await waitFor(() => expect(m.discover).toHaveBeenCalled());
+    expect(
+      screen.queryByRole("button", { name: "skillTools.manage" }),
+    ).not.toBeInTheDocument();
   });
 });

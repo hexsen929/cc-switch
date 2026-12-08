@@ -6606,7 +6606,7 @@
   },
   "skillTools": {
     "tab": "依存ツール",
-    "description": "Skill が使用する実行プログラムを管理します。追加後はバージョンの確認、更新、編集、管理の解除ができます。Skill ファイルとプログラムのバージョンは個別に管理されます。",
+    "description": "インストール済み Skill からローカルの依存ツールを自動検出します。確認済みのパッケージは管理に追加でき、アプリや Skill の付属ツールには更新元を表示します。",
     "add": "ツールを追加",
     "empty": "ツールの登録はまだありません。コードを変更せずに、Skill が使用するプログラムを追加できます。",
     "command": "更新コマンド",
@@ -6651,6 +6651,26 @@
     "sharedRecords": "このインストールを共有する他の登録：{{names}}",
     "uninstallVerified": "選択したインストールの削除を確認しました。別のインストールがある場合は、そのパスを表示します。",
     "uninstallProgram": "アンインストールを実行するプログラム（任意）",
-    "uninstallArgs": "アンインストールの引数（1 行に 1 つ）"
+    "uninstallArgs": "アンインストールの引数（1 行に 1 つ）",
+    "scan": "依存関係を再スキャン",
+    "scanning": "インストール済み Skill とローカルプログラムをスキャン中…",
+    "discoveredTitle": "検出された依存関係",
+    "managedTitle": "管理中のツール",
+    "scanSummary": "{{count}} 個の Skill をスキャン · {{tools}} 個のツールを検出",
+    "manage": "管理に追加",
+    "configure": "管理方法を設定",
+    "added": "ツールを管理に追加しました。",
+    "owners": {
+      "npm": "npm パッケージ",
+      "brew": "Homebrew Formula",
+      "pipx": "pipx 環境",
+      "uv": "uv ツール環境",
+      "application": "アプリ付属のプログラム。アプリ側で更新してください",
+      "bundled": "Skill 付属のプログラム。Skill 側で更新してください",
+      "python": "Python コマンド。管理する実際の環境を選択してください",
+      "system": "システムツール",
+      "unknown": "インストール元の設定が必要",
+      "missing": "Skill が宣言した依存関係。このコンピューターでは未検出"
+    }
   }
 }
