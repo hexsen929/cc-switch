@@ -902,6 +902,35 @@ describe("PluginsPage", () => {
     );
   });
 
+  it("shows Claude Code built-in plugins without individual update or uninstall actions", async () => {
+    m.listInstalled.mockResolvedValue([
+      plugin({
+        id: "cc-plugin-agents-md@builtin",
+        name: "cc-plugin-agents-md",
+        marketplace: "builtin",
+        version: undefined,
+        displayName: "AGENTS.md",
+        description: "AGENTS.md as project instructions",
+        category: "model-input",
+        scope: "user",
+        manageable: true,
+        removable: false,
+        installable: false,
+      }),
+    ]);
+    renderPage();
+
+    const toggle = await screen.findByRole("switch", {
+      name: "pluginsPage.enableAria",
+    });
+    expect(toggle).toBeEnabled();
+    expect(screen.getByText("pluginsPage.builtIn")).toBeInTheDocument();
+    expect(screen.queryByText("unknown")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "pluginsPage.moreActions" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("installs an OpenClaw package under its plugin id after confirming", async () => {
     m.listInstalled.mockResolvedValue([]);
     m.listCatalog.mockResolvedValue([

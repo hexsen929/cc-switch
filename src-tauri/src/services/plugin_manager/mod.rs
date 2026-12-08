@@ -126,7 +126,7 @@ pub struct PluginEntry {
     pub project_path: Option<String>,
     /// CC Switch 能不能启停它：Claude Code 只管 user 范围（项目范围的跟着项目目录走）。
     pub manageable: bool,
-    /// 能不能卸载、更新：OpenClaw 随程序自带的插件只能开关。
+    /// 能不能卸载、更新：OpenClaw 随程序自带的插件和 Claude Code `@builtin` 插件只能开关。
     pub removable: bool,
     /// 市场允许安装（Codex 的 `installPolicy` 不是 `NOT_AVAILABLE`）。
     pub installable: bool,
@@ -560,6 +560,15 @@ fn split_id(id: &str) -> (String, String) {
     }
 }
 
+fn reject_claude_builtin_mutation(app: PluginApp, id: &str, operation: &str) -> Result<(), String> {
+    if app == PluginApp::Claude && split_id(id).1 == "builtin" {
+        return Err(format!(
+            "{id} is built into Claude Code and cannot be {operation} individually. Update Claude Code to get built-in plugin updates."
+        ));
+    }
+    Ok(())
+}
+
 // ───────────────────────────── 插件清单（plugin.json） ─────────────────────────────
 
 /// 从 WSL UNC 路径取出发行版根（`\\wsl$\Ubuntu` 或 `\\wsl.localhost\Ubuntu`）。
@@ -704,6 +713,7 @@ fn parse_claude_listing(value: &Value, wsl_root: Option<&Path>) -> PluginListing
         .filter_map(|item| {
             let id = str_field(item, "id").or_else(|| str_field(item, "pluginId"))?;
             let (name, market) = split_id(&id);
+            let built_in = market == "builtin";
             let scope = str_field(item, "scope");
             let project_path = (scope.as_deref() != Some("user"))
                 .then(|| str_field(item, "projectPath"))
@@ -721,18 +731,22 @@ fn parse_claude_listing(value: &Value, wsl_root: Option<&Path>) -> PluginListing
             Some(PluginEntry {
                 name,
                 marketplace: market,
-                display_name: manifest.display_name,
-                version: str_field(item, "version"),
-                description: manifest.description.or(catalog_description),
-                category: manifest.category,
+                display_name: str_field(item, "displayName").or(manifest.display_name),
+                version: str_field(item, "version")
+                    .filter(|version| !built_in || !version.eq_ignore_ascii_case("unknown")),
+                description: manifest
+                    .description
+                    .or_else(|| str_field(item, "summary"))
+                    .or(catalog_description),
+                category: manifest.category.or_else(|| str_field(item, "category")),
                 installed: true,
                 enabled: item
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 manageable: scope.as_deref().is_none_or(|s| s == "user"),
-                removable: scope.as_deref().is_none_or(|s| s == "user"),
-                installable: true,
+                removable: !built_in && scope.as_deref().is_none_or(|s| s == "user"),
+                installable: !built_in,
                 installed_id: None,
                 catalog_id: None,
                 scope,
@@ -1079,6 +1093,7 @@ pub fn uninstall_plugin(
     id: &str,
 ) -> Result<PluginActionOutcome, String> {
     validate_app_plugin_id(app, id)?;
+    reject_claude_builtin_mutation(app, id, "uninstalled")?;
     match app {
         PluginApp::Claude => run_cli(
             app,
@@ -1260,6 +1275,7 @@ pub fn update_plugin(
     id: &str,
 ) -> Result<PluginActionOutcome, String> {
     validate_app_plugin_id(app, id)?;
+    reject_claude_builtin_mutation(app, id, "updated")?;
     match app {
         PluginApp::Claude => {
             let out = run_cli(
@@ -1617,6 +1633,56 @@ mod tests {
         );
         assert_eq!(listing.available.len(), 1);
         assert_eq!(listing.available[0].id, "superpowers@official");
+    }
+
+    #[test]
+    fn claude_builtin_plugins_are_toggleable_but_not_individually_updated_or_removed() {
+        let value = json!({
+            "installed": [
+                {"id":"cc-plugin-agents-md@builtin","version":"unknown","scope":"user","enabled":true,"displayName":"AGENTS.md","summary":"Project instructions","category":"model-input"},
+                {"id":"cc-plugin-plugin-authoring@builtin","version":"unknown","scope":"user","enabled":true,"displayName":"Plugin authoring","summary":"Write and debug plugins","category":"skills-and-agents"},
+                {"id":"cc-plugin-privacy@builtin","version":"unknown","scope":"user","enabled":false,"displayName":"Privacy","summary":"Blocks your email as a client ID","category":"security"},
+                {"id":"cc-plugin-verbs@builtin","version":"unknown","scope":"user","enabled":true,"displayName":"Spinner verbs","summary":"Words beside the spinner","category":"interface"}
+            ]
+        });
+        let listing = parse_claude_listing(&value, None);
+        assert_eq!(listing.installed.len(), 4);
+        for entry in &listing.installed {
+            assert!(entry.enabled || entry.id == "cc-plugin-privacy@builtin");
+            assert!(
+                entry.manageable,
+                "user can toggle built-in plugin {}",
+                entry.id
+            );
+            assert!(
+                !entry.removable,
+                "built-ins follow Claude Code updates: {}",
+                entry.id
+            );
+            assert!(!entry.installable);
+            assert!(
+                entry.version.is_none(),
+                "unknown is not a useful version: {}",
+                entry.id
+            );
+            assert!(entry.install_path.is_none());
+            assert!(entry.display_name.is_some());
+            assert!(entry.description.is_some());
+            assert!(entry.category.is_some());
+        }
+        for id in listing.installed.iter().map(|entry| entry.id.as_str()) {
+            assert!(reject_claude_builtin_mutation(PluginApp::Claude, id, "updated").is_err());
+            assert!(reject_claude_builtin_mutation(PluginApp::Claude, id, "uninstalled").is_err());
+        }
+        assert!(reject_claude_builtin_mutation(
+            PluginApp::Claude,
+            "frontend-design@claude-plugins-official",
+            "updated"
+        )
+        .is_ok());
+        assert!(
+            reject_claude_builtin_mutation(PluginApp::Codex, "thing@builtin", "updated").is_ok()
+        );
     }
 
     #[test]
