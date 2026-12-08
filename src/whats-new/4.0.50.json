@@ -23,6 +23,13 @@
       "ja": "WorkBuddy に 73 件のプロバイダープリセットを追加"
     },
     {
+      "type": "fix",
+      "zh": "Windows 上新版 WorkBuddy 运行时，积分恢复刷新",
+      "zh-TW": "Windows 上新版 WorkBuddy 執行時，積分恢復重新整理",
+      "en": "Credits refresh again while the latest WorkBuddy is running on Windows",
+      "ja": "Windows で新しい WorkBuddy の実行中にクレジットが更新されない問題を修正"
+    },
+    {
       "type": "new",
       "zh": "Skills 依赖工具支持版本管理、更新和卸载",
       "zh-TW": "Skills 依賴工具支援版本管理、更新與解除安裝",

@@ -97,6 +97,15 @@ pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
     Ok(base_dir.join(filename))
 }
 
+/// Return the directory that contains the selected application's prompt file.
+pub fn prompt_dir(app: &AppType) -> Result<PathBuf, AppError> {
+    let path = prompt_file_path(app)?;
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::Message(format!("无法解析提示词目录: {}", path.display())))
+}
+
 fn claude_config_dir() -> Result<PathBuf, AppError> {
     prompt_file_path(&AppType::Claude)?
         .parent()
