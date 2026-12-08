@@ -1727,7 +1727,6 @@ pub fn run() {
             commands::read_codex_instructions_file,
             commands::write_codex_instructions_file,
             commands::delete_codex_instructions_file,
-            commands::open_config_folder,
             commands::pick_directory,
             commands::open_external,
             commands::get_init_error,

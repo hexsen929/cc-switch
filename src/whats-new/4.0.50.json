@@ -3,17 +3,10 @@
   "items": [
     {
       "type": "new",
-      "zh": "Antigravity 直连时也能调 Gemini 4 的思考等级",
-      "zh-TW": "Antigravity 直連時也能調整 Gemini 4 的思考等級",
-      "en": "Antigravity can adjust Gemini 4 reasoning levels when connecting directly",
-      "ja": "Antigravity の直接接続でも Gemini 4 の思考レベルを調整可能に"
-    },
-    {
-      "type": "new",
-      "zh": "Antigravity 路由和聚合模式下可用 /effort 切换思考等级",
-      "zh-TW": "Antigravity 路由和聚合模式下可用 /effort 切換思考等級",
-      "en": "Switch Antigravity reasoning levels with /effort in routing and aggregation",
-      "ja": "Antigravity のルーティングと集約で /effort による思考レベル切替に対応"
+      "zh": "Gemini 4 直连可调思考等级，/effort 支持路由和聚合",
+      "zh-TW": "Gemini 4 直連可調思考等級，/effort 支援路由和聚合",
+      "en": "Direct Gemini 4 effort in Antigravity, with `/effort` in routing and aggregation",
+      "ja": "Gemini 4 の直接接続で思考レベル、ルーティング・集約で /effort に対応"
     },
     {
       "type": "new",
