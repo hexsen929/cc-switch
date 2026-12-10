@@ -18,7 +18,6 @@ import {
   CHANGED_EVENT,
   HIDE_EVENT,
   GLASS_EVENT,
-  HIDE_EVENT,
   SHOW_EVENT,
   trayPanelApi,
   type PanelPlacement,

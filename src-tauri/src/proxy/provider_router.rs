@@ -894,6 +894,7 @@ mod tests {
             name: "five_hour".to_string(),
             utilization,
             resets_at: resets_at.map(|s| s.to_string()),
+            pace_window: Default::default(),
             used_value_usd: None,
             max_value_usd: None,
         }
