@@ -2352,7 +2352,7 @@ pub(crate) fn chat_completion_to_response_with_context(
         chat_tool_calls_to_response_output_items(message, reasoning.as_deref(), tool_context);
     let message_phase = if !projected_tools.items.is_empty() {
         Some("commentary")
-    } else if finish_reason == Some("stop") {
+    } else if finish_reason == Some("stop") && !chat_has_refusal(message) {
         Some("final_answer")
     } else {
         None

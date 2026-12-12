@@ -693,7 +693,7 @@ impl ChatToResponsesState {
         });
         if named_tool_after_text {
             Some("commentary")
-        } else if self.finish_reason.as_deref() == Some("stop") {
+        } else if self.finish_reason.as_deref() == Some("stop") && !self.saw_refusal {
             Some("final_answer")
         } else {
             None
