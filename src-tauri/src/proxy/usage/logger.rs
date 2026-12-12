@@ -491,7 +491,15 @@ impl<'a> UsageLogger<'a> {
         is_streaming: bool,
         gateway_key_id: Option<String>,
     ) -> Result<(), AppError> {
-        let pricing = self.get_model_pricing(&pricing_model)?;
+        let mut pricing = self.get_model_pricing(&pricing_model)?;
+        if let Some(price) = pricing.as_mut() {
+            super::codex_pricing::adjust_context(
+                price,
+                &app_type,
+                &pricing_model,
+                usage.input_tokens,
+            );
+        }
 
         let has_usage = usage.input_tokens > 0
             || usage.output_tokens > 0
