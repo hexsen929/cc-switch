@@ -1225,6 +1225,7 @@ async fn handle_claude_virtual_tool_stream(
                     &state,
                     &provider_id,
                     multiplier,
+                    false,
                     "claude",
                     &model,
                     &request_model,
