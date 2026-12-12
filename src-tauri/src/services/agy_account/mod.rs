@@ -1074,7 +1074,17 @@ impl AgyAccountManager {
                 generation: self.login_generation.load(Ordering::Acquire),
             };
         }
-        let mut store = self.lock_store().await.ok()?;
+        let mut store = match self.lock_store().await {
+            Ok(store) => store,
+            Err(error) => {
+                log::warn!("[AgyAccount] 无法读取账号列表，原文件未改动: {error}");
+                return LoginSnapshot {
+                    account_id: None,
+                    identity: LiveIdentity::Unreadable,
+                    generation: self.login_generation.load(Ordering::Acquire),
+                };
+            }
+        };
         let generation = self.login_generation.load(Ordering::Acquire);
         let live = match self.read_live(&store, false).await {
             Ok(live) => live,

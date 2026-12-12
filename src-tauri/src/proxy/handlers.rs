@@ -2601,6 +2601,8 @@ async fn handle_codex_virtual_tool_stream(
         super::providers::tool_virtual::apply_virtual_tool_response_to_openai_chat_response(
             chat_response,
         );
+    let fast =
+        super::usage::codex_pricing::response_tier(&chat_response).unwrap_or(ctx.requested_fast);
     let responses_response = transform_codex_chat::chat_completion_to_response_with_context(
         chat_response.clone(),
         &tool_context,
@@ -2642,6 +2644,7 @@ async fn handle_codex_virtual_tool_stream(
                     &state,
                     &provider_id,
                     multiplier,
+                    fast,
                     "codex",
                     &model,
                     &request_model,

@@ -1204,7 +1204,7 @@ pub fn run() {
                     }
                 }
 
-                match crate::mcp::dsh::import(&app_state) {
+                match crate::mcp::dsh::import(&app_state, None) {
                     Ok(count) if count > 0 => {
                         log::info!("✓ Imported {count} MCP server(s) from DeepSeek Harness");
                     }
