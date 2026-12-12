@@ -346,7 +346,12 @@ export function ClaudeModelRoutingPanel() {
                     }
                     disabled={!routeEnabled || upsertPolicy.isPending}
                   >
-                    <SelectTrigger className="h-8">
+                    <SelectTrigger
+                      className="h-8"
+                      aria-label={t("proxy.claudeModelRouting.failoverMode", {
+                        defaultValue: "模型备用模式",
+                      })}
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

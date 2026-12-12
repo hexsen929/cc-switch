@@ -599,7 +599,10 @@ function KeyRow({
                 disabled={disabled}
                 onValueChange={setLimitWindow}
               >
-                <SelectTrigger className="text-xs">
+                <SelectTrigger
+                  className="text-xs"
+                  aria-label={t("proxy.lanGateway.limitWindow", "窗口")}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

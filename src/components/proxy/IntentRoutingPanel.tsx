@@ -385,7 +385,10 @@ function RuleCard({
             onChange({ matcher: { type: "intent", intent: v as IntentKind } })
           }
         >
-          <SelectTrigger className="text-xs">
+          <SelectTrigger
+            className="text-xs"
+            aria-label={t("proxy.intentRouting.matcherIntent", "语义意图")}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

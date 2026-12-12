@@ -448,7 +448,11 @@ export function ProviderResourceOverridesConfig({
                   })
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger
+                  aria-label={t("providerOverrides.promptMode", {
+                    defaultValue: "覆盖方式",
+                  })}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -488,7 +492,11 @@ export function ProviderResourceOverridesConfig({
                     })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger
+                    aria-label={t("providerOverrides.promptSelect", {
+                      defaultValue: "选择 Prompt",
+                    })}
+                  >
                     <SelectValue
                       placeholder={t("providerOverrides.promptPlaceholder", {
                         defaultValue: "请选择 Prompt",

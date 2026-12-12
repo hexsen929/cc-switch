@@ -2876,6 +2876,7 @@ mod tests {
             &state,
             "provider",
             rust_decimal::Decimal::ONE,
+            false,
             "claude",
             "m",
             "m",
@@ -3074,6 +3075,7 @@ mod tests {
                     &state,
                     "relay",
                     rust_decimal::Decimal::ONE,
+                    false,
                     "agy",
                     "model",
                     "model",
@@ -3612,6 +3614,7 @@ mod tests {
                     upstream_model: model.into(),
                     original_model: model.into(),
                 }),
+                None,
             )
             .await
             .unwrap();
