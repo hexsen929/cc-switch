@@ -51,6 +51,7 @@ fn merge_settings_for_save(
     // Search credentials and source ordering are edited through their dedicated
     // command. Ordinary settings saves contain only the redacted frontend view.
     incoming.search_mcp = existing.search_mcp.clone();
+    incoming.mailbox = existing.mailbox.clone();
     // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
     incoming.lightweight_mode = existing.lightweight_mode;
     incoming

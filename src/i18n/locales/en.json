@@ -5361,6 +5361,34 @@
       "docsLink": "How to stop Oh My Pi from loading other agents' config"
     }
   },
+  "mailbox": {
+    "title": "Local Mailbox",
+    "help": "Agents exchange messages in local channels. Any local process may have access. Keep secrets out. CC Switch does not sync messages.",
+    "enable": "Enable Mailbox MCP",
+    "off": "Service disabled",
+    "online": "Service running",
+    "stopped": "Gateway stopped. Save to restart it.",
+    "loopback": "The gateway listens on a LAN address only. Choose a loopback or wildcard address.",
+    "copied": "Local address copied",
+    "retention": "Retention in days (1–365)",
+    "shorten": "Saving permanently deletes messages older than {{days}} days. Continue?",
+    "tools": "Tools available to all clients",
+    "clients": "Clients",
+    "clientHint": "Only “Save and sync clients” applies the selection. Turning off the service keeps client settings.",
+    "install": "Save and sync clients",
+    "saved": "Mailbox settings saved",
+    "installed": "MCP settings synced. Restart clients if needed.",
+    "installFailed": "Settings saved. Client sync incomplete. {{error}}",
+    "inbox": "View messages",
+    "channel": "Channel",
+    "shared": "Shared inbox",
+    "clear": "Clear channel",
+    "deleteOne": "Delete message #{{id}}",
+    "confirmDelete": "Permanently delete the selection from “{{channel}}” in {{folder}}?",
+    "empty": "No messages yet",
+    "older": "Older messages",
+    "latest": "Latest messages"
+  },
   "mcpPage": {
     "discovery": {
       "available": "Unmanaged local MCP servers: {{count}}.",

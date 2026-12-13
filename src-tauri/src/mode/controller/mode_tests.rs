@@ -4165,6 +4165,38 @@ async fn changing_the_main_page_switch_sends_apps_in_the_other_mode_back_to_dire
 
 #[tokio::test]
 #[serial]
+async fn mailbox_survives_last_route_exit_and_works_with_the_native_mcp_client() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(
+        AppType::Claude,
+        &[claude("a", "https://a.example", json!({}))],
+        "a",
+    )
+    .await;
+    let mut config = crate::settings::mailbox_config();
+    config.enabled = true;
+    crate::settings::set_mailbox_config(config).unwrap();
+    enter(&state, &AppType::Claude, false).await.unwrap();
+    exit(&state, &AppType::Claude).await.unwrap();
+    assert!(!current::any_proxy());
+    let status = state.proxy_service.get_status().await.unwrap();
+    assert!(status.running);
+    let url = format!(
+        "http://127.0.0.1:{}{}",
+        status.port,
+        crate::mailbox::MCP_PATH
+    );
+    let tools = crate::services::mcp_connectivity::tool_names(json!({"type":"http","url":url}))
+        .await
+        .unwrap();
+    assert_eq!(tools, ["list_channels", "post", "read", "wait"]);
+    exit_all(&state).await.unwrap();
+    assert!(!state.proxy_service.is_running().await);
+}
+
+#[tokio::test]
+#[serial]
 async fn search_mcp_keeps_the_gateway_after_last_route_exits_but_explicit_stops_win() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);

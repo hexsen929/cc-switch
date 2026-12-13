@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   Activity,
   Download,
+  Mail,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -48,6 +49,7 @@ import {
 } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import McpFormModal from "./McpFormModal";
+import { MailboxDialog } from "./MailboxDialog";
 import { McpDiscoveryImportDialog } from "./McpDiscoveryImportDialog";
 import {
   MatrixCell,
@@ -173,6 +175,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   const [drawer, setDrawer] = useState<
     { mode: "add" } | { mode: "edit"; id: string } | null
   >(null);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [discoveryImportOpen, setDiscoveryImportOpen] = useState(false);
@@ -221,7 +224,10 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
     importMutation.isPending ||
     resyncMutation.isPending;
   const dialogOpen =
-    drawer !== null || deleteId !== null || importReport !== null;
+    drawer !== null ||
+    deleteId !== null ||
+    importReport !== null ||
+    mailboxOpen;
   const interactionBlocked = writePending || mutationPending || dialogOpen;
   // 外观上的禁用晚 300ms 才出现：点一个格子写得很快时不让整页按钮闪一下变灰。
   // 写入本身仍由写锁（writeLockRef / interactionBlocked）拦着。
@@ -236,6 +242,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
     writePending ||
     mutationPending ||
     editorSaving ||
+    mailboxOpen ||
     deleteId !== null ||
     importReport !== null;
   React.useEffect(() => {
@@ -664,6 +671,18 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
         }
         actions={
           <>
+            <HoverTip content={t("mailbox.title")}>
+              <Button
+                type="button"
+                variant="quiet"
+                size="icon"
+                aria-label={t("mailbox.title")}
+                disabled={interactionBlocked || isLoading || isError}
+                onClick={() => setMailboxOpen(true)}
+              >
+                <Mail className="h-4 w-4" />
+              </Button>
+            </HoverTip>
             <Button
               type="button"
               variant="quiet"
@@ -1224,6 +1243,14 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
           )}
         </div>
       </div>
+
+      {mailboxOpen && (
+        <MailboxDialog
+          server={serversMap?.["cc-switch-mailbox"]}
+          appIds={appIds}
+          onClose={() => setMailboxOpen(false)}
+        />
+      )}
 
       {drawer && (
         <McpFormModal

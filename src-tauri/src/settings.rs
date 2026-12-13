@@ -600,6 +600,8 @@ pub struct AppSettings {
     /// Device-local web-tool credentials; only dedicated commands may update.
     #[serde(default)]
     pub search_mcp: crate::search_mcp::SearchMcpConfig,
+    #[serde(default)]
+    pub mailbox: crate::mailbox::MailboxConfig,
     /// 自动下载 CC Switch 新版本，下好后问用户要不要安装（默认关）。设备级，不随云同步。
     #[serde(default)]
     pub auto_update_enabled: bool,
@@ -874,6 +876,7 @@ impl Default for AppSettings {
             check_tool_updates_on_startup: false,
             shared_instruction_file: None,
             search_mcp: crate::search_mcp::SearchMcpConfig::default(),
+            mailbox: Default::default(),
             auto_update_enabled: false,
             native_tray_menu: false,
             preserve_codex_official_auth_on_switch: false,
@@ -1261,6 +1264,19 @@ pub fn get_settings() -> AppSettings {
     read_settings().clone()
 }
 
+pub(crate) fn mailbox_config() -> crate::mailbox::MailboxConfig {
+    read_settings().mailbox.clone()
+}
+
+pub(crate) fn gateway_mcp_enabled() -> bool {
+    let settings = read_settings();
+    settings.search_mcp.enabled || settings.mailbox.enabled
+}
+
+pub(crate) fn set_mailbox_config(config: crate::mailbox::MailboxConfig) -> Result<(), AppError> {
+    mutate_settings(|current| current.mailbox = config)
+}
+
 pub fn get_settings_for_frontend() -> AppSettings {
     let mut settings = get_settings();
     settings.search_mcp.redact();
@@ -1290,6 +1306,7 @@ fn replace_general_settings(current: &mut AppSettings, mut incoming: AppSettings
     // held, including when the general save is rolling back another setting.
     incoming.webdav_sync = current.webdav_sync.clone();
     incoming.s3_sync = current.s3_sync.clone();
+    incoming.mailbox = current.mailbox.clone();
     *current = incoming;
 }
 

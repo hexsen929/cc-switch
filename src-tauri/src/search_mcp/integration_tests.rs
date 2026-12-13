@@ -1,6 +1,11 @@
 //! Cloud-only integration fixtures: no real search keys, agent files or network APIs.
 use super::*;
-use axum::{body::Body, middleware, routing::post, Router};
+use axum::{
+    body::{to_bytes, Body},
+    middleware,
+    routing::post,
+    Json, Router,
+};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use tower::Service;

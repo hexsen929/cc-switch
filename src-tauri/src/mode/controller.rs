@@ -1127,10 +1127,10 @@ fn write_direct_for_exit(
     Ok(())
 }
 
-/// 没有应用处于代理模式、且统一联网搜索未启用时，自动停掉代理服务。
+/// 没有应用处于代理模式、且内置 MCP 服务均未启用时，自动停掉代理服务。
 /// 显式关闭全部路由及退出应用仍直接停服，不受此保活判断影响。
 async fn stop_server_if_unused(state: &AppState) {
-    if current::any_proxy() || crate::settings::get_settings().search_mcp.enabled {
+    if current::any_proxy() || crate::settings::gateway_mcp_enabled() {
         return;
     }
     if state.proxy_service.is_running().await {

@@ -5361,6 +5361,34 @@
       "docsLink": "怎样让 Oh My Pi 不读取其他 Agent 的配置"
     }
   },
+  "mailbox": {
+    "title": "本机信箱 Mailbox",
+    "help": "Agent 可在本机按频道收发消息。任何本机进程都可能访问，请勿发送密钥。消息不随 CC Switch 同步。",
+    "enable": "启用 Mailbox MCP",
+    "off": "服务未启用",
+    "online": "服务运行中",
+    "stopped": "网关已停止，保存后重新启动",
+    "loopback": "网关仅监听局域网地址。请改为回环或通配地址。",
+    "copied": "已复制本机地址",
+    "retention": "保留天数（1–365 天）",
+    "shorten": "保存后会永久删除超过 {{days}} 天的消息。继续吗？",
+    "tools": "所有客户端可用的工具",
+    "clients": "客户端",
+    "clientHint": "只有“保存并同步到客户端”会更新勾选状态。关闭服务会保留客户端配置。",
+    "install": "保存并同步到客户端",
+    "saved": "已保存信箱设置",
+    "installed": "已同步 MCP 配置，必要时请重启客户端",
+    "installFailed": "设置已保存，但客户端同步未完成。{{error}}",
+    "inbox": "查看消息",
+    "channel": "频道",
+    "shared": "共享信箱",
+    "clear": "清空频道",
+    "deleteOne": "删除消息 #{{id}}",
+    "confirmDelete": "将从 {{folder}} 的「{{channel}}」中删除所选内容，无法撤销。",
+    "empty": "暂无消息",
+    "older": "更早的消息",
+    "latest": "最新消息"
+  },
   "mcpPage": {
     "discovery": {
       "available": "本机有 {{count}} 个 MCP 尚未纳入 CC Switch 管理。",

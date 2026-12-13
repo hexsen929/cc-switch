@@ -51,6 +51,7 @@ pub mod live;
 mod macos_keychain;
 #[cfg(target_os = "macos")]
 mod macos_tray_window;
+mod mailbox;
 mod mcode_config;
 mod mcp;
 pub mod mode;
@@ -1545,16 +1546,16 @@ pub fn run() {
                 // 定下各应用的直连 / 代理模式（处理旧版遗留的接管状态），再把代理模式的
                 // 应用接上。要排在通用配置片段的自动提取之后：它读的是直连的 live。
                 crate::mode::controller::startup(&state).await;
-                // Standalone search MCP also needs the existing gateway when no
-                // model application is in routed mode. Do not change app modes.
-                if crate::settings::get_settings().search_mcp.enabled {
+                // Local MCPs share the gateway even without routed model clients.
+                crate::mailbox::start_maintenance();
+                if crate::settings::gateway_mcp_enabled() {
                     match state.proxy_service.get_status().await {
                         Ok(status) if !status.running => {
                             if let Err(error) = state.proxy_service.start().await {
-                                log::warn!("启动统一搜索 MCP 网关失败: {error}");
+                                log::warn!("启动本机 MCP 网关失败: {error}");
                             }
                         }
-                        Err(error) => log::warn!("读取搜索 MCP 网关状态失败: {error}"),
+                        Err(error) => log::warn!("读取本机 MCP 网关状态失败: {error}"),
                         _ => {}
                     }
                 }
@@ -1736,6 +1737,12 @@ pub fn run() {
             commands::update_skill_tool,
             commands::plan_skill_tool_uninstall,
             commands::uninstall_skill_tool,
+            crate::mailbox::get_mailbox_config,
+            crate::mailbox::set_mailbox_config,
+            crate::mailbox::add_mailbox_to_apps,
+            crate::mailbox::list_mailbox_channels,
+            crate::mailbox::read_mailbox_channel,
+            crate::mailbox::delete_mailbox_messages,
             crate::search_mcp::get_search_mcp_config,
             crate::search_mcp::get_search_mcp_quotas,
             crate::search_mcp::set_search_mcp_config,

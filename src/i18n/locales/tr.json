@@ -5274,6 +5274,34 @@
       "docsLink": "Oh My Pi'nin diğer ajanların yapılandırmasını yüklemesi nasıl engellenir"
     }
   },
+  "mailbox": {
+    "title": "Yerel Mailbox",
+    "help": "Ajanlar yerel kanallarda mesajlaşır. Diğer yerel işlemler de erişebilir. Gizli anahtar göndermeyin. CC Switch mesajları eşitlemez.",
+    "enable": "Mailbox MCP’yi etkinleştir",
+    "off": "Hizmet devre dışı",
+    "online": "Hizmet çalışıyor",
+    "stopped": "Ağ geçidi durdu. Yeniden başlatmak için kaydedin.",
+    "loopback": "Ağ geçidi yalnızca LAN adresini dinliyor. Geri döngü veya joker adresi seçin.",
+    "copied": "Yerel adres kopyalandı",
+    "retention": "Saklama süresi (1–365 gün)",
+    "shorten": "Kaydettiğinizde {{days}} günden eski mesajlar kalıcı olarak silinecek. Devam edilsin mi?",
+    "tools": "Tüm istemcilerin kullanabileceği araçlar",
+    "clients": "İstemciler",
+    "clientHint": "Seçimi uygulamak için “Kaydet ve eşitle”yi kullanın. Hizmet kapatıldığında istemci ayarları korunur.",
+    "install": "Kaydet ve eşitle",
+    "saved": "Mailbox ayarları kaydedildi",
+    "installed": "MCP ayarları eşitlendi. Gerekirse istemcileri yeniden başlatın.",
+    "installFailed": "Ayarlar kaydedildi. İstemci eşitlemesi tamamlanamadı. {{error}}",
+    "inbox": "Mesajları göster",
+    "channel": "Kanal",
+    "shared": "Ortak gelen kutusu",
+    "clear": "Kanalı temizle",
+    "deleteOne": "#{{id}} numaralı mesajı sil",
+    "confirmDelete": "{{folder}} içindeki “{{channel}}” kanalından seçilen içerik kalıcı olarak silinsin mi?",
+    "empty": "Henüz mesaj yok",
+    "older": "Eski mesajlar",
+    "latest": "Son mesajlar"
+  },
   "mcpPage": {
     "discovery": {
       "available": "Yönetilmeyen yerel MCP sunucusu sayısı: {{count}}.",

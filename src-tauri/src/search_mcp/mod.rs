@@ -5,11 +5,9 @@ mod network;
 mod sources;
 
 use axum::{
-    body::to_bytes,
     extract::{Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,6 +15,7 @@ use std::collections::HashSet;
 
 use crate::app_config::{AppType, McpApps, McpServer};
 use crate::error::AppError;
+use crate::mcp::gateway::{self, error as rpc_error, Rpc};
 use crate::proxy::gateway_auth::{is_loopback_ip, AuthedKey, PeerAddr};
 use crate::proxy::server::ProxyState;
 use crate::store::AppState;
@@ -308,10 +307,6 @@ pub async fn handle_get() -> Response {
         .into_response()
 }
 
-fn rpc_error(id: Value, code: i32, message: &str) -> Response {
-    Json(json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})).into_response()
-}
-
 fn reserve_call(
     db: &crate::Database,
     identity: &str,
@@ -403,47 +398,25 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
     if !loopback && (auth.is_none() || !state.db.get_lan_share_enabled().unwrap_or(false)) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if request
-        .headers()
-        .get("mcp-protocol-version")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|version| !VERSIONS.contains(&version))
-    {
-        return (StatusCode::BAD_REQUEST, "Unsupported MCP protocol version").into_response();
-    }
-    let body = match to_bytes(request.into_body(), 64 * 1024).await {
-        Ok(body) => body,
-        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    let Rpc { id, method, params } = match gateway::parse(request, VERSIONS).await {
+        Ok(rpc) => rpc,
+        Err(response) => return response,
     };
-    let message: Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => return rpc_error(Value::Null, -32700, "Invalid JSON"),
-    };
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
-    if message["jsonrpc"] != "2.0"
-        || !message["method"].is_string()
-        || !(id.is_null() || id.is_string() || id.is_number())
-    {
-        return rpc_error(id, -32600, "Invalid JSON-RPC request");
-    }
-    if id.is_null() {
-        return StatusCode::ACCEPTED.into_response();
-    }
-    let result = match message["method"].as_str().unwrap_or_default() {
-        "initialize" => {
-            let requested = message["params"]["protocolVersion"]
-                .as_str()
-                .unwrap_or_default();
-            json!({"protocolVersion":if VERSIONS.contains(&requested) { requested } else { VERSIONS[0] }, "capabilities":{"tools":{}}, "serverInfo":{"name":"cc-switch-web-search","version":env!("CARGO_PKG_VERSION")},"instructions":"web_search searches configured sources; web_fetch reads public web pages."})
-        }
+    let result = match method.as_str() {
+        "initialize" => gateway::initialize(
+            &params,
+            VERSIONS,
+            "cc-switch-web-search",
+            "web_search searches configured sources; web_fetch reads public web pages.",
+        ),
         "ping" => json!({}),
         "tools/list" => json!({"tools":[
             {"name":"web_search","description":"Search the web and return titles, URLs and snippets.","inputSchema":{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":2000},"count":{"type":"integer","minimum":1,"maximum":10}},"required":["query"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":true}},
             {"name":"web_fetch","description":"Read a public HTTP(S) page as plain text. Private network destinations are rejected.","inputSchema":{"type":"object","properties":{"url":{"type":"string","maxLength":4096}},"required":["url"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":true}}
         ]}),
         "tools/call" => {
-            let name = message["params"]["name"].as_str().unwrap_or_default();
-            let arguments = &message["params"]["arguments"];
+            let name = params["name"].as_str().unwrap_or_default();
+            let arguments = &params["arguments"];
             if !["web_search", "web_fetch"].contains(&name) {
                 return rpc_error(id, -32602, "Unknown tool");
             }
@@ -493,7 +466,7 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
         }
         _ => return rpc_error(id, -32601, "Method not found"),
     };
-    Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+    gateway::success(id, result)
 }
 
 #[cfg(test)]

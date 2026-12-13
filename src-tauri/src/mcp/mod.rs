@@ -17,6 +17,7 @@ pub mod agy;
 mod claude;
 pub(crate) mod codex;
 pub(crate) mod dsh;
+pub(crate) mod gateway;
 mod gemini;
 mod grokbuild;
 mod hermes;

@@ -5361,6 +5361,34 @@
       "docsLink": "So verhindern Sie, dass Oh My Pi die Konfiguration anderer Agenten lädt"
     }
   },
+  "mailbox": {
+    "title": "Lokale Mailbox",
+    "help": "Agenten tauschen Nachrichten in lokalen Kanälen aus. Lokale Prozesse können darauf zugreifen. Keine Schlüssel senden. CC Switch synchronisiert die Nachrichten nicht.",
+    "enable": "Mailbox MCP aktivieren",
+    "off": "Dienst deaktiviert",
+    "online": "Dienst läuft",
+    "stopped": "Gateway gestoppt. Zum Neustart speichern.",
+    "loopback": "Das Gateway lauscht nur auf einer LAN-Adresse. Eine Loopback- oder Wildcard-Adresse wählen.",
+    "copied": "Lokale Adresse kopiert",
+    "retention": "Aufbewahrung in Tagen (1–365)",
+    "shorten": "Beim Speichern werden Nachrichten, die älter als {{days}} Tage sind, endgültig gelöscht. Fortfahren?",
+    "tools": "Tools für alle Clients",
+    "clients": "Clients",
+    "clientHint": "Nur „Speichern und synchronisieren“ übernimmt die Auswahl. Beim Deaktivieren bleiben die Client-Einstellungen erhalten.",
+    "install": "Speichern und synchronisieren",
+    "saved": "Mailbox-Einstellungen gespeichert",
+    "installed": "MCP-Einstellungen synchronisiert. Clients bei Bedarf neu starten.",
+    "installFailed": "Einstellungen gespeichert. Client-Synchronisierung unvollständig. {{error}}",
+    "inbox": "Nachrichten",
+    "channel": "Kanal",
+    "shared": "Gemeinsames Postfach",
+    "clear": "Kanal leeren",
+    "deleteOne": "Nachricht #{{id}} löschen",
+    "confirmDelete": "Auswahl aus „{{channel}}“ in {{folder}} endgültig löschen?",
+    "empty": "Noch keine Nachrichten",
+    "older": "Ältere Nachrichten",
+    "latest": "Neueste Nachrichten"
+  },
   "mcpPage": {
     "discovery": {
       "available": "Nicht verwaltete lokale MCP-Server: {{count}}.",

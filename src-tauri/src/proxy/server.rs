@@ -440,9 +440,10 @@ impl ProxyServer {
             .route("/health", get(handlers::health_check))
             .route("/status", get(handlers::get_status))
             .route(
-                "/mcp/cc-switch/web-search",
+                crate::search_mcp::MCP_PATH,
                 post(crate::search_mcp::handle_mcp).get(crate::search_mcp::handle_get),
             )
+            .route(crate::mailbox::MCP_PATH, post(crate::mailbox::handle_mcp))
             // Claude API (支持带前缀和不带前缀两种格式)
             .route("/v1/messages", post(handlers::handle_messages))
             .route("/claude/v1/messages", post(handlers::handle_messages))
@@ -618,7 +619,10 @@ impl ProxyServer {
 /// 监听地址 + 端口拼成 SocketAddr。不能拼字符串再 parse：裸 IPv6（`::1`）拼出来是
 /// `::1:15721`，`SocketAddr` 只认 `[::1]:15721`（#9743）。方括号写法也收；`localhost`
 /// 是旧库可能留下的值，按 IPv4 回环处理（设置页保存时也是这么改写的）。
-fn listen_socket_addr(listen_address: &str, port: u16) -> Result<SocketAddr, ProxyError> {
+pub(crate) fn listen_socket_addr(
+    listen_address: &str,
+    port: u16,
+) -> Result<SocketAddr, ProxyError> {
     let host = listen_address.trim();
     let host = host
         .strip_prefix('[')
