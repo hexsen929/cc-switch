@@ -150,34 +150,32 @@ describe("MailboxDialog", () => {
     );
   });
   it("labels named project scopes in the inbox", async () => {
-    mocks.invoke.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
-        if (command === "get_mailbox_config")
-          return { config, running: true, endpoint };
-        if (command === "list_mailbox_channels")
-          return [
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_mailbox_config")
+        return { config, running: true, endpoint };
+      if (command === "list_mailbox_channels")
+        return [
+          {
+            name: "handoff",
+            folder: "project:cc-switch",
+            messages: 1,
+            last_id: 43,
+          },
+        ];
+      if (command === "read_mailbox_channel")
+        return {
+          messages: [
             {
-              name: "handoff",
-              folder: "project:cc-switch",
-              messages: 1,
-              last_id: 43,
+              id: 43,
+              agent: "codex",
+              at: "2026-12-01T00:00:00Z",
+              text: "Worktree reply",
             },
-          ];
-        if (command === "read_mailbox_channel")
-          return {
-            messages: [
-              {
-                id: 43,
-                agent: "codex",
-                at: "2026-12-01T00:00:00Z",
-                text: "Worktree reply",
-              },
-            ],
-            has_older: false,
-          };
-        throw new Error(command);
-      },
-    );
+          ],
+          has_older: false,
+        };
+      throw new Error(command);
+    });
     await openDialog();
     fireEvent.click(button("mailbox.inbox"));
     expect(await screen.findByRole("option")).toHaveTextContent(
