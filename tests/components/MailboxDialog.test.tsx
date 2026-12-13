@@ -179,7 +179,7 @@ describe("MailboxDialog", () => {
     await openDialog();
     fireEvent.click(button("mailbox.inbox"));
     expect(await screen.findByRole("option")).toHaveTextContent(
-      "handoff · Project cc-switch (1)",
+      "handoff · mailbox.projectScope (1)",
     );
     expect(await screen.findByText("Worktree reply")).toBeInTheDocument();
     expect(mocks.invoke).toHaveBeenCalledWith("read_mailbox_channel", {
