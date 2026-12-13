@@ -5276,7 +5276,7 @@
   },
   "mailbox": {
     "title": "Yerel Mailbox",
-    "help": "Ajanlar yerel kanallarda mesajlaşır. Diğer yerel işlemler de erişebilir. Gizli anahtar göndermeyin. CC Switch mesajları eşitlemez.",
+    "help": "Ajanlar yerel kanallarda mesajlaşır. Worktree'ler arasında paylaşmak için araç çağrılarında aynı project adını kullanın. Diğer yerel işlemler de erişebilir. Gizli anahtar göndermeyin. CC Switch mesajları eşitlemez.",
     "enable": "Mailbox MCP’yi etkinleştir",
     "off": "Hizmet devre dışı",
     "online": "Hizmet çalışıyor",
@@ -5295,6 +5295,7 @@
     "inbox": "Mesajları göster",
     "channel": "Kanal",
     "shared": "Ortak gelen kutusu",
+    "projectScope": "Proje {{name}}",
     "clear": "Kanalı temizle",
     "deleteOne": "#{{id}} numaralı mesajı sil",
     "confirmDelete": "{{folder}} içindeki “{{channel}}” kanalından seçilen içerik kalıcı olarak silinsin mi?",

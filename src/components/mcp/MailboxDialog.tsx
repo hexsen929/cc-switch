@@ -387,8 +387,13 @@ function Inbox({
         >
           {channels.data?.map((item) => (
             <option key={channelKey(item)} value={channelKey(item)}>
-              {item.name} · {item.folder || t("mailbox.shared")} (
-              {item.messages})
+              {item.name} ·{" "}
+              {item.folder.startsWith("project:")
+                ? t("mailbox.projectScope", {
+                    name: item.folder.slice("project:".length),
+                  })
+                : item.folder || t("mailbox.shared")}{" "}
+              ({item.messages})
             </option>
           ))}
         </select>

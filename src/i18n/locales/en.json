@@ -5363,7 +5363,7 @@
   },
   "mailbox": {
     "title": "Local Mailbox",
-    "help": "Agents exchange messages in local channels. Any local process may have access. Keep secrets out. CC Switch does not sync messages.",
+    "help": "Agents exchange messages in local channels. Use the same project name in tool calls to share across worktrees. Any local process may have access. Keep secrets out. CC Switch does not sync messages.",
     "enable": "Enable Mailbox MCP",
     "off": "Service disabled",
     "online": "Service running",
@@ -5382,6 +5382,7 @@
     "inbox": "View messages",
     "channel": "Channel",
     "shared": "Shared inbox",
+    "projectScope": "Project {{name}}",
     "clear": "Clear channel",
     "deleteOne": "Delete message #{{id}}",
     "confirmDelete": "Permanently delete the selection from “{{channel}}” in {{folder}}?",

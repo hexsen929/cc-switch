@@ -5363,7 +5363,7 @@
   },
   "mailbox": {
     "title": "로컬 Mailbox",
-    "help": "에이전트가 로컬 채널에서 메시지를 주고받습니다. 다른 로컬 프로세스도 접근할 수 있으므로 비밀 키는 보내지 마세요. CC Switch는 메시지를 동기화하지 않습니다.",
+    "help": "에이전트가 로컬 채널에서 메시지를 주고받습니다. worktree 간 공유하려면 도구 호출에서 같은 project 이름을 사용하세요. 다른 로컬 프로세스도 접근할 수 있으므로 비밀 키는 보내지 마세요. CC Switch는 메시지를 동기화하지 않습니다.",
     "enable": "Mailbox MCP 사용",
     "off": "서비스 꺼짐",
     "online": "서비스 실행 중",
@@ -5382,6 +5382,7 @@
     "inbox": "메시지 보기",
     "channel": "채널",
     "shared": "공유 받은편지함",
+    "projectScope": "프로젝트 {{name}}",
     "clear": "채널 비우기",
     "deleteOne": "메시지 #{{id}} 삭제",
     "confirmDelete": "{{folder}}의 ‘{{channel}}’에서 선택한 내용을 영구 삭제할까요?",

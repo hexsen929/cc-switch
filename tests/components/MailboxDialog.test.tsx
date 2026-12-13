@@ -149,6 +149,47 @@ describe("MailboxDialog", () => {
       }),
     );
   });
+  it("labels named project scopes in the inbox", async () => {
+    mocks.invoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "get_mailbox_config")
+          return { config, running: true, endpoint };
+        if (command === "list_mailbox_channels")
+          return [
+            {
+              name: "handoff",
+              folder: "project:cc-switch",
+              messages: 1,
+              last_id: 43,
+            },
+          ];
+        if (command === "read_mailbox_channel")
+          return {
+            messages: [
+              {
+                id: 43,
+                agent: "codex",
+                at: "2026-12-01T00:00:00Z",
+                text: "Worktree reply",
+              },
+            ],
+            has_older: false,
+          };
+        throw new Error(command);
+      },
+    );
+    await openDialog();
+    fireEvent.click(button("mailbox.inbox"));
+    expect(await screen.findByRole("option")).toHaveTextContent(
+      "handoff · Project cc-switch (1)",
+    );
+    expect(await screen.findByText("Worktree reply")).toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledWith("read_mailbox_channel", {
+      folder: "project:cc-switch",
+      channel: "handoff",
+      before: null,
+    });
+  });
   it("does not install when the listener cannot serve loopback clients", async () => {
     mocks.invoke.mockResolvedValueOnce({
       config,

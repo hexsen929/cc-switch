@@ -226,6 +226,61 @@ async fn folder_scope_paging_replies_deletion_and_monotonic_cursors() {
 
 #[tokio::test]
 #[serial]
+async fn project_alias_shares_messages_across_worktrees_and_keeps_projects_separate() {
+    let _home = TestHome::new();
+    enable();
+    let listed = rpc("tools/list", json!({})).await;
+    let post_tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "post")
+        .unwrap();
+    assert!(post_tool["inputSchema"]["properties"]["project"].is_object());
+    assert!(post_tool["inputSchema"]["properties"]["folder"].is_object());
+
+    let first = call(
+        "post",
+        json!({"channel":"handoff","project":"Cc-Switch","text":"from first worktree"}),
+    )
+    .await;
+    let first_id = first["id"].as_i64().unwrap();
+    let reply = call(
+        "post",
+        json!({"channel":"handoff","project":"cc-switch","text":"from second worktree","reply_to":first_id}),
+    )
+    .await;
+    let shared = call(
+        "read",
+        json!({"channel":"handoff","project":"CC-SWITCH","since":0}),
+    )
+    .await;
+    assert_eq!(shared["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(shared["messages"][1]["reply_to"], first_id);
+    assert_eq!(reply["folder"], "project:cc-switch");
+    assert_eq!(
+        call("list_channels", json!({"project":"cc-switch"})).await["channels"][0]["folder"],
+        "project:cc-switch"
+    );
+
+    let isolated = call(
+        "read",
+        json!({"channel":"handoff","project":"another-project","since":0}),
+    )
+    .await;
+    assert_eq!(isolated["messages"], json!([]));
+    assert_eq!(
+        rpc(
+            "tools/call",
+            json!({"name":"post","arguments":{"channel":"handoff","folder":"/repo","project":"cc-switch","text":"ambiguous"}}),
+        )
+        .await["error"]["code"],
+        -32602
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn wait_allows_concurrent_posts_and_times_out_without_replaying() {
     let _home = TestHome::new();
     enable();

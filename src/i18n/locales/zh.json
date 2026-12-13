@@ -5363,7 +5363,7 @@
   },
   "mailbox": {
     "title": "本机信箱 Mailbox",
-    "help": "Agent 可在本机按频道收发消息。任何本机进程都可能访问，请勿发送密钥。消息不随 CC Switch 同步。",
+    "help": "Agent 可在本机按频道收发消息。跨 worktree 时请在工具参数中使用相同的 project 名称。任何本机进程都可能访问，请勿发送密钥。消息不随 CC Switch 同步。",
     "enable": "启用 Mailbox MCP",
     "off": "服务未启用",
     "online": "服务运行中",
@@ -5382,6 +5382,7 @@
     "inbox": "查看消息",
     "channel": "频道",
     "shared": "共享信箱",
+    "projectScope": "项目 {{name}}",
     "clear": "清空频道",
     "deleteOne": "删除消息 #{{id}}",
     "confirmDelete": "将从 {{folder}} 的「{{channel}}」中删除所选内容，无法撤销。",

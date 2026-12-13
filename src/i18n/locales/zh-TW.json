@@ -5363,7 +5363,7 @@
   },
   "mailbox": {
     "title": "本機信箱 Mailbox",
-    "help": "Agent 可在本機依頻道收發訊息。任何本機程序都可能存取，請勿傳送金鑰。訊息不會隨 CC Switch 同步。",
+    "help": "Agent 可在本機依頻道收發訊息。跨 worktree 時，請在工具參數中使用相同的 project 名稱。任何本機程序都可能存取，請勿傳送金鑰。訊息不會隨 CC Switch 同步。",
     "enable": "啟用 Mailbox MCP",
     "off": "服務未啟用",
     "online": "服務執行中",
@@ -5382,6 +5382,7 @@
     "inbox": "檢視訊息",
     "channel": "頻道",
     "shared": "共用信箱",
+    "projectScope": "專案 {{name}}",
     "clear": "清空頻道",
     "deleteOne": "刪除訊息 #{{id}}",
     "confirmDelete": "將從 {{folder}} 的「{{channel}}」中刪除所選內容，無法復原。",

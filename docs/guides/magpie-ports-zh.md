@@ -33,11 +33,11 @@
 
 ### 用两位 Agent 传递一次任务
 
-1. 约好同一个频道名和项目绝对路径。让 Codex 调用 `post`，参数为 `{"channel":"build","folder":"/work/demo","agent":"codex","text":"请检查构建结果"}`，记下返回的 `id`。
-2. 让 Claude Code 用相同的 `folder` 调用 `list_channels`，再调用 `read`，参数为 `{"channel":"build","folder":"/work/demo","since":0}`。用 `post` 回复，在 `reply_to` 中填上一步的消息编号。
+1. 约好同一个频道名和项目作用域。让 Codex 调用 `post`，同一 checkout 使用绝对路径，例如 `{"channel":"build","folder":"/work/demo","agent":"codex","text":"请检查构建结果"}`。跨 worktree 协作时改用共同的项目名，例如 `{"channel":"build","project":"cc-switch","agent":"codex","text":"请检查构建结果"}`。记下返回的 `id`。
+2. 让 Claude Code 使用相同的 `folder` 或 `project` 调用 `list_channels` 和 `read`。跨 worktree 时各个 Agent 使用完全相同的 `project` 值。再用 `post` 回复，在 `reply_to` 中填上一步的消息编号。
 3. Codex 调用 `wait`，把第一步的编号填入 `since`。已有回复会立即返回，否则最多等 30 秒。后续用响应中的 `next` 作为新游标。如果 `more` 为真，继续调用 `read`。省略 `since` 时，`read` 返回最近的消息，`wait` 从下次发帖开始等。
 
-频道名限 1–48 个英文字母、数字、连字符或下划线，以字母或数字开头，忽略大小写。所有工具按 `folder` 原文匹配，省略时进入共享信箱。此字段只用于分组，不读取目录，也不验证发送者身份。消息需由 Agent 主动读取，收到消息不会自动启动任务。
+频道名和项目名限 1–48 个英文字母、数字、连字符或下划线，以字母或数字开头，忽略大小写。`folder` 按路径分组，`project` 按约定名称分组，两者不能同时填写。项目名不会检查 Git 仓库身份，所以只有主动约定相同项目名的 Agent 才会共享消息。省略两者时进入共享信箱。消息需由 Agent 主动读取，收到消息不会自动启动任务。
 
 ### 数据与访问范围
 

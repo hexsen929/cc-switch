@@ -5363,7 +5363,7 @@
   },
   "mailbox": {
     "title": "Lokale Mailbox",
-    "help": "Agenten tauschen Nachrichten in lokalen Kanälen aus. Lokale Prozesse können darauf zugreifen. Keine Schlüssel senden. CC Switch synchronisiert die Nachrichten nicht.",
+    "help": "Agenten tauschen Nachrichten in lokalen Kanälen aus. Für gemeinsame Kanäle über Worktrees hinweg denselben Projektnamen in den Tool-Aufrufen verwenden. Lokale Prozesse können darauf zugreifen. Keine Schlüssel senden. CC Switch synchronisiert die Nachrichten nicht.",
     "enable": "Mailbox MCP aktivieren",
     "off": "Dienst deaktiviert",
     "online": "Dienst läuft",
@@ -5382,6 +5382,7 @@
     "inbox": "Nachrichten",
     "channel": "Kanal",
     "shared": "Gemeinsames Postfach",
+    "projectScope": "Projekt {{name}}",
     "clear": "Kanal leeren",
     "deleteOne": "Nachricht #{{id}} löschen",
     "confirmDelete": "Auswahl aus „{{channel}}“ in {{folder}} endgültig löschen?",
