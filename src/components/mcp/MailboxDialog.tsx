@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, Mail, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input, fieldClass } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -113,7 +113,7 @@ export function MailboxDialog({
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
-      describedBy="mailbox-help"
+      describedBy
     >
       <div className="flex items-center gap-2">
         <Mail className="h-5 w-5" />
@@ -130,9 +130,9 @@ export function MailboxDialog({
           {t(inbox ? "common.settings" : "mailbox.inbox")}
         </Button>
       </div>
-      <p id="mailbox-help" className="m-0 text-caption text-fg-2">
+      <DialogDescription className="m-0 text-caption text-fg-2">
         {t("mailbox.help")}
-      </p>
+      </DialogDescription>
       <div className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto overscroll-contain px-1 text-body">
         {inbox ? (
           <Inbox busy={busy} onBusy={setBusy} />
@@ -361,7 +361,7 @@ function Inbox({
         folder: channel.folder,
         channel: channel.name,
         id,
-        through: channel.last_id,
+        through: id ?? channel.last_id,
       });
       setDeletion(null);
       await refresh();

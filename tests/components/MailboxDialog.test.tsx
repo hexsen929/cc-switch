@@ -70,6 +70,19 @@ describe("MailboxDialog", () => {
         },
       );
   });
+  it("associates the access notice and confirmation with their respective dialogs", async () => {
+    await openDialog();
+    expect(
+      screen.getByRole("dialog", { name: "mailbox.title" }),
+    ).toHaveAccessibleDescription("mailbox.help");
+    fireEvent.change(screen.getByRole("spinbutton"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(button("common.save"));
+    expect(
+      await screen.findByRole("dialog", { name: "mailbox.retention" }),
+    ).toHaveAccessibleDescription("mailbox.shorten");
+  });
   it("keeps saving separate from syncing and writes only selected clients", async () => {
     const toggle = await openDialog();
     expect(toggle).not.toBeChecked();

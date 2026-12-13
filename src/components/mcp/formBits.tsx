@@ -29,15 +29,15 @@ export function V7Dialog({
   width?: number;
   className?: string;
   children: React.ReactNode;
-  /** 没有 DialogDescription 时传 undefined 关掉 Radix 的提示 */
-  describedBy?: string;
+  /** true 让 Radix 自动关联 DialogDescription，字符串指向已有说明，省略表示没有说明。 */
+  describedBy?: string | true;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {open && (
         <DialogContent
           zIndex="alert"
-          aria-describedby={describedBy}
+          {...(describedBy === true ? {} : { "aria-describedby": describedBy })}
           style={{ maxWidth: width }}
           className={cn(
             "max-h-[calc(100vh-48px)] gap-4 rounded-dialog border-border bg-surface p-6 text-fg-1 shadow-v7-lg sm:rounded-dialog",
@@ -78,6 +78,7 @@ export function V7ConfirmDialog({
   return (
     <V7Dialog
       open={open}
+      describedBy
       onOpenChange={(next) => {
         if (!next && !pending) onCancel();
       }}
