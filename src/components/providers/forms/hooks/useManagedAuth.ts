@@ -12,6 +12,7 @@ import { resetAgyCurrentQuota } from "@/lib/query/agyCurrentQuota";
 import {
   agyAuthStatusQuery,
   invalidateAgyLoginCaches,
+  invalidateAgyQuotaCaches,
   invalidateManagedAuthQuotaCaches,
   subscriptionKeys,
   syncAgyLoginOnWindowFocus,

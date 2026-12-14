@@ -51,6 +51,16 @@ export const agyAuthStatusQuery = queryOptions<ManagedAuthStatus>({
   refetchOnWindowFocus: "always",
 });
 
+function resetAgyNotFoundQuotas(queryClient: QueryClient) {
+  // Clear not_found data from inactive accounts while preserving mounted observers.
+  return queryClient.resetQueries({
+    queryKey: ["agy_oauth", "quota"],
+    predicate: (query) =>
+      (query.state.data as SubscriptionQuota | undefined)?.credentialStatus ===
+      "not_found",
+  });
+}
+
 export async function invalidateAgyQuotaCaches(
   queryClient: QueryClient,
   currentAccountId?: string | null,
