@@ -5422,6 +5422,12 @@
     "listSeparator": "、",
     "helpTitle": "MCP の同期のしくみ",
     "help": "ここが正です。チェックしたアプリの設定ファイルに書き込み、プロバイダー切り替え時にここから書き直します。Claude Desktop・OpenClaw は非対応のため列がありません。Pi は 1.0 以降が必要で、SSE には対応していません。",
+    "codexReload": {
+      "refreshed": "Codex CLI の管理セッションを更新しました。",
+      "notRunning": "MCP 設定を保存しましたが、更新できる Codex CLI 管理セッションがありません。Codex Desktop または IDE セッションを再接続するか、再起動してください。",
+      "unsupported": "MCP 設定を保存しましたが、この Codex バージョンはライブ更新に対応していません。Codex を再起動すると反映されます。",
+      "failed": "MCP 設定を保存しましたが、Codex のライブ更新に失敗しました。Codex を再起動すると反映されます。"
+    },
     "importFromApps": "アプリから取り込む",
     "add": "MCP を追加",
     "moreActions": "MCP のその他の操作",

@@ -87,9 +87,16 @@ pub async fn toggle_mcp_app(
     server_id: String,
     app: String,
     enabled: bool,
-) -> Result<(), AppError> {
+) -> Result<Option<crate::services::provider::codex_client_catalog::McpReloadOutcome>, AppError> {
     let app_ty = AppType::from_str(&app)?;
-    McpService::toggle_app_locked(&state, &server_id, app_ty, enabled).await
+    McpService::toggle_app_locked(&state, &server_id, app_ty.clone(), enabled).await?;
+    if app_ty == AppType::Codex {
+        Ok(Some(
+            crate::services::provider::codex_client_catalog::reload_mcp_config().await,
+        ))
+    } else {
+        Ok(None)
+    }
 }
 
 /// 从所有应用导入 MCP 服务器（复用已有的导入逻辑）。

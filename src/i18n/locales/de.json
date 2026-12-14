@@ -5422,6 +5422,12 @@
     "listSeparator": ", ",
     "helpTitle": "So wird MCP synchronisiert",
     "help": "Diese Liste ist die maßgebliche Quelle: Sie wird in die Konfigurationsdateien der angehakten Apps geschrieben und beim Wechsel von Anbietern von hier aus neu geschrieben. Claude Desktop und OpenClaw werden nicht unterstützt und haben daher keine Spalte; Pi benötigt Version 1.0 oder höher und unterstützt kein SSE.",
+    "codexReload": {
+      "refreshed": "Die verwaltete Codex-CLI-Sitzung wurde aktualisiert.",
+      "notRunning": "Die MCP-Konfiguration wurde gespeichert, aber es ist keine verwaltete Codex-CLI-Sitzung zum Aktualisieren verfügbar. Verbinde Codex Desktop oder die IDE-Sitzung erneut oder starte sie neu.",
+      "unsupported": "Die MCP-Konfiguration wurde gespeichert, aber diese Codex-Version unterstützt keine Live-Aktualisierung. Starte Codex neu, damit die Änderung wirksam wird.",
+      "failed": "Die MCP-Konfiguration wurde gespeichert, aber die Live-Aktualisierung von Codex ist fehlgeschlagen. Starte Codex neu, damit die Änderung wirksam wird."
+    },
     "importFromApps": "Aus Apps importieren",
     "add": "MCP hinzufügen",
     "moreActions": "Weitere MCP-Aktionen",

@@ -5422,6 +5422,12 @@
     "listSeparator": ", ",
     "helpTitle": "MCP의 동기화 방법",
     "help": "여기의 설정을 기준으로 선택한 앱의 설정 파일에 저장하며, 공급자를 전환할 때도 이 설정에 따라 다시 저장합니다. Claude Desktop과 OpenClaw는 지원되지 않아 해당 열이 없습니다. Pi는 1.0 이상이 필요하며 SSE를 지원하지 않습니다.",
+    "codexReload": {
+      "refreshed": "Codex CLI 관리 세션을 실시간으로 새로 고쳤습니다.",
+      "notRunning": "MCP 설정은 저장했지만 새로 고칠 Codex CLI 관리 세션이 없습니다. Codex 데스크톱 또는 IDE 세션을 다시 연결하거나 다시 시작하세요.",
+      "unsupported": "MCP 설정은 저장했지만 현재 Codex 버전은 실시간 새로 고침을 지원하지 않습니다. Codex를 다시 시작하면 적용됩니다.",
+      "failed": "MCP 설정은 저장했지만 Codex 실시간 새로 고침에 실패했습니다. Codex를 다시 시작하면 적용됩니다."
+    },
     "importFromApps": "앱에서 가져오기",
     "add": "MCP 추가",
     "moreActions": "더 많은 MCP 작업",

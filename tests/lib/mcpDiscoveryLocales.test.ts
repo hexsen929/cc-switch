@@ -50,3 +50,22 @@ describe("MCP discovery messages", () => {
     },
   );
 });
+
+describe("Codex MCP live-reload messages", () => {
+  it.each(Object.entries({ en, zh, "zh-TW": zhTW, ja, de, ko, ru, tr }))(
+    "resolves the real %s refresh status messages",
+    async (lng, translation) => {
+      const i18n = createInstance();
+      await i18n.init({ lng, resources: { [lng]: { translation } } });
+      for (const status of [
+        "refreshed",
+        "notRunning",
+        "unsupported",
+        "failed",
+      ]) {
+        const key = `mcpPage.codexReload.${status}`;
+        expect(i18n.t(key)).not.toBe(key);
+      }
+    },
+  );
+});

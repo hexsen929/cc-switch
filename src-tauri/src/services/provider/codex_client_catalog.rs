@@ -24,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::codex_config::{
     codex_config_auth_store_mode, extract_codex_auth_user_identity, get_codex_auth_path,
@@ -75,6 +76,286 @@ pub struct StaleClients {
     /// 之后目录或登录变了，不知道有没有开着。用户关掉提示时调 [`acknowledge`]。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unverified: bool,
+}
+
+/// Result of asking Codex's managed app-server to reload its MCP config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpReloadOutcome {
+    pub status: McpReloadStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpReloadStatus {
+    Refreshed,
+    NotRunning,
+    Unsupported,
+    Failed,
+}
+
+impl McpReloadOutcome {
+    fn new(status: McpReloadStatus) -> Self {
+        Self { status }
+    }
+}
+
+/// Refresh MCP configuration for loaded Codex CLI threads without restarting the daemon.
+/// Desktop and editor app-servers use private stdio transports and cannot be reached here.
+pub(crate) async fn reload_mcp_config() -> McpReloadOutcome {
+    #[cfg(not(unix))]
+    {
+        return McpReloadOutcome::new(McpReloadStatus::Unsupported);
+    }
+
+    #[cfg(unix)]
+    {
+        let socket = match verified_control_socket_path(&get_codex_config_dir()) {
+            Ok(Some(path)) => path,
+            Ok(None) => return McpReloadOutcome::new(McpReloadStatus::NotRunning),
+            Err(error) => {
+                log::warn!("Codex MCP 配置已同步，但托管会话刷新通道校验失败: {error}");
+                return McpReloadOutcome::new(McpReloadStatus::Failed);
+            }
+        };
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(8),
+            reload_mcp_config_over_socket(&socket),
+        )
+        .await;
+        match result {
+            Ok(Ok(())) => McpReloadOutcome::new(McpReloadStatus::Refreshed),
+            Ok(Err(ReloadError::Unsupported(error))) => {
+                log::info!("当前 Codex 托管服务不支持 MCP 实时刷新: {error}");
+                McpReloadOutcome::new(McpReloadStatus::Unsupported)
+            }
+            Ok(Err(error)) => {
+                log::warn!("Codex MCP 配置已同步，但托管会话实时刷新失败: {error}");
+                McpReloadOutcome::new(McpReloadStatus::Failed)
+            }
+            Err(_) => {
+                log::warn!("Codex MCP 配置已同步，但托管会话实时刷新超时");
+                McpReloadOutcome::new(McpReloadStatus::Failed)
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+enum ReloadError {
+    Failed(String),
+    Unsupported(String),
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for ReloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(error) | Self::Unsupported(error) => f.write_str(error),
+        }
+    }
+}
+
+/// Validate Codex's documented rendezvous symlink and private daemon socket before connecting.
+/// This prevents following an arbitrary same-user symlink or a socket in a shared directory.
+#[cfg(unix)]
+fn verified_control_socket_path(
+    codex_home: &std::path::Path,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    use std::os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    };
+
+    let rendezvous = codex_home
+        .join("app-server-control")
+        .join("app-server-control.sock");
+    let target = match std::fs::read_link(&rendezvous) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !target.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Codex control socket rendezvous is not an absolute private-socket link",
+        ));
+    }
+
+    let Some(rendezvous_name) = rendezvous.file_name() else {
+        return Ok(None);
+    };
+    let Some(rendezvous_parent) = rendezvous.parent() else {
+        return Ok(None);
+    };
+    let rendezvous_parent = match std::fs::canonicalize(rendezvous_parent) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let canonical_rendezvous = rendezvous_parent.join(rendezvous_name);
+    let expected_target = target
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Codex socket has no parent directory"))?
+        .join(format!(
+            "{:x}",
+            Sha256::digest(canonical_rendezvous.as_os_str().as_bytes())
+        ));
+    if target != expected_target {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Codex control socket rendezvous does not match its protected socket path",
+        ));
+    }
+
+    let directory = std::fs::symlink_metadata(target.parent().expect("checked socket parent"))?;
+    let socket = match std::fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let uid = unsafe { libc::geteuid() };
+    if !directory.is_dir()
+        || directory.uid() != uid
+        || directory.mode() & 0o777 != 0o700
+        || !socket.file_type().is_socket()
+        || socket.uid() != uid
+        || socket.mode() & 0o777 != 0o600
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Codex control socket or its directory is not private to the current user",
+        ));
+    }
+    Ok(Some(target))
+}
+
+#[cfg(unix)]
+async fn reload_mcp_config_over_socket(socket_path: &std::path::Path) -> Result<(), ReloadError> {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let stream = tokio::net::UnixStream::connect(socket_path)
+        .await
+        .map_err(|error| ReloadError::Failed(format!("连接 Codex 托管会话失败: {error}")))?;
+    let (mut websocket, _) = tokio_tungstenite::client_async("ws://localhost", stream)
+        .await
+        .map_err(|error| ReloadError::Failed(format!("Codex MCP 刷新握手失败: {error}")))?;
+
+    let initialize = serde_json::json!({
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {
+                "name": "cc-switch",
+                "title": "CC Switch",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "capabilities": {}
+        }
+    });
+    send_codex_rpc(&mut websocket, initialize).await?;
+    let response = receive_codex_rpc_response(&mut websocket, 1).await?;
+    check_codex_rpc_response(&response, "initialize")?;
+
+    websocket
+        .send(Message::Text(
+            serde_json::json!({"method":"initialized"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|error| ReloadError::Failed(format!("Codex MCP 初始化通知失败: {error}")))?;
+    send_codex_rpc(
+        &mut websocket,
+        serde_json::json!({"id":2,"method":"config/mcpServer/reload","params":{}}),
+    )
+    .await?;
+    let response = receive_codex_rpc_response(&mut websocket, 2).await?;
+    check_codex_rpc_response(&response, "config/mcpServer/reload")
+}
+
+#[cfg(unix)]
+async fn send_codex_rpc<S>(
+    websocket: &mut tokio_tungstenite::WebSocketStream<S>,
+    request: Value,
+) -> Result<(), ReloadError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    websocket
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .map_err(|error| ReloadError::Failed(format!("发送 Codex MCP 刷新请求失败: {error}")))
+}
+
+#[cfg(unix)]
+async fn receive_codex_rpc_response<S>(
+    websocket: &mut tokio_tungstenite::WebSocketStream<S>,
+    request_id: u64,
+) -> Result<Value, ReloadError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    loop {
+        match websocket.next().await {
+            Some(Ok(Message::Text(text))) => {
+                let message: Value = serde_json::from_str(&text).map_err(|error| {
+                    ReloadError::Failed(format!("解析 Codex MCP 刷新响应失败: {error}"))
+                })?;
+                if message.get("id").and_then(Value::as_u64) == Some(request_id)
+                    && message.get("method").is_none()
+                {
+                    return Ok(message);
+                }
+            }
+            Some(Ok(Message::Ping(payload))) => websocket
+                .send(Message::Pong(payload))
+                .await
+                .map_err(|error| ReloadError::Failed(format!("回复 Codex 心跳失败: {error}")))?,
+            Some(Ok(Message::Close(_))) | None => {
+                return Err(ReloadError::Failed(
+                    "Codex 在返回刷新结果前关闭了连接".into(),
+                ));
+            }
+            Some(Ok(_)) => {}
+            Some(Err(error)) => {
+                return Err(ReloadError::Failed(format!(
+                    "读取 Codex MCP 刷新响应失败: {error}"
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn check_codex_rpc_response(response: &Value, method: &str) -> Result<(), ReloadError> {
+    if let Some(error) = response.get("error") {
+        let code = error.get("code").and_then(Value::as_i64);
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Codex 返回未知 RPC 错误");
+        let detail = format!("{method}: {message}");
+        return if code == Some(-32601) {
+            Err(ReloadError::Unsupported(detail))
+        } else {
+            Err(ReloadError::Failed(detail))
+        };
+    }
+    if response.get("result").is_some() {
+        Ok(())
+    } else {
+        Err(ReloadError::Failed(format!("{method}: Codex 响应缺少结果")))
+    }
 }
 
 /// 重启守护进程的结果（给前端）。
@@ -657,6 +938,94 @@ mod tests {
     use crate::test_support::EnvVars;
     use serial_test::serial;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_reload_uses_only_codex_verified_private_control_sockets() {
+        use futures::{SinkExt, StreamExt};
+        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+        use tokio::net::UnixListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let temp = tempfile::Builder::new()
+            .prefix("cm")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let codex_home = temp.path().join("codex-home");
+        let rendezvous_dir = codex_home.join("app-server-control");
+        let shared_dir = temp.path().join("private-sockets");
+        std::fs::create_dir_all(&rendezvous_dir).unwrap();
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        std::fs::set_permissions(&shared_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let rendezvous = std::fs::canonicalize(&rendezvous_dir)
+            .unwrap()
+            .join("app-server-control.sock");
+        let physical_socket = shared_dir.join(format!(
+            "{:x}",
+            Sha256::digest(rendezvous.as_os_str().as_bytes())
+        ));
+        let listener = UnixListener::bind(&physical_socket).unwrap();
+        std::fs::set_permissions(&physical_socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&physical_socket, &rendezvous).unwrap();
+
+        assert_eq!(
+            verified_control_socket_path(&codex_home).unwrap(),
+            Some(physical_socket.clone())
+        );
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let initialize = websocket.next().await.unwrap().unwrap();
+            let Message::Text(initialize) = initialize else {
+                panic!("expected initialize request")
+            };
+            let initialize: Value = serde_json::from_str(&initialize).unwrap();
+            assert_eq!(initialize["method"], "initialize");
+            assert_eq!(initialize["params"]["clientInfo"]["name"], "cc-switch");
+            websocket
+                .send(Message::Text(
+                    serde_json::json!({"id":1,"result":{}}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+
+            let initialized = websocket.next().await.unwrap().unwrap();
+            assert!(matches!(initialized, Message::Text(ref text) if text.contains("initialized")));
+            let reload = websocket.next().await.unwrap().unwrap();
+            let Message::Text(reload) = reload else {
+                panic!("expected MCP reload request")
+            };
+            let reload: Value = serde_json::from_str(&reload).unwrap();
+            assert_eq!(reload["id"], 2);
+            assert_eq!(reload["method"], "config/mcpServer/reload");
+            websocket
+                .send(Message::Text(
+                    serde_json::json!({"id":2,"result":{}}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+        });
+
+        reload_mcp_config_over_socket(&physical_socket)
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_reload_marks_unknown_method_as_unsupported() {
+        let response = serde_json::json!({
+            "id": 2,
+            "error": {"code": -32601, "message": "Method not found"}
+        });
+        assert!(matches!(
+            check_codex_rpc_response(&response, "config/mcpServer/reload"),
+            Err(ReloadError::Unsupported(_))
+        ));
+    }
 
     const DAEMON: &str =
         "/Users/me/.codex/packages/app-server-daemon/releases/0.159.2-aarch64-apple-darwin/bin/codex";

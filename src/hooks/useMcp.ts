@@ -50,7 +50,7 @@ export function useUpsertMcpServer() {
 export function useBulkToggleMcpApp() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       serverIds,
       app,
       enabled,
@@ -58,10 +58,19 @@ export function useBulkToggleMcpApp() {
       serverIds: string[];
       app: AppId;
       enabled: boolean;
-    }) =>
-      runSequentialBulkAction(serverIds, (serverId) =>
-        mcpApi.toggleApp(serverId, app, enabled),
-      ),
+    }) => {
+      const reloadOutcomes: NonNullable<
+        Awaited<ReturnType<typeof mcpApi.toggleApp>>
+      >[] = [];
+      const result = await runSequentialBulkAction(
+        serverIds,
+        async (serverId) => {
+          const outcome = await mcpApi.toggleApp(serverId, app, enabled);
+          if (outcome) reloadOutcomes.push(outcome);
+        },
+      );
+      return { ...result, reloadOutcomes };
+    },
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: ["mcp", "all"] }),
   });

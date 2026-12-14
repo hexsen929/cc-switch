@@ -315,6 +315,20 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
     });
   };
 
+  const warnCodexReload = (
+    outcomes: Array<{
+      status: "refreshed" | "notRunning" | "unsupported" | "failed";
+    }>,
+  ) => {
+    const pending = outcomes.find((outcome) => outcome.status !== "refreshed");
+    if (pending) {
+      toast.warning(t(`mcpPage.codexReload.${pending.status}`), {
+        closeButton: true,
+        duration: 6000,
+      });
+    }
+  };
+
   const writeOne = async (
     id: string,
     app: AppIdWith<"mcp">,
@@ -322,7 +336,12 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
   ) => {
     if (!beginWrite()) return;
     try {
-      await toggleAppMutation.mutateAsync({ serverId: id, app, enabled });
+      const outcome = await toggleAppMutation.mutateAsync({
+        serverId: id,
+        app,
+        enabled,
+      });
+      if (outcome) warnCodexReload([outcome]);
       recordResult(id, app, enabled);
     } catch (error) {
       recordResult(id, app, enabled, error);
@@ -349,6 +368,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
           app,
           enabled,
         });
+        warnCodexReload(result.reloadOutcomes);
         for (const id of result.succeeded) {
           recordResult(id, app, enabled);
           succeeded.push({ id, app });

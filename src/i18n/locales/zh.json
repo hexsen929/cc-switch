@@ -5422,6 +5422,12 @@
     "listSeparator": "、",
     "helpTitle": "MCP 怎么同步",
     "help": "以这里为准：写进你勾选的应用的配置文件，切换供应商时按这里重写。Claude Desktop、OpenClaw 不支持，所以表格里没有这两列；Pi 需要 1.0 及以上，且不支持 SSE。",
+    "codexReload": {
+      "refreshed": "Codex CLI 托管会话已实时刷新。",
+      "notRunning": "MCP 配置已写入，但未找到可实时刷新的 Codex CLI 托管会话。Codex 桌面版或 IDE 会话需重新连接或重启。",
+      "unsupported": "MCP 配置已写入，但当前 Codex 版本不支持实时刷新。重新启动 Codex 后生效。",
+      "failed": "MCP 配置已写入，但 Codex 实时刷新失败。重新启动 Codex 后生效。"
+    },
     "importFromApps": "从应用导入",
     "add": "添加 MCP",
     "moreActions": "MCP 的更多操作",

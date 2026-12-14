@@ -5422,6 +5422,12 @@
     "listSeparator": "、",
     "helpTitle": "MCP 怎麼同步",
     "help": "以這裡為準：寫進你勾選的應用的設定檔，切換供應商時按這裡重寫。Claude Desktop、OpenClaw 不支援，所以表格裡沒有這兩欄；Pi 需要 1.0 以上，且不支援 SSE。",
+    "codexReload": {
+      "refreshed": "Codex CLI 託管工作階段已即時重新整理。",
+      "notRunning": "MCP 設定已寫入，但找不到可即時重新整理的 Codex CLI 託管工作階段。Codex 桌面版或 IDE 工作階段需要重新連線或重新啟動。",
+      "unsupported": "MCP 設定已寫入，但目前的 Codex 版本不支援即時重新整理。重新啟動 Codex 後生效。",
+      "failed": "MCP 設定已寫入，但 Codex 即時重新整理失敗。重新啟動 Codex 後生效。"
+    },
     "importFromApps": "從應用匯入",
     "add": "新增 MCP",
     "moreActions": "MCP 的更多操作",

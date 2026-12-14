@@ -5335,6 +5335,12 @@
     "listSeparator": ", ",
     "helpTitle": "MCP nasıl eşitlenir?",
     "help": "Bu liste gerçeğin kaynağıdır: işaretlediğiniz uygulamaların yapılandırma dosyalarına yazılır ve sağlayıcıları değiştirdiğinizde buradan yeniden yazılır. Claude Desktop ve OpenClaw desteklenmediğinden sütunları yoktur; Pi, 1.0 veya üzeri bir sürüme ihtiyaç duyar ve SSE'yi desteklemez.",
+    "codexReload": {
+      "refreshed": "Yönetilen Codex CLI oturumu yenilendi.",
+      "notRunning": "MCP yapılandırması kaydedildi ancak yenilenecek bir Codex CLI yönetilen oturumu yok. Codex Desktop veya IDE oturumuna yeniden bağlanın ya da oturumu yeniden başlatın.",
+      "unsupported": "MCP yapılandırması kaydedildi ancak bu Codex sürümü canlı yenilemeyi desteklemiyor. Değişikliği uygulamak için Codex’i yeniden başlatın.",
+      "failed": "MCP yapılandırması kaydedildi ancak Codex canlı yenilemesi başarısız oldu. Değişikliği uygulamak için Codex’i yeniden başlatın."
+    },
     "importFromApps": "Uygulamalardan içe aktar",
     "add": "MCP'yi ekleyin",
     "moreActions": "Daha fazla MCP eylemi",

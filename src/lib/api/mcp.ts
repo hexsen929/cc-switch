@@ -19,6 +19,10 @@ export interface McpConnectivityResult {
   status: "connected" | "authRequired" | "failed";
 }
 
+export interface McpReloadOutcome {
+  status: "refreshed" | "notRunning" | "unsupported" | "failed";
+}
+
 export interface ToolNames {
   names: string[];
   disabled: string[];
@@ -88,7 +92,7 @@ export const mcpApi = {
     serverId: string,
     app: AppId,
     enabled: boolean,
-  ): Promise<void> {
+  ): Promise<McpReloadOutcome | null> {
     return await invoke("toggle_mcp_app", { serverId, app, enabled });
   },
 
