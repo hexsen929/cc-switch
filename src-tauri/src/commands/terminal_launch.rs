@@ -1981,6 +1981,7 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
     std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let bat_path = bat_file.to_string_lossy();
+    // 单引号字符串里的 `'` 要写成 `''`：用户目录带撇号时，临时路径也会带撇号。
     // PowerShell is a parent of the batch process; clean its inherited carriers
     // too, rather than relying on `setlocal` in the child cmd.exe.
     let ps_cmd = format!(
@@ -2874,6 +2875,7 @@ fn launch_terminal_with_script(
         std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
         let bat_path = bat_file.to_string_lossy();
+        // 单引号字符串里的 `'` 要写成 `''`：用户目录带撇号时，临时路径也会带撇号。
         let ps_cmd = format!("& '{}'", bat_path.replace('\'', "''"));
 
         let result = match terminal {

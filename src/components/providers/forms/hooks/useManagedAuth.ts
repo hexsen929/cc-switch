@@ -12,7 +12,6 @@ import { resetAgyCurrentQuota } from "@/lib/query/agyCurrentQuota";
 import {
   agyAuthStatusQuery,
   invalidateAgyLoginCaches,
-  invalidateAgyQuotaCaches,
   invalidateManagedAuthQuotaCaches,
   subscriptionKeys,
   syncAgyLoginOnWindowFocus,
@@ -289,7 +288,9 @@ export function useManagedAuth(
             const refreshedStatus = await refetchStatus();
             await queryClient.invalidateQueries({ queryKey });
             if (authProvider === "agy_oauth") {
-              await invalidateAgyLoginCaches(queryClient);
+              await invalidateAgyLoginCaches(queryClient, {
+                awaitQuota: false,
+              });
             } else if (authProvider === "codex_oauth") {
               // Device login also enables the canonical login-preservation setting.
               await queryClient.invalidateQueries({ queryKey: ["settings"] });
