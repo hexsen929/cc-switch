@@ -12,7 +12,6 @@ import { resetAgyCurrentQuota } from "@/lib/query/agyCurrentQuota";
 import {
   agyAuthStatusQuery,
   invalidateAgyLoginCaches,
-  invalidateAgyQuotaCaches,
   invalidateManagedAuthQuotaCaches,
   subscriptionKeys,
   syncAgyLoginOnWindowFocus,
@@ -286,7 +285,7 @@ export function useManagedAuth(
             setPollingState("success");
             if (authProvider === "agy_oauth")
               await resetAgyCurrentQuota(queryClient);
-            const refreshedStatus = await refetchStatus();
+            await refetchStatus();
             await queryClient.invalidateQueries({ queryKey });
             if (authProvider === "agy_oauth") {
               await invalidateAgyLoginCaches(queryClient, {
@@ -298,16 +297,6 @@ export function useManagedAuth(
             }
             await invalidateAppProviders();
             if (completionGeneration !== flowGenerationRef.current) return;
-            if (authProvider === "agy_oauth") {
-              const nextStatus =
-                refreshedStatus.data ??
-                queryClient.getQueryData<ManagedAuthStatus>(queryKey);
-              await invalidateAgyQuotaCaches(
-                queryClient,
-                nextStatus?.default_account_id ?? null,
-              );
-              if (completionGeneration !== flowGenerationRef.current) return;
-            }
             onLoginCompleteRef.current?.(newAccount);
             setPollingState("idle");
             setDeviceCode(null);

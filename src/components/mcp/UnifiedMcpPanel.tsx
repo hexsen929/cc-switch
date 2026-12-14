@@ -368,7 +368,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
           app,
           enabled,
         });
-        warnCodexReload(result.reloadOutcomes);
+        warnCodexReload(result.reloadOutcomes ?? []);
         for (const id of result.succeeded) {
           recordResult(id, app, enabled);
           succeeded.push({ id, app });

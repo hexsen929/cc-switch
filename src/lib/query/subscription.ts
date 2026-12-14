@@ -71,7 +71,6 @@ export async function invalidateAgyQuotaCaches(
     // invalidation of that same prefix in parallel could refetch the old
     // account while reset is awaiting cancellation, then fetch the new one too.
     resetAgyCurrentQuota(queryClient),
-    queryClient.invalidateQueries({ queryKey: subscriptionKeys.quota("agy") }),
     queryClient.invalidateQueries({ queryKey: ["agy_oauth", "last_quota"] }),
   ];
   if (currentAccountId === undefined) {
