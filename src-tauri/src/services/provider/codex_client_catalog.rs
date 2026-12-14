@@ -24,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
 
 use crate::codex_config::{
@@ -105,7 +106,7 @@ impl McpReloadOutcome {
 pub(crate) async fn reload_mcp_config() -> McpReloadOutcome {
     #[cfg(not(unix))]
     {
-        return McpReloadOutcome::new(McpReloadStatus::Unsupported);
+        McpReloadOutcome::new(McpReloadStatus::Unsupported)
     }
 
     #[cfg(unix)]
