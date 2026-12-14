@@ -349,8 +349,8 @@ describe("provider switch result transport", () => {
         if (
           !rejectedQuotaInvalidation &&
           Array.isArray(key) &&
-          key.length === subscriptionKeys.quota("agy").length &&
-          key.every((part, idx) => part === subscriptionKeys.quota("agy")[idx])
+          key.length === ["agy_oauth", "last_quota"].length &&
+          key.every((part, idx) => part === ["agy_oauth", "last_quota"][idx])
         ) {
           rejectedQuotaInvalidation = true;
           return Promise.reject(new Error("quota invalidate failed"));
@@ -372,7 +372,7 @@ describe("provider switch result transport", () => {
 
     expect(rejectedQuotaInvalidation).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: subscriptionKeys.quota("agy"),
+      queryKey: ["agy_oauth", "last_quota"],
     });
     client.clear();
   });
