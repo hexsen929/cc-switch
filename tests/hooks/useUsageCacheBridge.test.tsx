@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { subscriptionKeys } from "@/lib/query/subscription";
 import type { AgyAccountQuota, SubscriptionQuota } from "@/types/subscription";
 import { emitTauriEvent } from "../msw/tauriMocks";
 
@@ -201,7 +202,7 @@ describe("useUsageCacheBridge", () => {
     client.clear();
   });
 
-  it("applies queriedAt ordering for successful agy subscription snapshots while forwarding deterministic failures", async () => {
+  it("invalidates account-ambiguous agy subscription snapshots without writing them into the current account cache", async () => {
     const client = new QueryClient();
     const wrapper = ({ children }: PropsWithChildren) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -209,17 +210,21 @@ describe("useUsageCacheBridge", () => {
     const { unmount } = renderHook(() => useUsageCacheBridge(), { wrapper });
     await act(async () => {});
 
-    const first: SubscriptionQuota = makeQuota({ queriedAt: 5000 });
+    const currentKey = subscriptionKeys.agyCurrentQuota(0);
+    const current: SubscriptionQuota = makeQuota({ queriedAt: 4000 });
+    client.setQueryData(currentKey, current, { updatedAt: 4000 });
+    const lateSnapshot: SubscriptionQuota = makeQuota({ queriedAt: 5000 });
     act(() =>
       emitTauriEvent("usage-cache-updated", {
         kind: "subscription",
         appType: "agy",
-        data: first,
+        data: lateSnapshot,
       }),
     );
-    expect(
-      client.getQueryState(["subscription", "quota", "agy"])?.dataUpdatedAt,
-    ).toBe(5000);
+    await waitFor(() =>
+      expect(client.getQueryState(currentKey)?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryData(currentKey)).toEqual(current);
 
     const older: SubscriptionQuota = makeQuota({
       tiers: [
@@ -234,9 +239,7 @@ describe("useUsageCacheBridge", () => {
         data: older,
       }),
     );
-    expect(client.getQueryData(["subscription", "quota", "agy"])).toEqual(
-      first,
-    );
+    expect(client.getQueryData(currentKey)).toEqual(current);
 
     const expired: SubscriptionQuota = makeQuota({
       credentialStatus: "expired",
@@ -252,9 +255,8 @@ describe("useUsageCacheBridge", () => {
         data: expired,
       }),
     );
-    expect(client.getQueryData(["subscription", "quota", "agy"])).toEqual(
-      expired,
-    );
+    expect(client.getQueryData(currentKey)).toEqual(current);
+    expect(client.getQueryState(currentKey)?.isInvalidated).toBe(true);
 
     unmount();
     client.clear();

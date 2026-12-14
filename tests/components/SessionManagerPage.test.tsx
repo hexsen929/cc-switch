@@ -1173,7 +1173,7 @@ describe("SessionManagerPage", () => {
       await screen.findByRole("button", { name: "复制恢复命令" }),
     );
     await waitFor(() =>
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      expect(copyTextMock).toHaveBeenCalledWith(
         "agy --conversation=indexed-copy",
       ),
     );

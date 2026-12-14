@@ -3276,8 +3276,9 @@ exit 2
                     email: Some("legacy@example.com".to_string()),
                     name: None,
                 };
-                upsert(&mut store, stale_legacy.clone(), &claims);
-                manager.persist(&store).unwrap();
+                let store = store.as_mut().expect("account store is initialized");
+                upsert(store, stale_legacy.clone(), &claims);
+                manager.persist(store).unwrap();
             }
             manager.switch_to("legacy-sub").await.unwrap();
             assert!(!flag_file.exists());
