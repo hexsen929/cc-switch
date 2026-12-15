@@ -3236,7 +3236,8 @@ mod tests {
         let system_cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32")
             .join("cmd.exe");
-        let ps_program = windows_powershell_program(&effective_path_string());
+        let effective_path = effective_path_string();
+        let ps_program = windows_powershell_program(&effective_path);
         let output = tokio::task::spawn_blocking(move || {
             std::process::Command::new("cmd")
                 .args([
@@ -3251,6 +3252,7 @@ mod tests {
                     "-Command",
                     &ps_cmd,
                 ])
+                .env("PATH", &effective_path)
                 .env(CMD_TERMINAL_PROGRAM_VAR, &system_cmd)
                 .output()
                 .unwrap()
