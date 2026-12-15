@@ -65,7 +65,9 @@ describe("Antigravity login and API authentication", () => {
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
     expect(
-      screen.queryByRole("button", { name: "仍要保存" }),
+      screen.queryByRole("button", {
+        name: "providerForm.softValidation.saveAnyway",
+      }),
     ).not.toBeInTheDocument();
     const settings = JSON.parse(onSubmit.mock.calls[0][0].settingsConfig);
     expect(settings.config.model.name).toBe("Gemini 3.8 Flash (Low)");
@@ -117,7 +119,9 @@ describe("Antigravity login and API authentication", () => {
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
     expect(
-      screen.queryByRole("button", { name: "仍要保存" }),
+      screen.queryByRole("button", {
+        name: "providerForm.softValidation.saveAnyway",
+      }),
     ).not.toBeInTheDocument();
   });
 
@@ -126,7 +130,9 @@ describe("Antigravity login and API authentication", () => {
     const onSubmit = renderLogin();
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     expect(
-      await screen.findByRole("button", { name: "仍要保存" }),
+      await screen.findByRole("button", {
+        name: "providerForm.softValidation.saveAnyway",
+      }),
     ).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -137,7 +143,9 @@ describe("Antigravity login and API authentication", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     expect(
-      await screen.findByRole("button", { name: "仍要保存" }),
+      await screen.findByRole("button", {
+        name: "providerForm.softValidation.saveAnyway",
+      }),
     ).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -146,7 +154,9 @@ describe("Antigravity login and API authentication", () => {
     const onSubmit = renderLogin({}, "gemini");
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     expect(
-      await screen.findByRole("button", { name: "仍要保存" }),
+      await screen.findByRole("button", {
+        name: "providerForm.softValidation.saveAnyway",
+      }),
     ).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
