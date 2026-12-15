@@ -1,55 +1,29 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
+import { expectSaveBlocked } from "../utils/saveBlocked";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const notifications = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock("@/lib/toast", () => ({
   toast: { error: notifications.error, success: vi.fn() },
 }));
-vi.mock("@/components/providers/forms/CodexConfigEditor", () => ({
+vi.mock("@/components/JsonEditor", () => ({
   default: ({
-    authValue,
-    onAuthChange,
-  }: {
-    authValue: string;
-    onAuthChange: (value: string) => void;
-  }) => (
-    <textarea
-      aria-label="Auth JSON draft"
-      value={authValue}
-      onChange={(event) => onAuthChange(event.target.value)}
-    />
-  ),
-}));
-vi.mock("@/components/providers/forms/GeminiConfigEditor", () => ({
-  default: ({
-    configValue,
-    onConfigChange,
-  }: {
-    configValue: string;
-    onConfigChange: (value: string) => void;
-  }) => (
-    <textarea
-      aria-label="Settings JSON draft"
-      value={configValue}
-      onChange={(event) => onConfigChange(event.target.value)}
-    />
-  ),
-}));
-vi.mock("@/components/providers/forms/AgyConfigEditor", () => ({
-  AgyConfigEditor: ({
+    id,
     value,
     onChange,
   }: {
+    id?: string;
     value: string;
     onChange: (value: string) => void;
   }) => (
     <textarea
-      aria-label="AGY config.json draft"
+      id={id}
+      data-testid={id}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
+      onChange={(event) => onChange(event.target.value)}
     />
   ),
 }));
@@ -107,18 +81,26 @@ describe("provider JSON drafts", () => {
           />
         </QueryClientProvider>,
       );
-      const editor = await screen.findByRole("textbox", {
-        name:
-          appId === "codex"
-            ? "Auth JSON draft"
-            : appId === "agy"
-              ? "AGY config.json draft"
-              : "Settings JSON draft",
-      });
+      const field = {
+        codex: "codexAuth",
+        gemini: "geminiConfig",
+        agy: "agyConfigJson",
+      }[appId];
+      const editor = await screen.findByTestId(field);
       fireEvent.change(editor, { target: { value: "{" } });
-      fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
-      await waitFor(() => expect(notifications.error).toHaveBeenCalled());
-      expect(submit).not.toHaveBeenCalled();
+      await expectSaveBlocked(
+        screen.getByRole("button", { name: "save-provider" }),
+        submit,
+        field,
+      );
+      expect(
+        screen.getByText(
+          appId === "agy"
+            ? "provider.form.agy.configJsonInvalid"
+            : "jsonEditor.invalidJson",
+        ),
+      ).toBeInTheDocument();
+      expect(notifications.error).not.toHaveBeenCalled();
       expect(editor).toHaveValue("{");
     },
   );

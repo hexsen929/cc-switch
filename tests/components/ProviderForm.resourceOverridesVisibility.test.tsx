@@ -73,13 +73,25 @@ vi.mock("@/components/providers/forms/GeminiFormFields", () => ({
   GeminiFormFields: () => <div data-testid="gemini-form-fields" />,
 }));
 
-vi.mock("@/components/providers/forms/OpenCodeFormFields", () => ({
-  OpenCodeFormFields: () => <div data-testid="opencode-form-fields" />,
-}));
+vi.mock(
+  "@/components/providers/forms/OpenCodeFormFields",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/providers/forms/OpenCodeFormFields")
+    >()),
+    OpenCodeFormFields: () => <div data-testid="opencode-form-fields" />,
+  }),
+);
 
-vi.mock("@/components/providers/forms/OpenClawFormFields", () => ({
-  OpenClawFormFields: () => <div data-testid="openclaw-form-fields" />,
-}));
+vi.mock(
+  "@/components/providers/forms/OpenClawFormFields",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/providers/forms/OpenClawFormFields")
+    >()),
+    OpenClawFormFields: () => <div data-testid="openclaw-form-fields" />,
+  }),
+);
 
 vi.mock("@/components/providers/forms/OmoFormFields", () => ({
   OmoFormFields: () => <div data-testid="omo-form-fields" />,

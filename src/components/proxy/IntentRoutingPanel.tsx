@@ -331,7 +331,7 @@ function RuleCard({
           checked={rule.enabled}
           onCheckedChange={(enabled) => onChange({ enabled })}
           disabled={disabled}
-          aria-label={rule.name || t("provider.enable")}
+          aria-label={rule.name || t("common.enabled")}
         />
         <Input
           value={rule.name}

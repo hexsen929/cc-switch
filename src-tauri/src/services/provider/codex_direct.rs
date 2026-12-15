@@ -1600,6 +1600,7 @@ pub(crate) fn refresh_catalog(db: &Database, provider: &Provider) -> Result<bool
         &provider.settings_config,
         &projection.catalog_input_text(),
         crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
+        !is_official(provider),
     )?
     .catalog
     else {
