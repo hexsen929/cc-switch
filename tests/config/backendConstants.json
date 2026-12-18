@@ -69,6 +69,11 @@
     "https://token-plan-cn.xiaomimimo.com/anthropic": "mimo",
     "https://token-plan-cn.xiaomimimo.com/v1": "mimo",
     "https://api.xiaomimimo.com/anthropic": null,
+    "https://api.openkodo.ai": "openkodo",
+    "https://api.openkodo.ai/v1": "openkodo",
+    "https://api.openkodo.dev/v1": "openkodo",
+    "https://openkodo.ai": null,
+    "https://relay.example.com/api.openkodo.ai/v1": null,
     "https://api.openai.com/v1": null,
     "https://api.kimi.com:443/coding/v1": "kimi",
     "https://opencode.ai./zen/go": "opencode_go",
@@ -111,20 +116,9 @@
     "wss://api.deepseek.com/v1": "deepseek",
     "https://api.openai.com/v1": null
   },
-  "kimiMonthlyTiers": [
-    "kimi_monthly_total",
-    "kimi_monthly_code"
-  ],
+  "kimiMonthlyTiers": ["kimi_monthly_total", "kimi_monthly_code"],
   "quotaWarnBelowPercent": 20.0,
-  "exchangeRateCurrencies": [
-    "CNY",
-    "EUR",
-    "JPY",
-    "TWD",
-    "TRY",
-    "KRW",
-    "THB"
-  ],
+  "exchangeRateCurrencies": ["CNY", "EUR", "JPY", "TWD", "TRY", "KRW", "THB"],
   "customIcon": {
     "prefix": "data:image/png;base64,",
     "maxLength": 65536,
@@ -486,12 +480,7 @@
       ]
     },
     {
-      "saved": [
-        "codex",
-        "claude",
-        "agy",
-        "grokbuild"
-      ],
+      "saved": ["codex", "claude", "agy", "grokbuild"],
       "ordered": [
         "codex",
         "gemini",
@@ -515,10 +504,7 @@
       ]
     },
     {
-      "saved": [
-        "zcode",
-        "gemini"
-      ],
+      "saved": ["zcode", "gemini"],
       "ordered": [
         "claude",
         "claude-desktop",
@@ -542,13 +528,7 @@
       ]
     },
     {
-      "saved": [
-        "agy",
-        "agy",
-        "future-app",
-        "claude_desktop",
-        "claude-desktop"
-      ],
+      "saved": ["agy", "agy", "future-app", "claude_desktop", "claude-desktop"],
       "ordered": [
         "claude",
         "agy",
