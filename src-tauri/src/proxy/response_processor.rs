@@ -2888,6 +2888,7 @@ mod tests {
             "m",
             "m",
             "m",
+            None,
             usage,
             1,
             None,
@@ -3089,6 +3090,7 @@ mod tests {
                     "model",
                     "model",
                     "model",
+                    None,
                     TokenUsage {
                         message_id: Some(format!("agy-openai-{logging}")),
                         input_tokens: 10,

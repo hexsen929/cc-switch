@@ -752,6 +752,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
             )
         };
         log("standard", false, 10)?;

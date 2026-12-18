@@ -2757,7 +2757,7 @@ impl RequestForwarder {
             || codex_responses_to_anthropic
             || codex_responses_to_gemini_native
             || needs_transform;
-        let mut request_body = if codex_responses_to_chat {
+        let request_body = if codex_responses_to_chat {
             let mut mapped_body = mapped_body;
             let explicit_prompt_cache_key = mapped_body
                 .get("prompt_cache_key")

@@ -65,8 +65,7 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 转换错误：422 Unprocessable Entity
         ProxyError::TransformError(_) => 422,
 
-        // 请求体超限：413；上游响应体超限：502（与 IntoResponse 保持一致）
-        ProxyError::RequestBodyTooLarge(_) => 413,
+        // 上游响应体超限：502（与 IntoResponse 保持一致）
         ProxyError::ResponseBodyTooLarge(_) => 502,
 
         // 本地服务与内部错误：500 Internal Server Error

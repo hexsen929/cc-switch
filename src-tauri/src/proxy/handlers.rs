@@ -1230,6 +1230,7 @@ async fn handle_claude_virtual_tool_stream(
             .outbound_model
             .clone()
             .unwrap_or_else(|| ctx.request_model.clone());
+        let reasoning_effort = ctx.reasoning_effort.clone();
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
@@ -1247,6 +1248,7 @@ async fn handle_claude_virtual_tool_stream(
                     &model,
                     &request_model,
                     &outbound_model,
+                    reasoning_effort.as_deref(),
                     usage,
                     latency_ms,
                     None,
@@ -2669,6 +2671,7 @@ async fn handle_codex_virtual_tool_stream(
             .outbound_model
             .clone()
             .unwrap_or_else(|| ctx.request_model.clone());
+        let reasoning_effort = ctx.reasoning_effort.clone();
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
@@ -2687,6 +2690,7 @@ async fn handle_codex_virtual_tool_stream(
                     &model,
                     &request_model,
                     &outbound_model,
+                    reasoning_effort.as_deref(),
                     usage,
                     latency_ms,
                     None,
@@ -3059,6 +3063,8 @@ async fn handle_codex_gemini_to_responses_transform(
             let multiplier = crate::provider::billing_multiplier(&ctx.provider);
             let session_id = ctx.session_id.clone();
             let latency_ms = ctx.latency_ms();
+            let gateway_key_id = ctx.gateway_key_id.clone();
+            let diagnostics = ctx.diagnostics.clone();
             async move {
                 log_usage(
                     &state,
@@ -3076,6 +3082,8 @@ async fn handle_codex_gemini_to_responses_transform(
                     false,
                     status.as_u16(),
                     Some(session_id),
+                    gateway_key_id,
+                    diagnostics,
                 )
                 .await;
             }
