@@ -680,6 +680,8 @@ async fn wait_sse_reports_two_timed_progress_events_then_one_final_result() {
         );
         tokio::time::advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
+        let frame = body.frame().await.unwrap().unwrap();
+        pending.extend_from_slice(&frame.into_data().unwrap());
         let first = ready_sse_messages(&mut body, &mut pending);
         assert_eq!(first.len(), 1, "{first:?}");
         assert_eq!(first[0]["method"], "notifications/progress");
@@ -691,6 +693,8 @@ async fn wait_sse_reports_two_timed_progress_events_then_one_final_result() {
 
         tokio::time::advance(Duration::from_secs(15)).await;
         tokio::task::yield_now().await;
+        let frame = body.frame().await.unwrap().unwrap();
+        pending.extend_from_slice(&frame.into_data().unwrap());
         let second = ready_sse_messages(&mut body, &mut pending);
         assert_eq!(second.len(), 1, "{second:?}");
         assert_eq!(second[0]["method"], "notifications/progress");
