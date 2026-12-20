@@ -976,7 +976,7 @@ async fn handle_claude_transform(
         );
 
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return ctx.restore_response((headers, body).into_response());
     }
 
     // 非流式响应转换 (OpenAI/Responses → Anthropic)
@@ -1186,10 +1186,11 @@ async fn handle_claude_transform(
     })?;
 
     let body = axum::body::Body::from(response_body);
-    builder.body(body).map_err(|e| {
+    let response = builder.body(body).map_err(|e| {
         log::error!("[Claude] 构建响应失败: {e}");
         ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
+    })?;
+    ctx.restore_response(response)
 }
 
 async fn handle_claude_virtual_tool_stream(
@@ -1284,9 +1285,10 @@ async fn handle_claude_virtual_tool_stream(
             axum::http::HeaderValue::from_static("no-cache"),
         );
 
-    builder
+    let response = builder
         .body(axum::body::Body::from(sse_body))
-        .map_err(|e| ProxyError::Internal(format!("Failed to build response: {e}")))
+        .map_err(|e| ProxyError::Internal(format!("Failed to build response: {e}")))?;
+    ctx.restore_response(response)
 }
 
 fn build_anthropic_message_sse(payload: &Value) -> Result<Vec<u8>, ProxyError> {

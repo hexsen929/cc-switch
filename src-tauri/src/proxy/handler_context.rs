@@ -16,6 +16,7 @@ use crate::proxy::{
     ProxyError,
 };
 use axum::http::HeaderMap;
+use futures::StreamExt;
 use std::time::Instant;
 
 /// 流式超时配置
@@ -101,6 +102,8 @@ pub struct RequestContext {
     pub subscription_account_failover: bool,
     /// 隐私过滤器配置
     pub privacy_filter_config: PrivacyFilterConfig,
+    /// Ephemeral session-scoped placeholder map. Never serialized or logged.
+    pub reversible_mask: Option<crate::proxy::privacy_filter::ReversibleMask>,
     /// Stack 模型的请求（`mode::stack`）：直达 Stack 里的那一家，不读也不写任何路由状态。
     pub is_stack: bool,
     /// Fork：命中的局域网网关密钥 id（非环回且带有效 key 时存在）。用于把本次请求的用量
@@ -314,6 +317,29 @@ impl RequestContext {
         // 提取 Session ID
         let session_result = extract_session_id(headers, body, app_type_str);
         let session_id = session_result.session_id;
+        let reversible_mask = if privacy_filter_config.enabled
+            && privacy_filter_config.restore_reversible
+        {
+            let mask = if session_result.client_provided {
+                let user_agent = headers
+                    .get(http::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("unknown-agent");
+                let caller = authed
+                    .map(|key| key.id.as_str().to_owned())
+                    .unwrap_or_else(|| format!("loopback:{user_agent}"));
+                let namespace = format!("{app_type_str}:{caller}:{session_id}");
+                crate::proxy::privacy_filter::session_mask(&namespace)
+            } else {
+                Ok(crate::proxy::privacy_filter::ReversibleMask::new())
+            }
+            .map_err(|error| {
+                ProxyError::Internal(format!("reversible privacy session unavailable: {error:?}"))
+            })?;
+            Some(mask)
+        } else {
+            None
+        };
 
         log::debug!(
             "[{}] Session ID: {} (from {:?}, client_provided: {})",
@@ -644,6 +670,7 @@ impl RequestContext {
             reliability,
             subscription_account_failover,
             privacy_filter_config,
+            reversible_mask,
             is_stack,
             gateway_key_id: authed.map(|ak| ak.id.clone()),
             usage_request_id: None,
@@ -761,7 +788,78 @@ impl RequestContext {
         .failover_chain(self.app_config.auto_failover_enabled)
         .route_revision(self.route_revision)
         .privacy_filter(self.privacy_filter_config.clone())
+        .reversible_mask(self.reversible_mask.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
+    }
+
+    /// Restore only this session's generated placeholders after protocol
+    /// conversion. The byte-stream restorer keeps split tokens intact and
+    /// never parses or rewrites JSON metadata.
+    pub fn restore_response(
+        &self,
+        response: axum::response::Response,
+    ) -> Result<axum::response::Response, ProxyError> {
+        let Some(mask) = self.reversible_mask.as_ref() else {
+            return Ok(response);
+        };
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let textual = content_type == "text/event-stream"
+            || content_type == "application/json"
+            || content_type.ends_with("+json");
+        if !textual {
+            return Err(ProxyError::Internal(
+                "reversible privacy mapping cannot safely restore a non-text response".into(),
+            ));
+        }
+        if response
+            .headers()
+            .contains_key(axum::http::header::CONTENT_ENCODING)
+        {
+            return Err(ProxyError::Internal(
+                "reversible privacy mapping cannot safely restore a compressed response".into(),
+            ));
+        }
+        let mut restorer = mask.restorer().map_err(|error| {
+            ProxyError::Internal(format!(
+                "reversible privacy restoration unavailable: {error:?}"
+            ))
+        })?;
+        if restorer.is_empty() {
+            return Ok(response);
+        }
+        let (mut parts, body) = response.into_parts();
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        let upstream = body.into_data_stream();
+        let stream = async_stream::stream! {
+            futures::pin_mut!(upstream);
+            while let Some(chunk) = upstream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        let restored = restorer.push(&bytes, false);
+                        if !restored.is_empty() {
+                            yield Ok::<_, axum::Error>(restored);
+                        }
+                    }
+                    Err(error) => yield Err(error),
+                }
+            }
+            let restored = restorer.push(&[], true);
+            if !restored.is_empty() {
+                yield Ok::<_, axum::Error>(restored);
+            }
+        };
+        Ok(axum::response::Response::from_parts(
+            parts,
+            axum::body::Body::from_stream(stream),
+        ))
     }
 
     /// Attach the tray row only after route admission. The slot also follows

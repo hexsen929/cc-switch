@@ -267,6 +267,8 @@ pub struct RequestForwarder {
     last_outbound_model: std::sync::Mutex<Option<String>>,
     /// 隐私过滤配置。在 [`Self::forward`] 里对定稿的上游请求体执行，每次尝试都会执行。
     privacy_filter: PrivacyFilterConfig,
+    /// Session-scoped reversible placeholder map. Opt-in only and never persisted.
+    reversible_mask: Option<super::privacy_filter::ReversibleMask>,
     #[cfg(test)]
     test_copilot_auth: Option<Arc<RwLock<CopilotAuthManager>>>,
     pub(crate) copilot_auto_sessions: Arc<super::copilot_auto_session::AutoSessionManager>,
@@ -564,6 +566,7 @@ impl RequestForwarder {
             failover_chain: false,
             last_outbound_model: std::sync::Mutex::new(None),
             privacy_filter: PrivacyFilterConfig::default(),
+            reversible_mask: None,
             #[cfg(test)]
             test_copilot_auth: None,
             copilot_auto_sessions: Arc::new(
@@ -599,6 +602,14 @@ impl RequestForwarder {
         self
     }
 
+    pub(crate) fn reversible_mask(
+        mut self,
+        mask: Option<super::privacy_filter::ReversibleMask>,
+    ) -> Self {
+        self.reversible_mask = mask;
+        self
+    }
+
     fn prepare_provider_body(&self, body: &mut Value, provider: &Provider) {
         if self.optimizer_config.enabled && is_bedrock_provider(provider) {
             if self.optimizer_config.thinking_optimizer {
@@ -626,17 +637,34 @@ impl RequestForwarder {
     /// 内容派生的标识（OpenCode 会话指纹、Copilot 确定性请求 ID）仍是对已过滤正文算 SHA-256。
     /// 替换结果与原文相同的命中不改写、不计数。占位符跟随界面语言（没设过语言时按系统区域，
     /// 与托盘一致）。
-    fn apply_privacy_filter(&self, app_type: &AppType, body: &mut Value, stage: &str) {
+    fn apply_privacy_filter(
+        &self,
+        app_type: &AppType,
+        body: &mut Value,
+        stage: &str,
+    ) -> Result<(), ProxyError> {
         if !self.privacy_filter.enabled {
-            return;
+            return Ok(());
         }
         let language = crate::tray::tray_language();
         let placeholders = super::privacy_filter::Placeholders::for_language(&language);
-        let count = super::privacy_filter::redact_request_body(
-            body,
-            placeholders,
-            self.privacy_filter.filter_tool_results,
-        );
+        let count = if self.privacy_filter.restore_reversible {
+            let mask = self.reversible_mask.as_ref().ok_or_else(|| {
+                ProxyError::Internal("reversible privacy mode has no session mapping".into())
+            })?;
+            mask.redact_request_body(body, placeholders, self.privacy_filter.filter_tool_results)
+                .map_err(|error| {
+                    ProxyError::InvalidRequest(format!(
+                        "reversible privacy filter refused this request ({error:?})"
+                    ))
+                })?
+        } else {
+            super::privacy_filter::redact_request_body(
+                body,
+                placeholders,
+                self.privacy_filter.filter_tool_results,
+            )
+        };
         if count > 0 {
             log::info!(
                 "[{}] Privacy filter redacted {} item(s) in {} body, session: {}",
@@ -646,11 +674,16 @@ impl RequestForwarder {
                 self.session_id
             );
         }
+        Ok(())
     }
 
     /// Copilot 优化的第 2、3 步：清洗孤立 tool_result（降级成文本）、合并 tool_result 与文本，
     /// 然后对结果再过滤一遍隐私，降级出来的文本在参与确定性请求 ID 之前就已经脱敏。
-    fn copilot_rewrite_tool_results(&self, app_type: &AppType, body: Value) -> Value {
+    fn copilot_rewrite_tool_results(
+        &self,
+        app_type: &AppType,
+        body: Value,
+    ) -> Result<Value, ProxyError> {
         let (mut body, mut changed) =
             super::copilot_optimizer::sanitize_orphan_tool_results_with_changes(body);
         if self.copilot_optimizer_config.tool_result_merging {
@@ -659,9 +692,9 @@ impl RequestForwarder {
             changed |= merged.1;
         }
         if changed {
-            self.apply_privacy_filter(app_type, &mut body, "copilot");
+            self.apply_privacy_filter(app_type, &mut body, "copilot")?;
         }
-        body
+        Ok(body)
     }
 
     /// 本地 body 覆写是在客户端那一遍之后才合并进请求体的内容，合并前先过滤一份临时副本。
@@ -670,15 +703,15 @@ impl RequestForwarder {
         &self,
         app_type: &AppType,
         overrides: &LocalProxyRequestOverrides,
-    ) -> LocalProxyRequestOverrides {
+    ) -> Result<LocalProxyRequestOverrides, ProxyError> {
         let mut body = overrides.body.clone();
         if let Some(body) = body.as_mut() {
-            self.apply_privacy_filter(app_type, body, "override");
+            self.apply_privacy_filter(app_type, body, "override")?;
         }
-        LocalProxyRequestOverrides {
+        Ok(LocalProxyRequestOverrides {
             headers: Default::default(),
             body,
-        }
+        })
     }
 
     fn set_last_outbound_model(&self, model: Option<String>) {
@@ -2276,7 +2309,7 @@ impl RequestForwarder {
         // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
         let mut mapped_body = normalize_thinking_type(mapped_body);
         // 隐私过滤第一遍：必须在 Copilot 分类 / 合并和内容派生的请求 ID 之前
-        self.apply_privacy_filter(app_type, &mut mapped_body, "client");
+        self.apply_privacy_filter(app_type, &mut mapped_body, "client")?;
         let mut privacy_dirty = false;
         let is_copilot_codex_responses = matches!(app_type, AppType::Codex)
             && is_copilot
@@ -2444,7 +2477,7 @@ impl RequestForwarder {
             //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
             // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
             //    之后再过滤一遍隐私，降级出来的文本先脱敏再参与下面的确定性请求 ID
-            mapped_body = self.copilot_rewrite_tool_results(app_type, mapped_body);
+            mapped_body = self.copilot_rewrite_tool_results(app_type, mapped_body)?;
 
             // 4. Warmup 小模型降级
             if warmup {
@@ -3093,7 +3126,7 @@ impl RequestForwarder {
             {
                 let redacted_overrides;
                 let overrides = if self.privacy_filter.enabled && overrides.body.is_some() {
-                    redacted_overrides = self.privacy_filtered_overrides(app_type, overrides);
+                    redacted_overrides = self.privacy_filtered_overrides(app_type, overrides)?;
                     &redacted_overrides
                 } else {
                     overrides
@@ -3162,7 +3195,7 @@ impl RequestForwarder {
         // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
         let mut filtered_body = prepare_upstream_request_body(filtered_body);
         if privacy_dirty {
-            self.apply_privacy_filter(app_type, &mut filtered_body, "upstream");
+            self.apply_privacy_filter(app_type, &mut filtered_body, "upstream")?;
         }
         // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）。
         // Gemini / AGY GenAI 的模型已经写进 URL，JSON 的 model 不能覆盖真实计价归因。

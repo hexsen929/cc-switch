@@ -254,6 +254,10 @@ pub struct PrivacyFilterConfig {
     /// 同时过滤工具结果（默认关闭）。模型拿不到原文，改文件可能失败或写回占位符
     #[serde(default)]
     pub filter_tool_results: bool,
+    /// Return only values masked by this request/session after safe response processing.
+    /// This is separately opt-in because the gateway keeps the originals in bounded memory.
+    #[serde(default)]
+    pub restore_reversible: bool,
 }
 
 /// Copilot 优化器配置

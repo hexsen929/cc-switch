@@ -434,6 +434,7 @@ fn test_forwarder(
         failover_chain: false,
         last_outbound_model: std::sync::Mutex::new(None),
         privacy_filter: PrivacyFilterConfig::default(),
+        reversible_mask: None,
         test_copilot_auth: None,
         copilot_auto_sessions: Arc::new(
             super::super::copilot_auto_session::AutoSessionManager::default(),
@@ -776,6 +777,7 @@ fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
     let fwd = test_forwarder(Duration::ZERO, Duration::ZERO).privacy_filter(PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
     });
     let id = |password: &str| {
         let mut body = json!({
@@ -3724,6 +3726,7 @@ mod codex_stack {
         let config = |filter_tool_results| PrivacyFilterConfig {
             enabled: true,
             filter_tool_results,
+            restore_reversible: false,
         };
         for api_format in ["openai_responses", "openai_chat", "anthropic"] {
             // 总开关打开、子开关关闭：只剩工具结果里的原文
@@ -3809,6 +3812,7 @@ mod codex_stack {
                 &forwarder(false).privacy_filter(PrivacyFilterConfig {
                     enabled: true,
                     filter_tool_results: false,
+                    restore_reversible: false,
                 }),
                 &upstream,
                 provider,
@@ -5600,6 +5604,7 @@ mod bookkeeping {
         let forwarder = forwarder(1, "p-responses").privacy_filter(PrivacyFilterConfig {
             enabled: true,
             filter_tool_results: false,
+            restore_reversible: false,
         });
 
         let result = send(
@@ -6204,6 +6209,7 @@ mod bookkeeping {
         let fwd = forwarder(2, "p1").privacy_filter(PrivacyFilterConfig {
             enabled: true,
             filter_tool_results: false,
+            restore_reversible: false,
         });
         let body = json!({
             "model": "claude-sonnet-4-5",

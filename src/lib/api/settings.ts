@@ -640,6 +640,7 @@ export interface OptimizerConfig {
 export interface PrivacyFilterConfig {
   enabled: boolean;
   filterToolResults: boolean;
+  restoreReversible: boolean;
 }
 
 export interface LogConfig {

@@ -12,6 +12,7 @@ export function PrivacyFilterConfigPanel() {
   const [config, setConfig] = useState<PrivacyFilterConfig>({
     enabled: false,
     filterToolResults: false,
+    restoreReversible: false,
   });
   const [isLoading, setIsLoading] = useState(true);
 
@@ -53,6 +54,17 @@ export function PrivacyFilterConfigPanel() {
         disabled={!config.enabled}
         onCheckedChange={(checked) =>
           void handleChange({ filterToolResults: checked })
+        }
+      />
+      <SettingsSwitchRow
+        label={t("settings.advanced.privacyFilter.restoreReversible")}
+        description={t(
+          "settings.advanced.privacyFilter.restoreReversibleDescription",
+        )}
+        checked={config.restoreReversible}
+        disabled={!config.enabled}
+        onCheckedChange={(checked) =>
+          void handleChange({ restoreReversible: checked })
         }
       />
     </SettingsCard>

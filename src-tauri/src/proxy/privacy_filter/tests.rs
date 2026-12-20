@@ -87,6 +87,110 @@ fn keyword_gate_and_naive_parity() {
     keyword_gate_edge_cases_match_naive();
 }
 
+#[test]
+fn reversible_masks_are_random_idempotent_and_exactly_restorable() {
+    let mask = ReversibleMask::new();
+    let original = "Contact alice@example.com; repeat alice@example.com.";
+    let (masked, count) = mask.redact_text(original, ZH).unwrap();
+    assert_eq!(count, 2);
+    assert!(!masked.contains("alice@example.com"));
+    let token = masked
+        .split_whitespace()
+        .find(|part| part.starts_with("[CCSWITCH_SECRET_"))
+        .unwrap()
+        .trim_end_matches(';');
+    assert!(token.len() > 40);
+    assert_eq!(masked.matches(token).count(), 2);
+
+    // Repeated filtering passes keep the same opaque token and don't grow the map.
+    let (again, again_count) = mask.redact_text(original, ZH).unwrap();
+    assert_eq!(again, masked);
+    assert_eq!(again_count, 2);
+    assert_eq!(mask.counts().unwrap().0, 1);
+
+    assert_eq!(
+        mask.restore_text(&format!("edited: {token}")).unwrap(),
+        "edited: alice@example.com"
+    );
+    assert_eq!(
+        mask.restore_text("literal [CCSWITCH_SECRET_not-a-token]")
+            .unwrap(),
+        "literal [CCSWITCH_SECRET_not-a-token]"
+    );
+}
+
+#[test]
+fn reversible_mappings_are_isolated_and_capacity_fails_closed() {
+    let left = ReversibleMask::new();
+    let right = ReversibleMask::new();
+    let (masked, _) = left.redact_text("owner@example.com", ZH).unwrap();
+    assert!(
+        right
+            .restore_text(&masked)
+            .unwrap()
+            .contains("owner@example.com")
+            == false
+    );
+    let token = masked
+        .split_whitespace()
+        .find(|part| part.starts_with("[CCSWITCH_SECRET_"))
+        .unwrap();
+    assert_eq!(right.restore_text(token).unwrap(), token);
+    assert_eq!(left.restore_text(token).unwrap(), "owner@example.com");
+
+    let capacity = ReversibleMask::new();
+    let many = (0..REVERSIBLE_ENTRY_LIMIT + 1)
+        .map(|index| format!("person{index}@gmail.com"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        capacity.redact_text(&many, ZH),
+        Err(ReversibleMaskError::CapacityExceeded)
+    );
+    // A rejected input doesn't leave a partial restore map behind.
+    assert_eq!(capacity.counts().unwrap(), (0, 0));
+}
+
+#[test]
+fn reversible_store_reuses_namespaced_sessions_and_evicts_lru_entries() {
+    let store = ReversibleMaskStore::default();
+    let same = store.session("codex:key-a:session-1").unwrap();
+    let repeated = store.session("codex:key-a:session-1").unwrap();
+    let separate = store.session("claude:key-a:session-1").unwrap();
+    let (masked, _) = same.redact_text("user@example.com", ZH).unwrap();
+    let token = masked.split_whitespace().next().unwrap();
+    assert_eq!(repeated.restore_text(token).unwrap(), "user@example.com");
+    assert_eq!(separate.restore_text(token).unwrap(), token);
+
+    for index in 0..=REVERSIBLE_SESSION_LIMIT {
+        store.session(&format!("test:{index}")).unwrap();
+    }
+    assert_eq!(store.len().unwrap(), REVERSIBLE_SESSION_LIMIT);
+    // Eviction removes the shared-store entry. An existing request clone can
+    // finish, while the next lookup starts with a fresh mapping.
+    let fresh = store.session("codex:key-a:session-1").unwrap();
+    assert_eq!(fresh.restore_text(token).unwrap(), token);
+    assert_eq!(
+        store.session("").err(),
+        Some(ReversibleMaskError::InvalidNamespace)
+    );
+}
+
+#[test]
+fn reversible_mapping_rejects_expired_sessions() {
+    let mask = ReversibleMask::new();
+    let (masked, _) = mask.redact_text("person@example.com", ZH).unwrap();
+    let token = masked.split_whitespace().next().unwrap().to_owned();
+    if let Ok(mut last_used) = mask.last_used.lock() {
+        *last_used = Instant::now() - REVERSIBLE_SESSION_TTL;
+    }
+    assert_eq!(mask.restore_text(&token), Err(ReversibleMaskError::Expired));
+    assert_eq!(
+        mask.redact_text("person@example.com", ZH),
+        Err(ReversibleMaskError::Expired)
+    );
+}
+
 // --- 结构化 PII ---
 
 fn pii_basic() {

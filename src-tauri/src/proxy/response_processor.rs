@@ -423,11 +423,12 @@ pub async fn process_response(
     request_is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
-    if is_sse_response(&response, request_is_stream) {
+    let response = if is_sse_response(&response, request_is_stream) {
         Ok(handle_streaming(response, ctx, state, parser_config, connection_guard).await)
     } else {
         handle_non_streaming(response, ctx, state, parser_config, connection_guard).await
-    }
+    }?;
+    ctx.restore_response(response)
 }
 
 // ============================================================================

@@ -26,12 +26,22 @@
 mod pii;
 mod secrets;
 
+use bytes::Bytes;
 use secrets::SecretDetector;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use zeroize::Zeroize;
 
 /// 内置 gitleaks 默认规则集（上游 gitleaks/gitleaks `config/gitleaks.toml`）
 const GITLEAKS_TOML: &str = include_str!("gitleaks.toml");
+const REVERSIBLE_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
+const REVERSIBLE_SESSION_LIMIT: usize = 256;
+const REVERSIBLE_ENTRY_LIMIT: usize = 128;
+const REVERSIBLE_BYTES_LIMIT: usize = 64 * 1024;
 
 /// 命中的实体类型，替换时按语言取占位符
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +214,385 @@ impl Filter {
     }
 }
 
+/// A request/session scoped reversible mapping. The original values remain in
+/// process memory only and are never serialized. Callers must keep this value
+/// for the intended session and invoke `restore_text` only on user-visible
+/// response text/tool-argument strings, never on JSON metadata or schemas.
+#[derive(Clone, Debug)]
+pub struct ReversibleMask {
+    map: Arc<Mutex<ReversibleMap>>,
+    last_used: Arc<Mutex<Instant>>,
+}
+
+#[derive(Default, Debug)]
+struct ReversibleMap {
+    entries: Vec<(String, String)>,
+    bytes: usize,
+}
+
+impl Drop for ReversibleMap {
+    fn drop(&mut self) {
+        for (original, token) in self.entries.iter_mut() {
+            original.zeroize();
+            token.zeroize();
+        }
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
+impl Default for ReversibleMask {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReversibleMask {
+    /// Creates a fresh isolated mapping, useful for a request without a stable
+    /// client session and for tests.
+    pub fn new() -> Self {
+        Self {
+            map: Arc::new(Mutex::new(ReversibleMap::default())),
+            last_used: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+
+    fn touch(&self) -> Result<(), ReversibleMaskError> {
+        let now = Instant::now();
+        let mut last_used = self
+            .last_used
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        if now.duration_since(*last_used) >= REVERSIBLE_SESSION_TTL {
+            return Err(ReversibleMaskError::Expired);
+        }
+        *last_used = now;
+        Ok(())
+    }
+
+    /// Replaces detected sensitive spans with opaque, unpredictable tokens.
+    /// Repeated appearances of the same original value reuse its token.
+    /// Capacity is checked before mutating the mapping so callers can fail
+    /// closed without sending an unmasked body upstream.
+    pub fn redact_text(
+        &self,
+        text: &str,
+        placeholders: &Placeholders,
+    ) -> Result<(String, usize), ReversibleMaskError> {
+        self.touch()?;
+        let spans = global().detect(text);
+        if spans.is_empty() {
+            return Ok((text.to_owned(), 0));
+        }
+
+        let mut map = self
+            .map
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        for (start, _) in text.match_indices("[CCSWITCH_SECRET_") {
+            let candidate_start = start + "[CCSWITCH_SECRET_".len();
+            let Some(candidate) = text.get(candidate_start..candidate_start.saturating_add(33))
+            else {
+                continue;
+            };
+            if candidate.as_bytes().get(32) != Some(&b']')
+                || !candidate.as_bytes()[..32].iter().all(u8::is_ascii_hexdigit)
+            {
+                continue;
+            }
+            let token = &text[start..candidate_start + 33];
+            if !map.entries.iter().any(|(_, known)| known == token) {
+                return Err(ReversibleMaskError::UnknownToken);
+            }
+        }
+        let mut pending = HashMap::<String, String>::new();
+        let mut replacements = Vec::new();
+        let mut added_bytes = 0usize;
+        for span in spans {
+            let original = &text[span.start..span.end];
+            // Existing one-way placeholders are already masked and must stay
+            // idempotent across the forwarder's several filtering passes.
+            if placeholders.label(span.kind) == original {
+                continue;
+            }
+            // Our own opaque token may look like a high-entropy secret to a
+            // later filtering pass. Never remask a token already in this map.
+            if map.entries.iter().any(|(_, token)| token == original)
+                || pending.values().any(|token| token == original)
+            {
+                continue;
+            }
+            let token = map
+                .entries
+                .iter()
+                .find(|(known, _)| known == original)
+                .map(|(_, token)| token)
+                .or_else(|| pending.get(original))
+                .cloned()
+                .unwrap_or_else(|| {
+                    let token = format!("[CCSWITCH_SECRET_{}]", uuid::Uuid::new_v4().simple());
+                    added_bytes = added_bytes.saturating_add(original.len() + token.len());
+                    pending.insert(original.to_owned(), token.clone());
+                    token
+                });
+            replacements.push((span.start, span.end, token));
+        }
+
+        if map.entries.len().saturating_add(pending.len()) > REVERSIBLE_ENTRY_LIMIT
+            || map.bytes.saturating_add(added_bytes) > REVERSIBLE_BYTES_LIMIT
+        {
+            return Err(ReversibleMaskError::CapacityExceeded);
+        }
+
+        if replacements.is_empty() {
+            return Ok((text.to_owned(), 0));
+        }
+        let mut output = String::with_capacity(text.len().saturating_add(added_bytes));
+        let mut cursor = 0;
+        for (start, end, token) in &replacements {
+            output.push_str(&text[cursor..*start]);
+            output.push_str(token);
+            cursor = *end;
+        }
+        output.push_str(&text[cursor..]);
+        for (original, token) in pending {
+            map.bytes = map.bytes.saturating_add(original.len() + token.len());
+            map.entries.push((original, token));
+        }
+        Ok((output, replacements.len()))
+    }
+
+    /// Restores only exact tokens generated by this mapping. This function is
+    /// intended for individual user-visible text leaves and tool-argument
+    /// strings. The caller must not apply it to model names, IDs, schemas,
+    /// headers or other protocol metadata.
+    pub fn restore_text(&self, text: &str) -> Result<String, ReversibleMaskError> {
+        self.touch()?;
+        let map = self
+            .map
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        if map.entries.is_empty() {
+            return Ok(text.to_owned());
+        }
+        let mut tokens: Vec<_> = map
+            .entries
+            .iter()
+            .map(|(original, token)| (token, original))
+            .collect();
+        tokens.sort_unstable_by_key(|(token, _)| std::cmp::Reverse(token.len()));
+        let mut output = text.to_owned();
+        for (token, original) in tokens {
+            output = output.replace(token, original);
+        }
+        Ok(output)
+    }
+
+    pub fn redact_request_body(
+        &self,
+        body: &mut Value,
+        placeholders: &Placeholders,
+        tool_results: bool,
+    ) -> Result<usize, ReversibleMaskError> {
+        let redactor = Redactor {
+            filter: global(),
+            placeholders,
+            tool_results,
+            reversible: Some(self),
+            failure: Mutex::new(None),
+        };
+        let count = redact_body(&redactor, body);
+        if let Some(error) = redactor
+            .failure
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?
+            .take()
+        {
+            return Err(error);
+        }
+        Ok(count)
+    }
+
+    /// Copies a bounded snapshot for incremental JSON/SSE byte restoration.
+    pub fn restorer(&self) -> Result<ReversibleRestorer, ReversibleMaskError> {
+        self.touch()?;
+        let map = self
+            .map
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        let mut replacements = Vec::with_capacity(map.entries.len());
+        for (original, token) in &map.entries {
+            let escaped =
+                serde_json::to_string(original).map_err(|_| ReversibleMaskError::Unavailable)?;
+            replacements.push((
+                token.as_bytes().to_vec(),
+                escaped[1..escaped.len() - 1].as_bytes().to_vec(),
+            ));
+        }
+        replacements.sort_unstable_by_key(|(token, _)| std::cmp::Reverse(token.len()));
+        let max_token_len = replacements
+            .iter()
+            .map(|(token, _)| token.len())
+            .max()
+            .unwrap_or(0);
+        Ok(ReversibleRestorer {
+            replacements,
+            pending: Vec::new(),
+            max_token_len,
+        })
+    }
+
+    #[cfg(test)]
+    fn counts(&self) -> Result<(usize, usize), ReversibleMaskError> {
+        let map = self
+            .map
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        Ok((map.entries.len(), map.bytes))
+    }
+}
+
+/// Incremental byte-level restoration for JSON/SSE. A small tail is withheld
+/// so a generated token split between transport chunks is still recognized.
+pub struct ReversibleRestorer {
+    replacements: Vec<(Vec<u8>, Vec<u8>)>,
+    pending: Vec<u8>,
+    max_token_len: usize,
+}
+
+impl ReversibleRestorer {
+    pub fn is_empty(&self) -> bool {
+        self.replacements.is_empty()
+    }
+
+    pub fn push(&mut self, chunk: &[u8], final_chunk: bool) -> Bytes {
+        if self.replacements.is_empty() {
+            return Bytes::copy_from_slice(chunk);
+        }
+        self.pending.extend_from_slice(chunk);
+        let safe_len = if final_chunk {
+            self.pending.len()
+        } else {
+            self.pending
+                .len()
+                .saturating_sub(self.max_token_len.saturating_sub(1))
+        };
+        let mut output = Vec::with_capacity(safe_len);
+        let mut cursor = 0;
+        while cursor < safe_len {
+            if let Some((token, original)) = self.replacements.iter().find(|(token, _)| {
+                cursor + token.len() <= self.pending.len()
+                    && self.pending[cursor..].starts_with(token)
+            }) {
+                if cursor + token.len() > safe_len {
+                    break;
+                }
+                output.extend_from_slice(original);
+                cursor += token.len();
+            } else {
+                output.push(self.pending[cursor]);
+                cursor += 1;
+            }
+        }
+        if final_chunk {
+            self.pending.clear();
+        } else if cursor > 0 {
+            self.pending.drain(..cursor);
+        }
+        Bytes::from(output)
+    }
+}
+
+static REVERSIBLE_MASK_STORE: LazyLock<ReversibleMaskStore> =
+    LazyLock::new(ReversibleMaskStore::default);
+
+pub fn session_mask(namespace: &str) -> Result<ReversibleMask, ReversibleMaskError> {
+    REVERSIBLE_MASK_STORE.session(namespace)
+}
+
+/// A bounded, process-local session mapping store. `namespace` must include
+/// application and caller scope, as well as a stable session identifier.
+/// Session IDs alone are untrusted labels and are not authentication.
+#[derive(Debug, Default)]
+pub struct ReversibleMaskStore {
+    sessions: Mutex<HashMap<String, StoredReversibleSession>>,
+}
+
+#[derive(Debug)]
+struct StoredReversibleSession {
+    mask: ReversibleMask,
+    last_used: Arc<Mutex<Instant>>,
+}
+
+impl ReversibleMaskStore {
+    pub fn session(&self, namespace: &str) -> Result<ReversibleMask, ReversibleMaskError> {
+        if namespace.is_empty() || namespace.len() > 2048 {
+            return Err(ReversibleMaskError::InvalidNamespace);
+        }
+        let now = Instant::now();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?;
+        sessions.retain(|_, entry| {
+            entry
+                .last_used
+                .lock()
+                .is_ok_and(|last_used| now.duration_since(*last_used) < REVERSIBLE_SESSION_TTL)
+        });
+        if let Some(entry) = sessions.get_mut(namespace) {
+            *entry
+                .last_used
+                .lock()
+                .map_err(|_| ReversibleMaskError::Unavailable)? = now;
+            return Ok(entry.mask.clone());
+        }
+        if sessions.len() >= REVERSIBLE_SESSION_LIMIT {
+            if let Some(oldest) = sessions
+                .iter()
+                .filter_map(|(key, entry)| {
+                    entry
+                        .last_used
+                        .lock()
+                        .ok()
+                        .map(|last_used| (key, *last_used))
+                })
+                .min_by_key(|(_, last_used)| *last_used)
+                .map(|(key, _)| key.clone())
+            {
+                sessions.remove(&oldest);
+            }
+        }
+        let mask = ReversibleMask::new();
+        let last_used = mask.last_used.clone();
+        sessions.insert(
+            namespace.to_owned(),
+            StoredReversibleSession {
+                mask: mask.clone(),
+                last_used,
+            },
+        );
+        Ok(mask)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> Result<usize, ReversibleMaskError> {
+        self.sessions
+            .lock()
+            .map(|sessions| sessions.len())
+            .map_err(|_| ReversibleMaskError::Unavailable)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReversibleMaskError {
+    InvalidNamespace,
+    CapacityExceeded,
+    Expired,
+    UnknownToken,
+    Unavailable,
+}
+
 /// 丢弃无效区间并合并相交区间，确保每个命中的字节都被替换。
 fn merge_spans(spans: Vec<Span>) -> Vec<Span> {
     let mut valid: Vec<Span> = spans.into_iter().filter(|s| s.start < s.end).collect();
@@ -247,6 +636,8 @@ struct Redactor<'a> {
     placeholders: &'a Placeholders,
     /// 是否同时脱敏工具结果
     tool_results: bool,
+    reversible: Option<&'a ReversibleMask>,
+    failure: Mutex<Option<ReversibleMaskError>>,
 }
 
 /// 脱敏请求体里的文本内容，返回命中数。
@@ -264,6 +655,8 @@ pub fn redact_request_body(
         filter: global(),
         placeholders,
         tool_results,
+        reversible: None,
+        failure: Mutex::new(None),
     };
     redact_body(&r, body)
 }
@@ -332,11 +725,26 @@ fn redact_string(r: &Redactor, v: &mut Value) -> usize {
     let Value::String(s) = v else {
         return 0;
     };
-    let (redacted, count) = r.filter.redact_cow(s, r.placeholders);
-    if let std::borrow::Cow::Owned(redacted) = redacted {
-        *s = redacted;
+    if let Some(reversible) = r.reversible {
+        match reversible.redact_text(s, r.placeholders) {
+            Ok((redacted, count)) => {
+                *s = redacted;
+                count
+            }
+            Err(error) => {
+                if let Ok(mut failure) = r.failure.lock() {
+                    failure.get_or_insert(error);
+                }
+                0
+            }
+        }
+    } else {
+        let (redacted, count) = r.filter.redact_cow(s, r.placeholders);
+        if let std::borrow::Cow::Owned(redacted) = redacted {
+            *s = redacted;
+        }
+        count
     }
-    count
 }
 
 /// 消息是否出自模型（assistant / Gemini 的 model）。未知角色按用户文本处理，宁可多脱敏。
