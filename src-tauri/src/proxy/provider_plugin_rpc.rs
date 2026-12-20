@@ -319,23 +319,17 @@ impl ProviderPluginRpcHost {
                         }
                     }
                 };
-                return Ok((status, headers, Box::pin(body) as ProviderPluginByteStream));
+                Ok((status, headers, Box::pin(body) as ProviderPluginByteStream))
             }
-            None if frame.get("result").is_some() => {
-                return Err(ProviderPluginRpcError::InvalidFrame(
-                    "stream completed before response headers".into(),
-                ));
-            }
-            Some(_) => {
-                return Err(ProviderPluginRpcError::InvalidFrame(
-                    "unexpected stream event before response headers".into(),
-                ));
-            }
-            None => {
-                return Err(ProviderPluginRpcError::InvalidFrame(
-                    "stream response has no event or result".into(),
-                ));
-            }
+            None if frame.get("result").is_some() => Err(ProviderPluginRpcError::InvalidFrame(
+                "stream completed before response headers".into(),
+            )),
+            Some(_) => Err(ProviderPluginRpcError::InvalidFrame(
+                "unexpected stream event before response headers".into(),
+            )),
+            None => Err(ProviderPluginRpcError::InvalidFrame(
+                "stream response has no event or result".into(),
+            )),
         }
     }
 
