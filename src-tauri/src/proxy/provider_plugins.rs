@@ -1258,9 +1258,6 @@ mod tests {
         assert!(plugin.validate().is_ok());
 
         plugin.manifest.runtime = None;
-        assert_eq!(
-            plugin.validate(),
-            Err(ProviderPluginError::HookCapabilityMismatch)
-        );
+        assert_eq!(plugin.validate(), Err(ProviderPluginError::InvalidGrant));
     }
 }
