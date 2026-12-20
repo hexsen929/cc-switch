@@ -33,7 +33,7 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{mpsc, watch, Mutex},
     time,
 };
 
@@ -60,8 +60,6 @@ pub enum ProviderPluginRpcError {
     InvalidFrame(String),
     #[error("Provider plugin returned an RPC error: {0}")]
     Remote(String),
-    #[error("Provider plugin response exceeded its size limit")]
-    ResponseTooLarge,
     #[error("Provider plugin has too many in-flight requests")]
     TooManyRequests,
 }
@@ -75,7 +73,6 @@ struct HostInner {
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     closed: watch::Receiver<Option<String>>,
     kill: watch::Sender<bool>,
-    events: broadcast::Sender<Value>,
     next_id: AtomicU64,
     timeout: Duration,
 }
@@ -124,7 +121,6 @@ impl ProviderPluginRpcHost {
         let (writer, writer_rx) = mpsc::channel::<WriterMessage>(32);
         let (closed_tx, closed) = watch::channel(None);
         let (kill, kill_rx) = watch::channel(false);
-        let (events, _) = broadcast::channel(128);
 
         spawn_writer(
             stdin,
@@ -133,13 +129,7 @@ impl ProviderPluginRpcHost {
             kill_rx.clone(),
             closed_tx.clone(),
         );
-        spawn_reader(
-            stdout,
-            pending.clone(),
-            events.clone(),
-            kill.clone(),
-            closed_tx.clone(),
-        );
+        spawn_reader(stdout, pending.clone(), kill.clone(), closed_tx.clone());
         spawn_stderr_reader(stderr);
         spawn_child_monitor(child, kill_rx, closed_tx);
 
@@ -149,18 +139,10 @@ impl ProviderPluginRpcHost {
                 pending,
                 closed,
                 kill,
-                events,
                 next_id: AtomicU64::new(1),
                 timeout,
             }),
         })
-    }
-
-    /// Subscribe to uncorrelated plugin events such as `auth`, `log`, or
-    /// `toast`. Consumers should avoid logging event payloads because they may
-    /// contain account metadata.
-    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
-        self.inner.events.subscribe()
     }
 
     pub fn is_open(&self) -> bool {
@@ -212,149 +194,147 @@ impl ProviderPluginRpcHost {
             .await?;
 
         let mut closed = self.inner.closed.clone();
-        loop {
-            let frame = self.receive_frame(&mut receiver, &mut closed).await?;
-            if frame.get("id").and_then(Value::as_u64) != Some(id) {
-                return Err(ProviderPluginRpcError::InvalidFrame(
-                    "response id does not match the pending request".into(),
-                ));
-            }
-            if let Some(error) = frame.get("error") {
-                return Err(ProviderPluginRpcError::Remote(rpc_error_text(error)));
-            }
-            match frame.get("event").and_then(Value::as_str) {
-                Some("head") => {
-                    let status = frame
-                        .get("status")
-                        .and_then(Value::as_u64)
-                        .and_then(|value| u16::try_from(value).ok())
-                        .filter(|status| (100..=599).contains(status))
-                        .ok_or_else(|| {
-                            ProviderPluginRpcError::InvalidFrame(
-                                "stream head has an invalid status".into(),
-                            )
-                        })?;
-                    let headers = parse_headers(frame.get("headers"))?;
-                    let body = RpcBodyState {
-                        id,
-                        receiver,
-                        closed,
-                        guard: Some(guard),
-                        host: self.clone(),
-                        timeout: self.inner.timeout,
-                        received_bytes: 0,
-                        completed: false,
-                    };
-                    let body = async_stream::stream! {
-                        let mut body = body;
-                        let mut consumed_credit = 0usize;
-                        loop {
-                            let credit = std::mem::take(&mut consumed_credit);
-                            if credit > 0 {
-                                if let Err(error) = body.host.send_notification(json!({
-                                    "method": "credit",
-                                    "params": {"id": body.id, "n": credit}
-                                })).await {
-                                    yield Err(io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()));
-                                    break;
-                                }
+        let frame = self.receive_frame(&mut receiver, &mut closed).await?;
+        if frame.get("id").and_then(Value::as_u64) != Some(id) {
+            return Err(ProviderPluginRpcError::InvalidFrame(
+                "response id does not match the pending request".into(),
+            ));
+        }
+        if let Some(error) = frame.get("error") {
+            return Err(ProviderPluginRpcError::Remote(rpc_error_text(error)));
+        }
+        match frame.get("event").and_then(Value::as_str) {
+            Some("head") => {
+                let status = frame
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|status| (100..=599).contains(status))
+                    .ok_or_else(|| {
+                        ProviderPluginRpcError::InvalidFrame(
+                            "stream head has an invalid status".into(),
+                        )
+                    })?;
+                let headers = parse_headers(frame.get("headers"))?;
+                let body = RpcBodyState {
+                    id,
+                    receiver,
+                    closed,
+                    guard: Some(guard),
+                    host: self.clone(),
+                    timeout: self.inner.timeout,
+                    received_bytes: 0,
+                    completed: false,
+                };
+                let body = async_stream::stream! {
+                    let mut body = body;
+                    let mut consumed_credit = 0usize;
+                    loop {
+                        let credit = std::mem::take(&mut consumed_credit);
+                        if credit > 0 {
+                            if let Err(error) = body.host.send_notification(json!({
+                                "method": "credit",
+                                "params": {"id": body.id, "n": credit}
+                            })).await {
+                                yield Err(io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()));
+                                break;
                             }
-                            let next = tokio::select! {
-                                changed = body.closed.changed() => {
-                                    let message = if changed.is_ok() {
-                                        body.closed.borrow().clone().unwrap_or_else(|| "plugin host stopped".into())
-                                    } else {
-                                        "plugin host stopped".into()
-                                    };
-                                    yield Err(io::Error::new(io::ErrorKind::BrokenPipe, message));
+                        }
+                        let next = tokio::select! {
+                            changed = body.closed.changed() => {
+                                let message = if changed.is_ok() {
+                                    body.closed.borrow().clone().unwrap_or_else(|| "plugin host stopped".into())
+                                } else {
+                                    "plugin host stopped".into()
+                                };
+                                yield Err(io::Error::new(io::ErrorKind::BrokenPipe, message));
+                                break;
+                            }
+                            received = time::timeout(body.timeout, body.receiver.recv()) => received,
+                        };
+                        let frame = match next {
+                            Err(_) => {
+                                yield Err(io::Error::new(io::ErrorKind::TimedOut, "Provider plugin stream timed out"));
+                                break;
+                            }
+                            Ok(Some(frame)) => frame,
+                            Ok(None) => {
+                                yield Err(io::Error::new(io::ErrorKind::BrokenPipe, "Provider plugin stream ended unexpectedly"));
+                                break;
+                            }
+                        };
+                        if let Some(error) = frame.get("error") {
+                            body.completed = true;
+                            if let Some(guard) = body.guard.as_mut() {
+                                guard.complete();
+                            }
+                            yield Err(io::Error::other(rpc_error_text(error)));
+                            break;
+                        }
+                        match frame.get("event").and_then(Value::as_str) {
+                            Some("chunk") => {
+                                let encoded = match frame.get("data").and_then(Value::as_str) {
+                                    Some(data) => data,
+                                    None => {
+                                        yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin chunk has no data"));
+                                        break;
+                                    }
+                                };
+                                let bytes = match BASE64.decode(encoded) {
+                                    Ok(bytes) => bytes,
+                                    Err(_) => {
+                                        yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin chunk is not valid base64"));
+                                        break;
+                                    }
+                                };
+                                body.received_bytes = body.received_bytes.saturating_add(bytes.len());
+                                if body.received_bytes > MAX_RPC_RESPONSE_BYTES {
+                                    yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin response exceeded its size limit"));
                                     break;
                                 }
-                                received = time::timeout(body.timeout, body.receiver.recv()) => received,
-                            };
-                            let frame = match next {
-                                Err(_) => {
-                                    yield Err(io::Error::new(io::ErrorKind::TimedOut, "Provider plugin stream timed out"));
-                                    break;
-                                }
-                                Ok(Some(frame)) => frame,
-                                Ok(None) => {
-                                    yield Err(io::Error::new(io::ErrorKind::BrokenPipe, "Provider plugin stream ended unexpectedly"));
-                                    break;
-                                }
-                            };
-                            if let Some(error) = frame.get("error") {
+                                // Credit is returned only when the consumer polls
+                                // again, after it has taken ownership of this chunk.
+                                consumed_credit = bytes.len();
+                                yield Ok(Bytes::from(bytes));
+                            }
+                            Some("head") => {
+                                yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin sent more than one stream head"));
+                                break;
+                            }
+                            Some(_) => {
+                                yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin sent an unsupported stream event"));
+                                break;
+                            }
+                            None if frame.get("result").is_some() => {
                                 body.completed = true;
                                 if let Some(guard) = body.guard.as_mut() {
                                     guard.complete();
                                 }
-                                yield Err(io::Error::other(rpc_error_text(error)));
                                 break;
                             }
-                            match frame.get("event").and_then(Value::as_str) {
-                                Some("chunk") => {
-                                    let encoded = match frame.get("data").and_then(Value::as_str) {
-                                        Some(data) => data,
-                                        None => {
-                                            yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin chunk has no data"));
-                                            break;
-                                        }
-                                    };
-                                    let bytes = match BASE64.decode(encoded) {
-                                        Ok(bytes) => bytes,
-                                        Err(_) => {
-                                            yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin chunk is not valid base64"));
-                                            break;
-                                        }
-                                    };
-                                    body.received_bytes = body.received_bytes.saturating_add(bytes.len());
-                                    if body.received_bytes > MAX_RPC_RESPONSE_BYTES {
-                                        yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin response exceeded its size limit"));
-                                        break;
-                                    }
-                                    // Credit is returned only when the consumer polls
-                                    // again, after it has taken ownership of this chunk.
-                                    consumed_credit = bytes.len();
-                                    yield Ok(Bytes::from(bytes));
-                                }
-                                Some("head") => {
-                                    yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin sent more than one stream head"));
-                                    break;
-                                }
-                                Some(_) => {
-                                    yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin sent an unsupported stream event"));
-                                    break;
-                                }
-                                None if frame.get("result").is_some() => {
-                                    body.completed = true;
-                                    if let Some(guard) = body.guard.as_mut() {
-                                        guard.complete();
-                                    }
-                                    break;
-                                }
-                                None => {
-                                    yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin stream frame has no event or result"));
-                                    break;
-                                }
+                            None => {
+                                yield Err(io::Error::new(io::ErrorKind::InvalidData, "Provider plugin stream frame has no event or result"));
+                                break;
                             }
                         }
-                    };
-                    return Ok((status, headers, Box::pin(body) as ProviderPluginByteStream));
-                }
-                None if frame.get("result").is_some() => {
-                    return Err(ProviderPluginRpcError::InvalidFrame(
-                        "stream completed before response headers".into(),
-                    ));
-                }
-                Some(_) => {
-                    return Err(ProviderPluginRpcError::InvalidFrame(
-                        "unexpected stream event before response headers".into(),
-                    ));
-                }
-                None => {
-                    return Err(ProviderPluginRpcError::InvalidFrame(
-                        "stream response has no event or result".into(),
-                    ));
-                }
+                    }
+                };
+                return Ok((status, headers, Box::pin(body) as ProviderPluginByteStream));
+            }
+            None if frame.get("result").is_some() => {
+                return Err(ProviderPluginRpcError::InvalidFrame(
+                    "stream completed before response headers".into(),
+                ));
+            }
+            Some(_) => {
+                return Err(ProviderPluginRpcError::InvalidFrame(
+                    "unexpected stream event before response headers".into(),
+                ));
+            }
+            None => {
+                return Err(ProviderPluginRpcError::InvalidFrame(
+                    "stream response has no event or result".into(),
+                ));
             }
         }
     }
@@ -746,7 +726,6 @@ fn spawn_writer(
 fn spawn_reader(
     stdout: tokio::process::ChildStdout,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
-    events: broadcast::Sender<Value>,
     kill: watch::Sender<bool>,
     closed: watch::Sender<Option<String>>,
 ) {
@@ -789,7 +768,6 @@ fn spawn_reader(
                 }
             };
             let Some(id) = frame.get("id").and_then(Value::as_u64) else {
-                let _ = events.send(frame);
                 continue;
             };
             let sender = pending.lock().await.get(&id).cloned();
