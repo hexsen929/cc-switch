@@ -695,6 +695,10 @@ pub struct ClaudeSystemInstructionsConfig {
 }
 
 /// 供应商元数据
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProviderMeta {
     /// Installed CC Switch gateway Provider plugin id. When present, the
@@ -712,7 +716,11 @@ pub struct ProviderMeta {
         std::collections::BTreeSet<crate::proxy::provider_plugins::ProviderPluginSecretScope>,
     /// The user explicitly approved sharing full model requests with this
     /// plugin's transport hook.
-    #[serde(default, rename = "gatewayPluginRequestDataGranted")]
+    #[serde(
+        default,
+        rename = "gatewayPluginRequestDataGranted",
+        skip_serializing_if = "is_false"
+    )]
     pub gateway_plugin_request_data_granted: bool,
     /// 自定义端点列表（按 URL 去重存储）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
