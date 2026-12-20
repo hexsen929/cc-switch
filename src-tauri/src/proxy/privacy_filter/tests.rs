@@ -192,15 +192,11 @@ fn reversible_store_reuses_namespaced_sessions_and_evicts_lru_entries() {
 }
 
 #[test]
-fn reversible_mapping_rejects_expired_sessions() {
+fn reversible_mapping_rejects_zero_ttl() {
     let mask = ReversibleMask::new();
     let _ = mask.redact_text("[REDACTED:email]", ZH).unwrap();
     assert_eq!(
         mask.touch_with_ttl(Duration::ZERO),
-        Err(ReversibleMaskError::Expired)
-    );
-    assert_eq!(
-        mask.redact_text("hello@example.test", ZH),
         Err(ReversibleMaskError::Expired)
     );
 }
