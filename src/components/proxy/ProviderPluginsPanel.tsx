@@ -15,6 +15,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { SettingsSwitchRow } from "@/components/settings/SettingsLayout";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PROXY_APP_IDS } from "@/config/appConfig";
+import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
+import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
+import type { SubscriptionQuota } from "@/types/subscription";
 
 const PROVIDER_PLUGIN_APPS: AppId[] = [
   "claude",
@@ -33,8 +36,25 @@ type Capability = ProviderPluginCapability;
 type Bundle = ProviderPluginBundle;
 type Registry = ProviderPluginRegistry;
 
+function safeAuthUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  try {
+    const url = new URL(value);
+    const loopback =
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "[::1]";
+    return url.protocol === "https:" || (url.protocol === "http:" && loopback)
+      ? url.toString()
+      : "";
+  } catch {
+    return "";
+  }
+}
+
 export function ProviderPluginsPanel() {
   const { t } = useTranslation();
+  const quotaDisplay = useQuotaDisplay();
   const [registry, setRegistry] = useState<Registry>({ plugins: {} });
   const [app, setApp] = useState<AppId>("claude");
   const [providers, setProviders] = useState<Record<string, Provider>>({});
@@ -46,6 +66,9 @@ export function ProviderPluginsPanel() {
     useState(false);
   const [accountSettings, setAccountSettings] = useState("{}");
   const [pluginSettings, setPluginSettings] = useState("{}");
+  const [loginSession, setLoginSession] = useState("");
+  const [loginUrl, setLoginUrl] = useState("");
+  const [loginCode, setLoginCode] = useState("");
   const [capability, setCapability] = useState<Capability>("models");
   const [input, setInput] = useState('{"model":"example-model"}');
   const [output, setOutput] = useState("");
@@ -63,6 +86,14 @@ export function ProviderPluginsPanel() {
   }, [bundleText]);
   const installed = Object.values(registry.plugins);
   const selectedPlugin = pluginId ? registry.plugins[pluginId] : undefined;
+  const storedQuota = providers[providerId]?.settingsConfig?.pluginQuota;
+  const pluginQuota =
+    storedQuota &&
+    typeof storedQuota === "object" &&
+    "tiers" in storedQuota &&
+    Array.isArray(storedQuota.tiers)
+      ? (storedQuota as SubscriptionQuota)
+      : undefined;
   const availableCapabilities =
     selectedPlugin?.bundle.manifest.capabilities ?? [];
   const activeCapability = availableCapabilities.includes(capability)
@@ -93,6 +124,11 @@ export function ProviderPluginsPanel() {
       active = false;
     };
   }, [app]);
+  useEffect(() => {
+    setLoginSession("");
+    setLoginUrl("");
+    setLoginCode("");
+  }, [app, pluginId, providerId]);
 
   const updateRegistry = async (operation: () => Promise<Registry>) => {
     if (busy) return;
@@ -108,6 +144,7 @@ export function ProviderPluginsPanel() {
   const install = () => {
     if (!bundle) return;
     const requestsPermission =
+      Boolean(bundle.manifest.permissions?.processExecution) ||
       Boolean(bundle.manifest.permissions?.requestDataAccess) ||
       (bundle.manifest.permissions?.networkOrigins?.length ?? 0) > 0 ||
       (bundle.manifest.permissions?.secretScopes?.length ?? 0) > 0;
@@ -229,6 +266,91 @@ export function ProviderPluginsPanel() {
       setBusy(false);
     }
   };
+  const startLogin = async () => {
+    if (busy || !pluginId || !providerId) return;
+    setBusy(true);
+    try {
+      const rawResult = await providerPluginsApi.runHook(
+        pluginId,
+        "login",
+        { operation: "authorize", providerId },
+        app,
+        providerId,
+      );
+      const result =
+        rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+          ? (rawResult as Record<string, unknown>)
+          : {};
+      setOutput(JSON.stringify(result, null, 2));
+      setLoginSession(typeof result.session === "string" ? result.session : "");
+      setLoginUrl(safeAuthUrl(result.url));
+    } catch (error) {
+      setOutput(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const finishLogin = async () => {
+    if (busy || !pluginId || !providerId || !loginSession) return;
+    setBusy(true);
+    try {
+      const rawResult = await providerPluginsApi.runHook(
+        pluginId,
+        "login",
+        { operation: "callback", session: loginSession, code: loginCode },
+        app,
+        providerId,
+      );
+      const result =
+        rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+          ? (rawResult as Record<string, unknown>)
+          : {};
+      setOutput(JSON.stringify(result, null, 2));
+      const credentials = result.accountCredentials ?? result.credentials;
+      if (
+        credentials &&
+        typeof credentials === "object" &&
+        !Array.isArray(credentials) &&
+        bindingPermissionsConfirmed
+      ) {
+        await providerPluginsApi.saveAccountSettings(
+          app,
+          providerId,
+          pluginId,
+          credentials,
+          true,
+        );
+        toast.success(t("providerPlugins.accountSaved"));
+        setLoginSession("");
+        setLoginUrl("");
+        setLoginCode("");
+      }
+    } catch (error) {
+      setOutput(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cancelLogin = async () => {
+    if (busy || !pluginId || !providerId || !loginSession) return;
+    setBusy(true);
+    try {
+      await providerPluginsApi.runHook(
+        pluginId,
+        "login",
+        { operation: "cancel", session: loginSession },
+        app,
+        providerId,
+      );
+      setLoginSession("");
+      setLoginUrl("");
+      setLoginCode("");
+    } catch (error) {
+      setOutput(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   const refreshModels = async () => {
     if (busy || !pluginId || !providerId) return;
     setBusy(true);
@@ -295,6 +417,9 @@ export function ProviderPluginsPanel() {
             />
             <span>
               {bundle.manifest.name} ·{" "}
+              {bundle.manifest.runtime
+                ? `${t("providerPlugins.processExecution")} (${bundle.manifest.runtime.command}) · `
+                : ""}
               {bundle.manifest.permissions?.networkOrigins?.join(", ") ||
                 "no network"}{" "}
               ·{" "}
@@ -503,19 +628,73 @@ export function ProviderPluginsPanel() {
             </Button>
           )}
           {availableCapabilities.includes("quota") && (
-            <Button
-              variant="neutral"
-              disabled={busy}
-              onClick={() => void refreshQuota()}
-            >
-              {t("providerPlugins.refreshQuota")}
-            </Button>
+            <div className="space-y-2">
+              <Button
+                variant="neutral"
+                disabled={busy}
+                onClick={() => void refreshQuota()}
+              >
+                {t("providerPlugins.refreshQuota")}
+              </Button>
+              {pluginQuota && (
+                <SubscriptionQuotaView
+                  quota={pluginQuota}
+                  loading={busy}
+                  refetch={refreshQuota}
+                  appIdForExpiredHint={app}
+                  display={quotaDisplay}
+                />
+              )}
+            </div>
           )}
         </div>
       )}
       {pluginId && (
         <div className="space-y-2 border-t border-border pt-3">
           <p className="text-sm font-medium">{t("providerPlugins.runHook")}</p>
+          {availableCapabilities.includes("login") && (
+            <div className="space-y-2 rounded-panel border border-border p-3">
+              <Button
+                variant="neutral"
+                disabled={busy || !providerId}
+                onClick={() => void startLogin()}
+              >
+                {t("providerPlugins.startLogin")}
+              </Button>
+              {loginUrl && (
+                <p className="break-all text-xs">
+                  {t("providerPlugins.loginUrl")}{" "}
+                  <a href={loginUrl} target="_blank" rel="noreferrer">
+                    {loginUrl}
+                  </a>
+                </p>
+              )}
+              {loginSession && (
+                <div className="space-y-2">
+                  <Textarea
+                    rows={2}
+                    value={loginCode}
+                    onChange={(event) => setLoginCode(event.target.value)}
+                    placeholder={t("providerPlugins.authorizationCode")}
+                  />
+                  <Button
+                    variant="neutral"
+                    disabled={busy || !bindingPermissionsConfirmed}
+                    onClick={() => void finishLogin()}
+                  >
+                    {t("providerPlugins.finishLogin")}
+                  </Button>
+                  <Button
+                    variant="neutral"
+                    disabled={busy}
+                    onClick={() => void cancelLogin()}
+                  >
+                    {t("providerPlugins.cancelLogin")}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           <select
             value={activeCapability ?? ""}
             onChange={(event) =>

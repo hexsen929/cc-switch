@@ -118,15 +118,7 @@ pub async fn create_provider_plugin_card(
     if !plugin.granted_permissions.secret_scopes.is_empty() && !permissions_confirmed {
         return Err("Review and approve the plugin's access to these account settings".into());
     }
-    let provider_id = format!("plugin-{plugin_id}");
-    if state
-        .db
-        .get_provider_by_id(&provider_id, &app_type)
-        .map_err(|error| error.to_string())?
-        .is_some()
-    {
-        return Err("A Provider card for this plugin already exists".into());
-    }
+    let provider_id = format!("plugin-{plugin_id}-{}", uuid::Uuid::new_v4().simple());
     let mut provider = Provider::with_id(
         provider_id.clone(),
         plugin.bundle.manifest.name.clone(),
@@ -226,7 +218,8 @@ pub async fn install_provider_plugin(
     bundle: ProviderPluginBundle,
     permissions_confirmed: bool,
 ) -> Result<ProviderPluginRegistry, String> {
-    if (bundle.manifest.permissions.request_data_access
+    if (bundle.manifest.permissions.process_execution
+        || bundle.manifest.permissions.request_data_access
         || !bundle.manifest.permissions.network_origins.is_empty()
         || !bundle.manifest.permissions.secret_scopes.is_empty())
         && !permissions_confirmed
@@ -270,6 +263,9 @@ pub async fn set_provider_plugin_enabled(
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
+    if !enabled {
+        crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    }
     Ok(registry)
 }
 
@@ -310,7 +306,8 @@ pub async fn update_provider_plugin(
     bundle: ProviderPluginBundle,
     permissions_confirmed: bool,
 ) -> Result<ProviderPluginRegistry, String> {
-    if (bundle.manifest.permissions.request_data_access
+    if (bundle.manifest.permissions.process_execution
+        || bundle.manifest.permissions.request_data_access
         || !bundle.manifest.permissions.network_origins.is_empty()
         || !bundle.manifest.permissions.secret_scopes.is_empty())
         && !permissions_confirmed
@@ -330,6 +327,7 @@ pub async fn update_provider_plugin(
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
+    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
     Ok(registry)
 }
 
@@ -347,6 +345,7 @@ pub async fn remove_provider_plugin(
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
+    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
     Ok(registry)
 }
 
@@ -359,6 +358,9 @@ pub async fn invoke_provider_plugin_hook(
     app: Option<String>,
     provider_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    if !input.is_object() {
+        return Err("Provider plugin input must be a JSON object".into());
+    }
     let registry = state
         .db
         .get_provider_plugin_registry()
@@ -384,6 +386,8 @@ pub async fn invoke_provider_plugin_hook(
         {
             return Err("Provider card is not bound to this plugin".into());
         }
+        input["providerId"] = serde_json::Value::String(provider.id.clone());
+        input["providerName"] = serde_json::Value::String(provider.name.clone());
         let granted_scopes = provider
             .meta
             .as_ref()
@@ -408,6 +412,39 @@ pub async fn invoke_provider_plugin_hook(
     {
         input["pluginSettings"] = plugin.settings_config.clone();
     }
+    invoke_plugin_lifecycle(plugin, capability, input).await
+}
+
+async fn invoke_plugin_lifecycle(
+    plugin: crate::proxy::provider_plugins::InstalledProviderPlugin,
+    capability: ProviderPluginCapability,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if plugin.bundle.manifest.runtime.is_some() {
+        let method = match capability {
+            ProviderPluginCapability::Login => {
+                match input.get("operation").and_then(serde_json::Value::as_str) {
+                    Some("callback") => "provider.callback",
+                    Some("apiKey") => "provider.apiKey",
+                    Some("import") => "provider.import",
+                    Some("logout") => "provider.logout",
+                    Some("refresh") => "provider.refresh",
+                    Some("cancel") => "provider.cancel",
+                    _ => "provider.authorize",
+                }
+            }
+            ProviderPluginCapability::Models => "provider.models",
+            ProviderPluginCapability::Transport => "provider.fetch",
+            ProviderPluginCapability::Quota => "provider.usage",
+        };
+        let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+            .host_for(&plugin.bundle.manifest.id, &plugin)
+            .map_err(|error| error.to_string())?;
+        return host
+            .call(method, input)
+            .await
+            .map_err(|error| error.to_string());
+    }
     tokio::task::spawn_blocking(move || {
         crate::proxy::provider_plugins::run_hook_with_permissions(
             &plugin.bundle,
@@ -419,6 +456,39 @@ pub async fn invoke_provider_plugin_hook(
     })
     .await
     .map_err(|error| format!("Provider plugin worker failed: {error}"))?
+}
+
+fn normalize_plugin_quota(
+    plugin_id: &str,
+    output: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if output.get("tiers").is_none() {
+        return Ok(output);
+    }
+    let mut quota: crate::services::subscription::SubscriptionQuota =
+        serde_json::from_value(output).map_err(|_| {
+            "Provider plugin quota must use the standard SubscriptionQuota shape".to_owned()
+        })?;
+    if quota.tiers.len() > 64
+        || quota.tiers.iter().any(|tier| {
+            tier.name.trim().is_empty()
+                || tier.name.len() > 64
+                || !tier.utilization.is_finite()
+                || !(0.0..=100.0).contains(&tier.utilization)
+        })
+    {
+        return Err("Provider plugin returned an invalid quota tier".into());
+    }
+    quota.tool = plugin_id.to_owned();
+    if quota.queried_at.is_none() {
+        quota.queried_at = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64,
+        );
+    }
+    serde_json::to_value(quota).map_err(|_| "Provider plugin quota could not be stored".into())
 }
 
 fn plugin_hook_input(
@@ -495,17 +565,7 @@ pub async fn refresh_provider_plugin_models(
         return Err("Provider plugin does not provide models".into());
     }
     let input = plugin_hook_input(&plugin, &provider);
-    let output = tokio::task::spawn_blocking(move || {
-        crate::proxy::provider_plugins::run_hook_with_permissions(
-            &plugin.bundle,
-            ProviderPluginCapability::Models,
-            &input,
-            &plugin.granted_permissions,
-        )
-        .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("Provider plugin worker failed: {error}"))??;
+    let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Models, input).await?;
     let models = output.get("models").cloned().unwrap_or(output);
     let models = models
         .as_array()
@@ -570,17 +630,8 @@ pub async fn refresh_provider_plugin_quota(
         return Err("Provider plugin does not provide quota".into());
     }
     let input = plugin_hook_input(&plugin, &provider);
-    let output = tokio::task::spawn_blocking(move || {
-        crate::proxy::provider_plugins::run_hook_with_permissions(
-            &plugin.bundle,
-            ProviderPluginCapability::Quota,
-            &input,
-            &plugin.granted_permissions,
-        )
-        .map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("Provider plugin worker failed: {error}"))??;
+    let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Quota, input).await?;
+    let output = normalize_plugin_quota(&plugin_id, output)?;
     let mut updated = provider;
     updated.settings_config["pluginQuota"] = output.clone();
     state
@@ -588,4 +639,45 @@ pub async fn refresh_provider_plugin_quota(
         .save_provider(&app_type, &updated)
         .map_err(|error| error.to_string())?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod provider_plugin_quota_tests {
+    use super::normalize_plugin_quota;
+    use serde_json::json;
+
+    #[test]
+    fn normalizes_standard_plugin_quota_for_the_shared_quota_view() {
+        let quota = normalize_plugin_quota(
+            "example-provider",
+            json!({
+                "tool": "ignored",
+                "credentialStatus": "valid",
+                "success": true,
+                "tiers": [{"name": "five_hour", "utilization": 42.0, "resetsAt": null}],
+                "extraUsage": null,
+                "error": null
+            }),
+        )
+        .unwrap();
+        assert_eq!(quota["tool"], "example-provider");
+        assert_eq!(quota["tiers"][0]["utilization"], 42.0);
+        assert!(quota["queriedAt"].as_i64().is_some());
+    }
+
+    #[test]
+    fn rejects_invalid_plugin_quota_tiers() {
+        assert!(normalize_plugin_quota(
+            "example-provider",
+            json!({
+                "tool": "example-provider",
+                "credentialStatus": "valid",
+                "success": true,
+                "tiers": [{"name": "five_hour", "utilization": 120.0, "resetsAt": null}],
+                "extraUsage": null,
+                "error": null
+            }),
+        )
+        .is_err());
+    }
 }

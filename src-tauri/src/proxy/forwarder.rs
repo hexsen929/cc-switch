@@ -801,6 +801,56 @@ impl RequestForwarder {
         if settings_access_granted {
             input["pluginSettings"] = plugin.settings_config.clone();
         }
+        if plugin.bundle.manifest.runtime.is_some() {
+            let host = super::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+                .host_for(plugin_id, plugin)
+                .map_err(|error| {
+                    ProxyError::ForwardFailed(format!(
+                        "Provider plugin runtime could not start: {error}"
+                    ))
+                })?;
+            let (status, headers, stream) =
+                host.stream("provider.fetch", input)
+                    .await
+                    .map_err(|error| {
+                        ProxyError::ForwardFailed(format!(
+                            "Provider plugin transport failed: {error}"
+                        ))
+                    })?;
+            let status = http::StatusCode::from_u16(status).map_err(|_| {
+                ProxyError::ForwardFailed("Provider plugin returned an invalid HTTP status".into())
+            })?;
+            let mut response_headers = http::HeaderMap::new();
+            for (name, value) in headers {
+                if [
+                    "connection",
+                    "content-length",
+                    "content-encoding",
+                    "content-range",
+                    "set-cookie",
+                    "accept-ranges",
+                    "transfer-encoding",
+                    "upgrade",
+                ]
+                .iter()
+                .any(|restricted| name.eq_ignore_ascii_case(restricted))
+                {
+                    continue;
+                }
+                let header_name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                    ProxyError::ForwardFailed(
+                        "Provider plugin returned an invalid header name".into(),
+                    )
+                })?;
+                let header_value = http::HeaderValue::from_str(&value).map_err(|_| {
+                    ProxyError::ForwardFailed(
+                        "Provider plugin returned an invalid header value".into(),
+                    )
+                })?;
+                response_headers.insert(header_name, header_value);
+            }
+            return Ok(ProxyResponse::streamed(status, response_headers, stream));
+        }
         let registry = self.provider_plugin_registry.clone();
         let plugin_id = plugin_id.to_owned();
         let output = tokio::task::spawn_blocking(move || {

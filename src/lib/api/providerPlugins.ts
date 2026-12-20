@@ -12,10 +12,15 @@ export interface ProviderPluginBundle {
     name: string;
     version: string;
     api: string;
+    runtime?: {
+      command: string;
+      args?: string[];
+    };
     baseUrl?: string;
     description?: string;
     capabilities: ProviderPluginCapability[];
     permissions?: {
+      processExecution?: boolean;
       requestDataAccess?: boolean;
       networkOrigins?: string[];
       secretScopes?: string[];
@@ -36,6 +41,7 @@ export interface InstalledProviderPlugin {
   enabled: boolean;
   grantedPermissions: {
     requestDataAccess: boolean;
+    processExecution: boolean;
     networkOrigins: string[];
     secretScopes: string[];
   };

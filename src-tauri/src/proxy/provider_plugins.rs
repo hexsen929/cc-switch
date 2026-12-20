@@ -46,6 +46,11 @@ pub enum ProviderPluginSecretScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderPluginPermissions {
+    /// A stdio runtime executes plugin code as the current desktop user. This
+    /// permission is separate from network and secret access and must be
+    /// explicitly accepted before a runtime plugin can be installed.
+    #[serde(default)]
+    pub process_execution: bool,
     /// Transport hooks receive the complete model request body, which can
     /// contain prompts and tool arguments. This is separate from credentials.
     #[serde(default)]
@@ -58,6 +63,17 @@ pub struct ProviderPluginPermissions {
     pub secret_scopes: BTreeSet<ProviderPluginSecretScope>,
 }
 
+/// Optional stdio JSON-RPC executable used by Magpie-style Provider plugins.
+/// The program is invoked directly (never through a shell); arguments are
+/// passed as separate argv entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderPluginRuntime {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 /// Static metadata and permissions requested by a Provider plugin package.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,6 +83,10 @@ pub struct ProviderPluginManifest {
     pub version: String,
     /// A SemVer requirement on the host API, for example `^1.0`.
     pub api: String,
+    /// Runs an external long-lived plugin host over newline-delimited
+    /// JSON-RPC. Legacy bundles without this field continue to use QuickJS.
+    #[serde(default)]
+    pub runtime: Option<ProviderPluginRuntime>,
     #[serde(default)]
     pub description: String,
     /// API base URL used by Provider transport cards. It must use one of the
@@ -198,6 +218,8 @@ pub enum ProviderPluginError {
     HookFailed,
     #[error("Provider plugin requests an unapproved or unsupported data grant")]
     InvalidGrant,
+    #[error("Provider plugin runtime requires explicit process execution permission")]
+    RuntimePermissionRequired,
 }
 
 /// Executes a declared Provider hook in a bounded QuickJS context. The only
@@ -391,6 +413,25 @@ impl ProviderPluginManifest {
         if self.capabilities.is_empty() {
             return Err(ProviderPluginError::NoCapabilities);
         }
+        if let Some(runtime) = &self.runtime {
+            if runtime.command.trim().is_empty()
+                || runtime.command.len() > 4096
+                || runtime.command.chars().any(char::is_control)
+                || !std::path::Path::new(&runtime.command).is_absolute()
+                || runtime.args.len() > 64
+                || runtime
+                    .args
+                    .iter()
+                    .any(|arg| arg.len() > 4096 || arg.chars().any(char::is_control))
+            {
+                return Err(ProviderPluginError::InvalidMetadata);
+            }
+            if !self.permissions.process_execution {
+                return Err(ProviderPluginError::RuntimePermissionRequired);
+            }
+        } else if self.permissions.process_execution {
+            return Err(ProviderPluginError::InvalidGrant);
+        }
         if self.requires.len() > MAX_PLUGIN_SERVICES
             || self.provides.len() > MAX_PLUGIN_SERVICES
             || self
@@ -479,6 +520,7 @@ impl ProviderPluginBundle {
                         return Err(ProviderPluginError::PackageTooLarge);
                     }
                 }
+                (true, None) if self.manifest.runtime.is_some() => {}
                 (false, None) => {}
                 _ => return Err(ProviderPluginError::HookCapabilityMismatch),
             }
@@ -543,6 +585,8 @@ impl ProviderPluginRegistry {
                     .granted_permissions
                     .secret_scopes
                     .is_subset(&plugin.bundle.manifest.permissions.secret_scopes)
+                || (plugin.granted_permissions.process_execution
+                    && !plugin.bundle.manifest.permissions.process_execution)
                 || (plugin.granted_permissions.request_data_access
                     && !plugin.bundle.manifest.permissions.request_data_access)
             {
@@ -609,6 +653,8 @@ impl ProviderPluginRegistry {
         // Preserve only previously accepted permissions that the new version
         // still requests. New origins or scopes need fresh user consent.
         let granted_permissions = ProviderPluginPermissions {
+            process_execution: old.granted_permissions.process_execution
+                && bundle.manifest.permissions.process_execution,
             request_data_access: old.granted_permissions.request_data_access
                 && bundle.manifest.permissions.request_data_access,
             network_origins: old
@@ -848,6 +894,7 @@ mod tests {
     ) -> ProviderPluginBundle {
         let capabilities: BTreeSet<_> = capabilities.iter().copied().collect();
         let permissions = ProviderPluginPermissions {
+            process_execution: false,
             request_data_access: capabilities.contains(&ProviderPluginCapability::Transport),
             network_origins: if capabilities.iter().any(|capability| {
                 matches!(
@@ -882,6 +929,7 @@ mod tests {
                 name: "Example Provider".into(),
                 version: version.into(),
                 api: "^1.0".into(),
+                runtime: None,
                 description: "Example provider plugin".into(),
                 base_url: capabilities
                     .contains(&ProviderPluginCapability::Transport)
@@ -1177,6 +1225,42 @@ mod tests {
         assert_eq!(
             plugin.validate(),
             Err(ProviderPluginError::InvalidSettingsSchema)
+        );
+    }
+
+    #[test]
+    fn runtime_packages_require_process_grant_and_may_implement_capabilities_over_rpc() {
+        let mut plugin = package(
+            "runtime-provider",
+            "1.0.0",
+            &[
+                ProviderPluginCapability::Login,
+                ProviderPluginCapability::Models,
+            ],
+        );
+        plugin.manifest.runtime = Some(ProviderPluginRuntime {
+            command: if cfg!(windows) {
+                r"C:\provider-plugin-host.exe".into()
+            } else {
+                "/usr/bin/provider-plugin-host".into()
+            },
+            args: vec!["--stdio".into()],
+        });
+        plugin.manifest.permissions.process_execution = false;
+        plugin.hooks.login = None;
+        plugin.hooks.models = None;
+        assert_eq!(
+            plugin.validate(),
+            Err(ProviderPluginError::RuntimePermissionRequired)
+        );
+
+        plugin.manifest.permissions.process_execution = true;
+        assert!(plugin.validate().is_ok());
+
+        plugin.manifest.runtime = None;
+        assert_eq!(
+            plugin.validate(),
+            Err(ProviderPluginError::HookCapabilityMismatch)
         );
     }
 }

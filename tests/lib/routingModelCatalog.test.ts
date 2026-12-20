@@ -47,6 +47,18 @@ describe("saved routing card model discovery", () => {
       }),
     );
   });
+  it("includes models discovered by a bound Provider plugin in the route picker", () => {
+    const p = card({
+      pluginModels: [
+        { id: "plugin-model-a", ownedBy: "Example" },
+        { id: "plugin-model-b" },
+      ],
+    });
+    expect(configuredRouteModels("claude", p)).toEqual([
+      { id: "plugin-model-a", ownedBy: "Example" },
+      { id: "plugin-model-b", ownedBy: null },
+    ]);
+  });
   it("uses Claude's saved preset catalog and Gemini's native listing protocol", async () => {
     const p = card({
       env: {

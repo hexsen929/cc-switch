@@ -60,10 +60,20 @@ export function configuredRouteModels(app: AppId, p: Provider): FetchedModel[] {
   } else if (app === "grokbuild" && toml) {
     names = [parseGrokBuildConfig(toml).upstreamModel];
   }
-  return [...new Set(names.map(text).filter(Boolean))].map((id) => ({
-    id,
-    ownedBy: null,
-  }));
+  const models = new Map<string, FetchedModel>();
+  for (const id of new Set(names.map(text).filter(Boolean))) {
+    models.set(id, { id, ownedBy: null });
+  }
+  if (Array.isArray(cfg.pluginModels)) {
+    for (const row of cfg.pluginModels) {
+      if (!row || typeof row !== "object") continue;
+      const id = text((row as { id?: unknown }).id);
+      if (!id) continue;
+      const ownedBy = text((row as { ownedBy?: unknown }).ownedBy) || null;
+      models.set(id, { id, ownedBy });
+    }
+  }
+  return [...models.values()];
 }
 
 export class CatalogConfigError extends Error {
