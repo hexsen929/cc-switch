@@ -46,6 +46,10 @@ pub enum ProviderPluginSecretScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderPluginPermissions {
+    /// Transport hooks receive the complete model request body, which can
+    /// contain prompts and tool arguments. This is separate from credentials.
+    #[serde(default)]
+    pub request_data_access: bool,
     /// Exact origins only. Wildcards, paths, credentials, queries, and fragments are rejected.
     #[serde(default)]
     pub network_origins: Vec<String>,
@@ -65,6 +69,10 @@ pub struct ProviderPluginManifest {
     pub api: String,
     #[serde(default)]
     pub description: String,
+    /// API base URL used by Provider transport cards. It must use one of the
+    /// exact requested network origins and is distinct from OAuth origins.
+    #[serde(default)]
+    pub base_url: Option<String>,
     /// Named host services required by this plugin. These are resolved by the host,
     /// not arbitrary plugin-to-plugin imports.
     #[serde(default)]
@@ -82,6 +90,10 @@ pub struct ProviderPluginManifest {
 
 fn empty_settings_schema() -> serde_json::Value {
     serde_json::json!({"type":"object","properties":{},"additionalProperties":false})
+}
+
+fn empty_plugin_settings() -> serde_json::Value {
+    serde_json::json!({})
 }
 
 /// Source hooks shipped in the bundle. Each present hook is interpreted according
@@ -118,7 +130,7 @@ pub struct InstalledProviderPlugin {
     pub granted_permissions: ProviderPluginPermissions,
     /// Non-account settings owned by this plugin, validated against its schema
     /// boundary and kept separate from Provider account credentials.
-    #[serde(default = "empty_settings_schema")]
+    #[serde(default = "empty_plugin_settings")]
     pub settings_config: serde_json::Value,
     /// SHA-256 of canonical serialized bundle bytes at installation time.
     pub content_sha256: String,
@@ -184,6 +196,8 @@ pub enum ProviderPluginError {
     HookNotFound,
     #[error("Provider plugin hook or its granted network request failed")]
     HookFailed,
+    #[error("Provider plugin requests an unapproved or unsupported data grant")]
+    InvalidGrant,
 }
 
 /// Executes a declared Provider hook in a bounded QuickJS context. The only
@@ -279,7 +293,7 @@ pub(crate) fn run_hook_with_permissions(
                     {
                         return Err(rquickjs::Error::new_from_js_message("fetch", "request", "method not allowed"));
                     }
-                    let mut body = request.get("body").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                    let body = request.get("body").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
                     if body.len() > MAX_PLUGIN_HTTP_REQUEST_BYTES {
                         return Err(rquickjs::Error::new_from_js_message("fetch", "request", "body limit exceeded"));
                     }
@@ -326,7 +340,7 @@ pub(crate) fn run_hook_with_permissions(
                             builder = builder.header(name, value);
                         }
                     }
-                    let mut response = builder.send()
+                    let response = builder.send()
                         .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "network request failed"))?;
                     let status = response.status().as_u16();
                     let headers: BTreeMap<String, String> = response.headers().iter()
@@ -408,6 +422,28 @@ impl ProviderPluginManifest {
             .is_some_and(|origins| origins.len() != self.permissions.network_origins.len())
         {
             return Err(ProviderPluginError::InvalidNetworkOrigin);
+        }
+        if self
+            .capabilities
+            .contains(&ProviderPluginCapability::Transport)
+        {
+            if !self.permissions.request_data_access {
+                return Err(ProviderPluginError::InvalidGrant);
+            }
+            let Some(base_url) = self.base_url.as_deref() else {
+                return Err(ProviderPluginError::InvalidNetworkOrigin);
+            };
+            let Ok(base_url) = Url::parse(base_url) else {
+                return Err(ProviderPluginError::InvalidNetworkOrigin);
+            };
+            let origin = normalize_network_origin(&base_url.origin().ascii_serialization());
+            if origin.is_none()
+                || !normalized_origins
+                    .as_ref()
+                    .is_some_and(|origins| origins.contains(origin.as_ref().unwrap()))
+            {
+                return Err(ProviderPluginError::InvalidNetworkOrigin);
+            }
         }
         if !self.settings_schema.is_object()
             || serde_json::to_vec(&self.settings_schema).is_ok_and(|bytes| bytes.len() > 64 * 1024)
@@ -501,6 +537,8 @@ impl ProviderPluginRegistry {
                     .granted_permissions
                     .secret_scopes
                     .is_subset(&plugin.bundle.manifest.permissions.secret_scopes)
+                || (plugin.granted_permissions.request_data_access
+                    && !plugin.bundle.manifest.permissions.request_data_access)
             {
                 return Err(ProviderPluginError::InvalidGrant);
             }
@@ -565,6 +603,8 @@ impl ProviderPluginRegistry {
         // Preserve only previously accepted permissions that the new version
         // still requests. New origins or scopes need fresh user consent.
         let granted_permissions = ProviderPluginPermissions {
+            request_data_access: old.granted_permissions.request_data_access
+                && bundle.manifest.permissions.request_data_access,
             network_origins: old
                 .granted_permissions
                 .network_origins
@@ -802,6 +842,7 @@ mod tests {
     ) -> ProviderPluginBundle {
         let capabilities: BTreeSet<_> = capabilities.iter().copied().collect();
         let permissions = ProviderPluginPermissions {
+            request_data_access: capabilities.contains(&ProviderPluginCapability::Transport),
             network_origins: if capabilities.iter().any(|capability| {
                 matches!(
                     capability,
@@ -836,6 +877,9 @@ mod tests {
                 version: version.into(),
                 api: "^1.0".into(),
                 description: "Example provider plugin".into(),
+                base_url: capabilities
+                    .contains(&ProviderPluginCapability::Transport)
+                    .then(|| "https://api.example.test/v1".into()),
                 requires: BTreeSet::new(),
                 provides: BTreeSet::new(),
                 capabilities: capabilities.clone(),

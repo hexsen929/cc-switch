@@ -836,8 +836,10 @@ impl RequestContext {
         parts.headers.remove(axum::http::header::CONTENT_LENGTH);
         let upstream = body.into_data_stream();
         let mask = mask.clone();
-        let stream = if content_type == "text/event-stream" {
-            async_stream::stream! {
+        let stream: std::pin::Pin<
+            Box<dyn futures::Stream<Item = Result<bytes::Bytes, axum::Error>> + Send>,
+        > = if content_type == "text/event-stream" {
+            Box::pin(async_stream::stream! {
                 futures::pin_mut!(upstream);
                 let mut pending = Vec::new();
                 while let Some(chunk) = upstream.next().await {
@@ -867,9 +869,9 @@ impl RequestContext {
                 if !pending.is_empty() {
                     yield Ok::<_, axum::Error>(restore_sse_event(&pending, &mask));
                 }
-            }
+            })
         } else if content_type == "application/json" || content_type.ends_with("+json") {
-            async_stream::stream! {
+            Box::pin(async_stream::stream! {
                 futures::pin_mut!(upstream);
                 let mut bytes = Vec::new();
                 let mut failed = false;
@@ -896,9 +898,9 @@ impl RequestContext {
                 let restored = restore_json_response(&bytes, &mask)
                     .unwrap_or(bytes);
                 yield Ok::<_, axum::Error>(restored.into());
-            }
+            })
         } else {
-            async_stream::stream! {
+            Box::pin(async_stream::stream! {
                 futures::pin_mut!(upstream);
                 let mut restorer = match mask.restorer() {
                     Ok(restorer) => restorer,
@@ -927,7 +929,7 @@ impl RequestContext {
                 if !restored.is_empty() {
                     yield Ok::<_, axum::Error>(restored);
                 }
-            }
+            })
         };
         Ok(axum::response::Response::from_parts(
             parts,

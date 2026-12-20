@@ -710,6 +710,10 @@ pub struct ProviderMeta {
     )]
     pub gateway_plugin_secret_scopes:
         std::collections::BTreeSet<crate::proxy::provider_plugins::ProviderPluginSecretScope>,
+    /// The user explicitly approved sharing full model requests with this
+    /// plugin's transport hook.
+    #[serde(default, rename = "gatewayPluginRequestDataGranted")]
+    pub gateway_plugin_request_data_granted: bool,
     /// 自定义端点列表（按 URL 去重存储）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub custom_endpoints: HashMap<String, crate::settings::CustomEndpoint>,

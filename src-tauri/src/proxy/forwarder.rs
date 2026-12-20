@@ -750,6 +750,16 @@ impl RequestForwarder {
             .meta
             .as_ref()
             .map(|meta| &meta.gateway_plugin_secret_scopes);
+        let request_data_granted = plugin.granted_permissions.request_data_access
+            && provider.meta.as_ref().is_some_and(|meta| {
+                meta.gateway_plugin_request_data_granted
+                    && meta.gateway_plugin_id.as_deref() == Some(plugin_id)
+            });
+        if !request_data_granted {
+            return Err(ProxyError::Forbidden(format!(
+                "Provider plugin {plugin_id} has not been granted access to full model requests"
+            )));
+        }
         let account_access_granted = plugin
             .granted_permissions
             .secret_scopes
@@ -2347,9 +2357,10 @@ impl RequestForwarder {
                     ))
                 })?;
             plugin
-                .granted_permissions
-                .network_origins
-                .first()
+                .bundle
+                .manifest
+                .base_url
+                .as_ref()
                 .cloned()
                 .ok_or_else(|| {
                     ProxyError::ConfigError(format!(

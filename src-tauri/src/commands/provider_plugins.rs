@@ -47,7 +47,10 @@ pub async fn bind_provider_to_gateway_plugin(
         if plugin.granted_permissions.network_origins.is_empty() {
             return Err("Approve at least one network origin before binding this plugin".into());
         }
-        if !plugin.granted_permissions.secret_scopes.is_empty() && !permissions_confirmed {
+        if (plugin.granted_permissions.request_data_access
+            || !plugin.granted_permissions.secret_scopes.is_empty())
+            && !permissions_confirmed
+        {
             return Err(
                 "Review and approve this plugin's access to the selected Provider settings".into(),
             );
@@ -68,6 +71,8 @@ pub async fn bind_provider_to_gateway_plugin(
     let mut meta = provider.meta.take().unwrap_or_default();
     meta.gateway_plugin_id = plugin_id;
     meta.gateway_plugin_secret_scopes = granted_secret_scopes;
+    meta.gateway_plugin_request_data_granted =
+        meta.gateway_plugin_id.is_some() && permissions_confirmed;
     provider.meta = Some(meta);
     state
         .db
@@ -135,6 +140,8 @@ pub async fn create_provider_plugin_card(
     } else {
         std::collections::BTreeSet::new()
     };
+    meta.gateway_plugin_request_data_granted =
+        permissions_confirmed && plugin.granted_permissions.request_data_access;
     provider.meta = Some(meta);
     ProviderService::add_from_editor(state.inner(), app_type, provider, false, None)
         .map_err(|error| error.to_string())?;
@@ -219,7 +226,8 @@ pub async fn install_provider_plugin(
     bundle: ProviderPluginBundle,
     permissions_confirmed: bool,
 ) -> Result<ProviderPluginRegistry, String> {
-    if (!bundle.manifest.permissions.network_origins.is_empty()
+    if (bundle.manifest.permissions.request_data_access
+        || !bundle.manifest.permissions.network_origins.is_empty()
         || !bundle.manifest.permissions.secret_scopes.is_empty())
         && !permissions_confirmed
     {
@@ -302,7 +310,8 @@ pub async fn update_provider_plugin(
     bundle: ProviderPluginBundle,
     permissions_confirmed: bool,
 ) -> Result<ProviderPluginRegistry, String> {
-    if (!bundle.manifest.permissions.network_origins.is_empty()
+    if (bundle.manifest.permissions.request_data_access
+        || !bundle.manifest.permissions.network_origins.is_empty()
         || !bundle.manifest.permissions.secret_scopes.is_empty())
         && !permissions_confirmed
     {
@@ -314,11 +323,9 @@ pub async fn update_provider_plugin(
         .map_err(|error| error.to_string())?;
     let id = bundle.manifest.id.clone();
     registry.update(bundle).map_err(|error| error.to_string())?;
-    if permissions_confirmed {
-        registry
-            .grant_requested_permissions(&id, true)
-            .map_err(|error| error.to_string())?;
-    }
+    registry
+        .grant_requested_permissions(&id, permissions_confirmed)
+        .map_err(|error| error.to_string())?;
     state
         .db
         .set_provider_plugin_registry(&registry)

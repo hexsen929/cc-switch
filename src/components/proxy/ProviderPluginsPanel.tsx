@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { providersApi } from "@/lib/api/providers";
 import {
-  providerPluginsApi as api,
+  providerPluginsApi,
   type ProviderPluginBundle,
   type ProviderPluginCapability,
   type ProviderPluginRegistry,
@@ -27,6 +27,7 @@ const PROVIDER_PLUGIN_APPS: AppId[] = [
   "openclaw",
   "hermes",
 ];
+const PROXY_APP_ID_SET = new Set<string>(PROXY_APP_IDS);
 
 type Capability = ProviderPluginCapability;
 type Bundle = ProviderPluginBundle;
@@ -62,13 +63,14 @@ export function ProviderPluginsPanel() {
   }, [bundleText]);
   const installed = Object.values(registry.plugins);
   const selectedPlugin = pluginId ? registry.plugins[pluginId] : undefined;
-  const availableCapabilities = selectedPlugin?.bundle.manifest.capabilities ?? [];
+  const availableCapabilities =
+    selectedPlugin?.bundle.manifest.capabilities ?? [];
   const activeCapability = availableCapabilities.includes(capability)
     ? capability
     : availableCapabilities[0];
 
   useEffect(() => {
-    void api
+    void providerPluginsApi
       .getRegistry()
       .then(setRegistry)
       .catch((error) => toast.error(String(error)));
@@ -106,6 +108,7 @@ export function ProviderPluginsPanel() {
   const install = () => {
     if (!bundle) return;
     const requestsPermission =
+      Boolean(bundle.manifest.permissions?.requestDataAccess) ||
       (bundle.manifest.permissions?.networkOrigins?.length ?? 0) > 0 ||
       (bundle.manifest.permissions?.secretScopes?.length ?? 0) > 0;
     if (requestsPermission && !approved) {
@@ -114,14 +117,16 @@ export function ProviderPluginsPanel() {
     }
     const existing = registry.plugins[bundle.manifest.id];
     void updateRegistry(() =>
-      existing ? api.update(bundle, approved) : api.install(bundle, approved),
+      existing
+        ? providerPluginsApi.update(bundle, approved)
+        : providerPluginsApi.install(bundle, approved),
     );
   };
   const bind = async () => {
     if (busy || !providerId) return;
     setBusy(true);
     try {
-      await api.bind(
+      await providerPluginsApi.bind(
         app,
         providerId,
         pluginId || null,
@@ -138,7 +143,7 @@ export function ProviderPluginsPanel() {
     if (busy || !pluginId) return;
     setBusy(true);
     try {
-      const id = await api.createProviderCard(
+      const id = await providerPluginsApi.createProviderCard(
         app,
         pluginId,
         JSON.parse(accountSettings),
@@ -155,22 +160,19 @@ export function ProviderPluginsPanel() {
     }
   };
   const saveLoginOutput = async () => {
-    if (
-      busy ||
-      !pluginId ||
-      !providerId ||
-      !bindingPermissionsConfirmed
-    ) {
+    if (busy || !pluginId || !providerId || !bindingPermissionsConfirmed) {
       return;
     }
     setBusy(true);
     try {
       const result = JSON.parse(output) as Record<string, unknown> | null;
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        throw new Error("Login output must be a JSON object with account settings");
+        throw new Error(
+          "Login output must be a JSON object with account settings",
+        );
       }
       const settings = result.accountCredentials ?? result;
-      await api.saveAccountSettings(
+      await providerPluginsApi.saveAccountSettings(
         app,
         providerId,
         pluginId,
@@ -189,10 +191,14 @@ export function ProviderPluginsPanel() {
     setBusy(true);
     try {
       const settings = JSON.parse(pluginSettings) as unknown;
-      if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+      if (
+        !settings ||
+        typeof settings !== "object" ||
+        Array.isArray(settings)
+      ) {
         throw new Error("Plugin settings must be a JSON object");
       }
-      setRegistry(await api.saveSettings(pluginId, settings));
+      setRegistry(await providerPluginsApi.saveSettings(pluginId, settings));
       toast.success(t("providerPlugins.settingsSaved"));
     } catch (error) {
       toast.error(String(error));
@@ -206,7 +212,7 @@ export function ProviderPluginsPanel() {
     try {
       setOutput(
         JSON.stringify(
-          await api.runHook(
+          await providerPluginsApi.runHook(
             pluginId,
             activeCapability,
             JSON.parse(input),
@@ -229,7 +235,7 @@ export function ProviderPluginsPanel() {
     try {
       setOutput(
         JSON.stringify(
-          await api.refreshModels(app, providerId, pluginId),
+          await providerPluginsApi.refreshModels(app, providerId, pluginId),
           null,
           2,
         ),
@@ -247,7 +253,11 @@ export function ProviderPluginsPanel() {
     setBusy(true);
     try {
       setOutput(
-        JSON.stringify(await api.refreshQuota(app, providerId, pluginId), null, 2),
+        JSON.stringify(
+          await providerPluginsApi.refreshQuota(app, providerId, pluginId),
+          null,
+          2,
+        ),
       );
       setProviders(await providersApi.getAll(app));
       toast.success(t("providerPlugins.quotaRefreshed"));
@@ -290,6 +300,9 @@ export function ProviderPluginsPanel() {
               ·{" "}
               {bundle.manifest.permissions?.secretScopes?.join(", ") ||
                 "no secrets"}{" "}
+              {bundle.manifest.permissions?.requestDataAccess
+                ? t("providerPlugins.requestData")
+                : ""}{" "}
               · {t("providerPlugins.confirmPermissions")}
             </span>
           </label>
@@ -321,7 +334,10 @@ export function ProviderPluginsPanel() {
               checked={item.enabled}
               onCheckedChange={(checked) =>
                 void updateRegistry(() =>
-                  api.setEnabled(item.bundle.manifest.id, checked),
+                  providerPluginsApi.setEnabled(
+                    item.bundle.manifest.id,
+                    checked,
+                  ),
                 )
               }
             />
@@ -330,7 +346,9 @@ export function ProviderPluginsPanel() {
               variant="neutral"
               disabled={busy}
               onClick={() =>
-                void updateRegistry(() => api.remove(item.bundle.manifest.id))
+                void updateRegistry(() =>
+                  providerPluginsApi.remove(item.bundle.manifest.id),
+                )
               }
             >
               {t("providerPlugins.remove")}
@@ -347,7 +365,7 @@ export function ProviderPluginsPanel() {
             setOutput("");
           }}
         >
-          {PROVIDER_PLUGIN_APPS.filter((id) => PROXY_APP_IDS.includes(id)).map(
+          {PROVIDER_PLUGIN_APPS.filter((id) => PROXY_APP_ID_SET.has(id)).map(
             (id) => (
               <option key={id} value={id}>
                 {APP_DISPLAY_NAME[id]}
@@ -383,8 +401,9 @@ export function ProviderPluginsPanel() {
                 2,
               ),
             );
-            const nextCapabilities = registry.plugins[nextPluginId]?.bundle
-              .manifest.capabilities ?? [];
+            const nextCapabilities =
+              registry.plugins[nextPluginId]?.bundle.manifest.capabilities ??
+              [];
             if (nextCapabilities[0]) setCapability(nextCapabilities[0]);
           }}
         >
@@ -406,9 +425,13 @@ export function ProviderPluginsPanel() {
         </select>
       </div>
       {pluginId &&
-        registry.plugins[pluginId]?.bundle.manifest.permissions?.secretScopes?.includes(
-          "pluginAccounts",
-        ) && (
+        (registry.plugins[pluginId]?.bundle.manifest.permissions
+          ?.requestDataAccess ||
+          registry.plugins[
+            pluginId
+          ]?.bundle.manifest.permissions?.secretScopes?.includes(
+            "pluginAccounts",
+          )) && (
           <label className="flex items-start gap-2 text-xs">
             <input
               type="checkbox"
@@ -421,7 +444,9 @@ export function ProviderPluginsPanel() {
           </label>
         )}
       {pluginId &&
-        registry.plugins[pluginId]?.bundle.manifest.permissions?.secretScopes?.includes(
+        registry.plugins[
+          pluginId
+        ]?.bundle.manifest.permissions?.secretScopes?.includes(
           "pluginSettings",
         ) && (
           <div className="space-y-2">
@@ -524,7 +549,9 @@ export function ProviderPluginsPanel() {
               {activeCapability === "login" &&
                 pluginId &&
                 providerId &&
-                registry.plugins[pluginId]?.bundle.manifest.permissions?.secretScopes?.includes(
+                registry.plugins[
+                  pluginId
+                ]?.bundle.manifest.permissions?.secretScopes?.includes(
                   "pluginAccounts",
                 ) && (
                   <Button

@@ -12,9 +12,14 @@ export interface ProviderPluginBundle {
     name: string;
     version: string;
     api: string;
+    baseUrl?: string;
     description?: string;
     capabilities: ProviderPluginCapability[];
-    permissions?: { networkOrigins?: string[]; secretScopes?: string[] };
+    permissions?: {
+      requestDataAccess?: boolean;
+      networkOrigins?: string[];
+      secretScopes?: string[];
+    };
     settingsSchema?: unknown;
     requires?: string[];
     provides?: string[];
@@ -29,7 +34,11 @@ export interface ProviderPluginBundle {
 export interface InstalledProviderPlugin {
   bundle: ProviderPluginBundle;
   enabled: boolean;
-  grantedPermissions: { networkOrigins: string[]; secretScopes: string[] };
+  grantedPermissions: {
+    requestDataAccess: boolean;
+    networkOrigins: string[];
+    secretScopes: string[];
+  };
   contentSha256: string;
   settingsConfig: Record<string, unknown>;
 }
