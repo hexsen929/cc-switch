@@ -1006,6 +1006,7 @@ mod tests {
             Err(ProviderPluginError::InvalidNetworkOrigin)
         );
         plugin.manifest.permissions.network_origins = vec!["http://127.0.0.1:8080".into()];
+        plugin.manifest.base_url = Some("http://127.0.0.1:8080/v1".into());
         assert!(plugin.validate().is_ok());
         plugin.hooks.transport = None;
         assert_eq!(
