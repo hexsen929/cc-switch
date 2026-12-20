@@ -673,11 +673,13 @@ async fn wait_sse_reports_two_timed_progress_events_then_one_final_result() {
         tokio::time::pause();
         assert!(ready_sse_messages(&mut body, &mut pending).is_empty());
         tokio::time::advance(Duration::from_secs(14)).await;
+        tokio::task::yield_now().await;
         assert!(
             ready_sse_messages(&mut body, &mut pending).is_empty(),
             "the first heartbeat must not be sent early"
         );
         tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
         let first = ready_sse_messages(&mut body, &mut pending);
         assert_eq!(first.len(), 1, "{first:?}");
         assert_eq!(first[0]["method"], "notifications/progress");
@@ -688,6 +690,7 @@ async fn wait_sse_reports_two_timed_progress_events_then_one_final_result() {
         assert!(!first[0]["params"]["message"].as_str().unwrap().is_empty());
 
         tokio::time::advance(Duration::from_secs(15)).await;
+        tokio::task::yield_now().await;
         let second = ready_sse_messages(&mut body, &mut pending);
         assert_eq!(second.len(), 1, "{second:?}");
         assert_eq!(second[0]["method"], "notifications/progress");
