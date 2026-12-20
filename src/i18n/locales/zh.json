@@ -6836,5 +6836,33 @@
     "uninstallVerified": "已验证所选安装已移除。如果还有另一份安装，会显示其路径。",
     "uninstallProgram": "执行卸载的程序（选填）",
     "uninstallArgs": "卸载参数（每行一个）"
+  },
+  "providerPlugins": {
+    "title": "Provider 插件",
+    "notice": "插件钩子在受限 QuickJS worker 中运行。联网仅限逐项批准的 HTTPS 来源，并限制请求/响应大小与调用次数；只有批准插件自有凭据权限后才会向插件提供该 Provider 的设置。只有显式绑定到已启用插件的 Provider 卡片才会使用插件传输。API v1 暂不支持 OAuth 浏览器回调。",
+    "installTitle": "安装 Provider 插件包",
+    "confirmPermissions": "我已审核并批准这些联网来源和插件自有凭据权限。",
+    "reviewPermissions": "安装前请审核并批准插件请求的权限。",
+    "install": "安装（默认关闭）",
+    "installed": "已安装插件",
+    "remove": "移除",
+    "unbound": "使用内置 Provider 适配器",
+    "bind": "将所选 Provider 绑定到插件",
+    "providerBound": "Provider 绑定已更新",
+    "runHook": "手动运行插件钩子",
+    "run": "运行",
+    "confirmBindingSecrets": "我确认允许该插件读取这个 Provider 卡片中保存的设置和凭据。",
+    "createCard": "创建 Provider 卡片",
+    "accountSettingsPlaceholder": "插件账号设置 JSON，例如 {\"apiKey\":\"...\"}",
+    "update": "更新插件",
+    "accountSaved": "插件登录凭据已保存",
+    "saveLoginOutput": "保存登录结果到此 Provider 卡片",
+    "pluginSettingsPlaceholder": "插件设置 JSON",
+    "savePluginSettings": "保存插件设置",
+    "settingsSaved": "插件设置已保存"
+    ,"refreshModels": "刷新插件模型",
+    "refreshQuota": "刷新插件额度",
+    "modelsRefreshed": "插件模型目录已刷新",
+    "quotaRefreshed": "插件额度已刷新"
   }
 }

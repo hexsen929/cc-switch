@@ -6836,5 +6836,32 @@
     "uninstallVerified": "The selected installation was verified as removed. If another installation is available, its path is shown.",
     "uninstallProgram": "Uninstall executable (optional)",
     "uninstallArgs": "Uninstall arguments (one per line)"
+  },
+  "providerPlugins": {
+    "title": "Provider plugins",
+    "notice": "Provider plugin hooks run in a bounded QuickJS worker. Network access is limited to exact approved HTTPS origins, request/response sizes and call count are capped, and credentials are provided only when the plugin permission is approved. Plugin transport runs only for a Provider card explicitly bound to an enabled plugin. OAuth browser callbacks are not supported by API v1 yet.",
+    "installTitle": "Install a Provider plugin bundle",
+    "confirmPermissions": "I reviewed and approve these requested origins and plugin-owned credential scopes.",
+    "reviewPermissions": "Review and approve the requested permissions before installing.",
+    "install": "Install disabled",
+    "installed": "Installed plugins",
+    "remove": "Remove",
+    "unbound": "Use built-in provider adapter",
+    "bind": "Apply binding to selected Provider",
+    "providerBound": "Provider binding updated",
+    "runHook": "Run a plugin hook manually",
+    "run": "Run",
+    "confirmBindingSecrets": "I approve sharing this selected Provider card settings with the plugin.",
+    "createCard": "Create Provider card",
+    "update": "Update plugin",
+    "accountSaved": "Plugin login credentials saved",
+    "saveLoginOutput": "Save login result to this Provider card",
+    "pluginSettingsPlaceholder": "Plugin settings JSON",
+    "savePluginSettings": "Save plugin settings",
+    "settingsSaved": "Plugin settings saved",
+    "refreshModels": "Refresh plugin models",
+    "refreshQuota": "Refresh plugin quota",
+    "modelsRefreshed": "Plugin model catalog refreshed",
+    "quotaRefreshed": "Plugin quota refreshed"
   }
 }

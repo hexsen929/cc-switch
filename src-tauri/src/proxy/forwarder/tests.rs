@@ -435,6 +435,7 @@ fn test_forwarder(
         last_outbound_model: std::sync::Mutex::new(None),
         privacy_filter: PrivacyFilterConfig::default(),
         reversible_mask: None,
+        provider_plugin_registry: Default::default(),
         test_copilot_auth: None,
         copilot_auto_sessions: Arc::new(
             super::super::copilot_auto_session::AutoSessionManager::default(),

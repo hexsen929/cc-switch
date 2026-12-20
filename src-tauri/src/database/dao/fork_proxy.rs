@@ -72,6 +72,38 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_provider_plugin_registry(
+        &self,
+    ) -> Result<crate::proxy::provider_plugins::ProviderPluginRegistry, AppError> {
+        let key = crate::proxy::provider_plugins::PROVIDER_PLUGIN_REGISTRY_KEY;
+        let Some(raw) = self.get_fork_setting(key)? else {
+            return Ok(Default::default());
+        };
+        let registry: crate::proxy::provider_plugins::ProviderPluginRegistry =
+            serde_json::from_str(&raw).map_err(|error| {
+                AppError::Database(format!("Invalid Provider plugin registry: {error}"))
+            })?;
+        registry.validate().map_err(|error| {
+            AppError::Database(format!("Invalid Provider plugin registry: {error}"))
+        })?;
+        Ok(registry)
+    }
+
+    pub fn set_provider_plugin_registry(
+        &self,
+        registry: &crate::proxy::provider_plugins::ProviderPluginRegistry,
+    ) -> Result<(), AppError> {
+        registry
+            .validate()
+            .map_err(|error| AppError::InvalidInput(error.to_string()))?;
+        let value = serde_json::to_string(registry)
+            .map_err(|error| AppError::Database(error.to_string()))?;
+        self.set_fork_setting(
+            crate::proxy::provider_plugins::PROVIDER_PLUGIN_REGISTRY_KEY,
+            &value,
+        )
+    }
+
     // ==================== Provider 级路由策略（Fork 扩展） ====================
 
     /// 获取某应用的 Provider 级路由策略（order | rotate | usage，默认 order）

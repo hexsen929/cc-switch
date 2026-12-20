@@ -6836,5 +6836,32 @@
     "uninstallVerified": "選択したインストールの削除を確認しました。別のインストールがある場合は、そのパスを表示します。",
     "uninstallProgram": "アンインストールを実行するプログラム（任意）",
     "uninstallArgs": "アンインストールの引数（1 行に 1 つ）"
+  },
+  "providerPlugins": {
+    "title": "Provider プラグイン",
+    "notice": "プラグイン hook は制限付き QuickJS worker で動作します。ネットワークは個別に承認した HTTPS オリジンに限定し、要求/応答サイズと呼び出し回数にも上限があります。プラグイン所有の認証情報権限を承認した場合のみ、その Provider 設定を渡します。有効なプラグインに明示的にバインドした Provider カードだけがプラグイン transport を使います。API v1 は OAuth ブラウザーコールバックに未対応です。",
+    "installTitle": "Provider プラグインバンドルをインストール",
+    "confirmPermissions": "要求されたオリジンとプラグイン所有の認証情報権限を確認し、承認します。",
+    "reviewPermissions": "インストール前に要求権限を確認して承認してください。",
+    "install": "無効状態でインストール",
+    "installed": "インストール済みプラグイン",
+    "remove": "削除",
+    "unbound": "組み込み Provider adapter を使う",
+    "bind": "選択した Provider にバインド",
+    "providerBound": "Provider のバインドを更新しました",
+    "runHook": "プラグイン hook を手動実行",
+    "run": "実行",
+    "confirmBindingSecrets": "選択した Provider カードの設定と認証情報をプラグインに共有することを承認します。",
+    "createCard": "Provider カードを作成",
+    "update": "プラグインを更新",
+    "accountSaved": "プラグインのログイン情報を保存しました",
+    "saveLoginOutput": "ログイン結果をこの Provider カードに保存",
+    "pluginSettingsPlaceholder": "プラグイン設定 JSON",
+    "savePluginSettings": "プラグイン設定を保存",
+    "settingsSaved": "プラグイン設定を保存しました",
+    "refreshModels": "プラグインモデルを更新",
+    "refreshQuota": "プラグインの利用量を更新",
+    "modelsRefreshed": "プラグインモデル一覧を更新しました",
+    "quotaRefreshed": "プラグインの利用量を更新しました"
   }
 }

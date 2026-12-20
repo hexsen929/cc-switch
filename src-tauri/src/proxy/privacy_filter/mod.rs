@@ -465,6 +465,16 @@ pub struct ReversibleRestorer {
     max_token_len: usize,
 }
 
+impl Drop for ReversibleRestorer {
+    fn drop(&mut self) {
+        for (token, original) in &mut self.replacements {
+            token.zeroize();
+            original.zeroize();
+        }
+        self.pending.zeroize();
+    }
+}
+
 impl ReversibleRestorer {
     pub fn is_empty(&self) -> bool {
         self.replacements.is_empty()

@@ -224,6 +224,8 @@ export interface ClaudeSystemInstructionsConfig {
 
 // 供应商元数据（字段名与后端一致，保持 snake_case）
 export interface ProviderMeta {
+  gatewayPluginId?: string;
+  gatewayPluginSecretScopes?: string[];
   /** Explicit multiplier for future local-proxy reference costs; absent means 1. */
   billingMultiplier?: string;
   // 自定义端点：以 URL 为键，值为端点信息

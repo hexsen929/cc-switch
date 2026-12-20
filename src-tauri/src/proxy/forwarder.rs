@@ -269,6 +269,7 @@ pub struct RequestForwarder {
     privacy_filter: PrivacyFilterConfig,
     /// Session-scoped reversible placeholder map. Opt-in only and never persisted.
     reversible_mask: Option<super::privacy_filter::ReversibleMask>,
+    provider_plugin_registry: super::provider_plugins::ProviderPluginRegistry,
     #[cfg(test)]
     test_copilot_auth: Option<Arc<RwLock<CopilotAuthManager>>>,
     pub(crate) copilot_auto_sessions: Arc<super::copilot_auto_session::AutoSessionManager>,
@@ -567,6 +568,7 @@ impl RequestForwarder {
             last_outbound_model: std::sync::Mutex::new(None),
             privacy_filter: PrivacyFilterConfig::default(),
             reversible_mask: None,
+            provider_plugin_registry: Default::default(),
             #[cfg(test)]
             test_copilot_auth: None,
             copilot_auto_sessions: Arc::new(
@@ -607,6 +609,14 @@ impl RequestForwarder {
         mask: Option<super::privacy_filter::ReversibleMask>,
     ) -> Self {
         self.reversible_mask = mask;
+        self
+    }
+
+    pub(crate) fn provider_plugin_registry(
+        mut self,
+        registry: super::provider_plugins::ProviderPluginRegistry,
+    ) -> Self {
+        self.provider_plugin_registry = registry;
         self
     }
 
@@ -695,6 +705,158 @@ impl RequestForwarder {
             self.apply_privacy_filter(app_type, &mut body, "copilot")?;
         }
         Ok(body)
+    }
+
+    async fn send_provider_plugin_transport(
+        &self,
+        plugin_id: &str,
+        app_type: &AppType,
+        provider: &Provider,
+        url: &str,
+        method: &http::Method,
+        headers: &http::HeaderMap,
+        body: &[u8],
+    ) -> Result<ProxyResponse, ProxyError> {
+        use super::provider_plugins::{
+            ProviderPluginCapability, ProviderPluginSecretScope, MAX_PLUGIN_HTTP_RESPONSE_BYTES,
+        };
+
+        let plugin = self
+            .provider_plugin_registry
+            .plugins
+            .get(plugin_id)
+            .filter(|plugin| plugin.enabled)
+            .ok_or_else(|| {
+                ProxyError::ConfigError(format!(
+                    "Provider plugin {plugin_id} is not installed and enabled"
+                ))
+            })?;
+        if !plugin
+            .bundle
+            .manifest
+            .capabilities
+            .contains(&ProviderPluginCapability::Transport)
+        {
+            return Err(ProxyError::ConfigError(format!(
+                "Provider plugin {plugin_id} does not provide transport"
+            )));
+        }
+        let request_body = String::from_utf8(body.to_vec()).map_err(|_| {
+            ProxyError::InvalidRequest(
+                "Provider plugin transport requires a UTF-8 JSON request body".into(),
+            )
+        })?;
+        let provider_secret_scopes = provider
+            .meta
+            .as_ref()
+            .map(|meta| &meta.gateway_plugin_secret_scopes);
+        let account_access_granted = plugin
+            .granted_permissions
+            .secret_scopes
+            .contains(&ProviderPluginSecretScope::PluginAccounts)
+            && provider_secret_scopes
+                .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginAccounts));
+        let settings_access_granted = plugin
+            .granted_permissions
+            .secret_scopes
+            .contains(&ProviderPluginSecretScope::PluginSettings)
+            && provider_secret_scopes
+                .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginSettings));
+        let mut request_headers = serde_json::Map::new();
+        for (name, value) in headers {
+            let sensitive = ["authorization", "x-api-key", "x-goog-api-key", "cookie"]
+                .iter()
+                .any(|sensitive| name.as_str().eq_ignore_ascii_case(sensitive));
+            if sensitive && !account_access_granted {
+                continue;
+            }
+            if let Ok(value) = value.to_str() {
+                request_headers.insert(name.as_str().to_owned(), Value::String(value.to_owned()));
+            }
+        }
+        let mut input = serde_json::json!({
+            "appType": app_type.as_str(),
+            "providerId": provider.id,
+            "providerName": provider.name,
+            "model": self.last_outbound_model(),
+            "method": method.as_str(),
+            "url": url,
+            "headers": request_headers,
+            "body": request_body,
+        });
+        if account_access_granted {
+            input["accountCredentials"] = provider.settings_config.clone();
+        }
+        if settings_access_granted {
+            input["pluginSettings"] = plugin.settings_config.clone();
+        }
+        let registry = self.provider_plugin_registry.clone();
+        let plugin_id = plugin_id.to_owned();
+        let output = tokio::task::spawn_blocking(move || {
+            registry.run_hook(&plugin_id, ProviderPluginCapability::Transport, &input)
+        })
+        .await
+        .map_err(|error| {
+            ProxyError::ForwardFailed(format!("Provider plugin worker failed: {error}"))
+        })?
+        .map_err(|error| {
+            ProxyError::ForwardFailed(format!("Provider plugin transport failed: {error}"))
+        })?;
+        let status = output
+            .get("status")
+            .and_then(Value::as_u64)
+            .and_then(|status| u16::try_from(status).ok())
+            .and_then(|status| http::StatusCode::from_u16(status).ok())
+            .ok_or_else(|| {
+                ProxyError::ForwardFailed("Provider plugin returned an invalid HTTP status".into())
+            })?;
+        let mut response_headers = http::HeaderMap::new();
+        if let Some(values) = output.get("headers").and_then(Value::as_object) {
+            for (name, value) in values {
+                if [
+                    "connection",
+                    "content-length",
+                    "content-encoding",
+                    "content-range",
+                    "set-cookie",
+                    "accept-ranges",
+                    "transfer-encoding",
+                    "upgrade",
+                ]
+                .iter()
+                .any(|restricted| name.eq_ignore_ascii_case(restricted))
+                {
+                    continue;
+                }
+                let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                    ProxyError::ForwardFailed(
+                        "Provider plugin returned an invalid header name".into(),
+                    )
+                })?;
+                let value = value.as_str().ok_or_else(|| {
+                    ProxyError::ForwardFailed("Provider plugin returned a non-string header".into())
+                })?;
+                response_headers.insert(
+                    name,
+                    http::HeaderValue::from_str(value).map_err(|_| {
+                        ProxyError::ForwardFailed(
+                            "Provider plugin returned an invalid header value".into(),
+                        )
+                    })?,
+                );
+            }
+        }
+        let body = output.get("body").and_then(Value::as_str).ok_or_else(|| {
+            ProxyError::ForwardFailed("Provider plugin returned no response body".into())
+        })?;
+        if body.len() > MAX_PLUGIN_HTTP_RESPONSE_BYTES {
+            return Err(ProxyError::ResponseBodyTooLarge(body.len()));
+        }
+        Ok(ProxyResponse::buffered(
+            status,
+            response_headers,
+            Bytes::copy_from_slice(body.as_bytes()),
+        ))
     }
 
     /// 本地 body 覆写是在客户端那一遍之后才合并进请求体的内容，合并前先过滤一份临时副本。
@@ -2169,7 +2331,34 @@ impl RequestForwarder {
             None => endpoint,
         };
         // 使用适配器提取 base_url
-        let mut base_url = adapter.extract_base_url(provider)?;
+        let mut base_url = if let Some(plugin_id) = provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        {
+            let plugin = self
+                .provider_plugin_registry
+                .plugins
+                .get(plugin_id)
+                .filter(|plugin| plugin.enabled)
+                .ok_or_else(|| {
+                    ProxyError::ConfigError(format!(
+                        "Provider plugin {plugin_id} is not installed and enabled"
+                    ))
+                })?;
+            plugin
+                .granted_permissions
+                .network_origins
+                .first()
+                .cloned()
+                .ok_or_else(|| {
+                    ProxyError::ConfigError(format!(
+                        "Provider plugin {plugin_id} has no approved network origin"
+                    ))
+                })?
+        } else {
+            adapter.extract_base_url(provider)?
+        };
 
         let is_full_url = provider
             .meta
@@ -3549,8 +3738,23 @@ impl RequestForwarder {
             ticket.sending(outbound_model.as_deref());
         }
 
-        let mut response = self
-            .send_upstream(
+        let mut response = if let Some(plugin_id) = provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        {
+            self.send_provider_plugin_transport(
+                plugin_id,
+                app_type,
+                provider,
+                &url,
+                method,
+                &ordered_headers,
+                &body_bytes,
+            )
+            .await?
+        } else {
+            self.send_upstream(
                 &url,
                 &target_for_log,
                 method,
@@ -3561,7 +3765,8 @@ impl RequestForwarder {
                 preserve_exact_header_case,
                 auto_deadline,
             )
-            .await?;
+            .await?
+        };
 
         // Official responses (errors included) carry the account's usage headers;
         // they feed the next request's quota check without an extra lookup.

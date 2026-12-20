@@ -1,11 +1,9 @@
 //! Versioned manifests and lifecycle planning for gateway Provider plugins.
 //!
-//! This module deliberately defines the wire contract and validates installed
-//! bundles without executing plugin code. The host can later load these bundles
-//! behind an explicit capability and permission boundary.
-#![allow(dead_code)]
-
+//! This module defines and validates the wire contract, lifecycle state, and
+//! capability grants for gateway Provider plugins.
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
@@ -21,6 +19,11 @@ pub const MAX_PLUGIN_HOOK_BYTES: usize = 256 * 1024;
 pub const MAX_PLUGIN_PACKAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_PLUGIN_NETWORK_ORIGINS: usize = 32;
 pub const MAX_PLUGIN_SERVICES: usize = 32;
+pub const MAX_PLUGIN_FETCHES_PER_HOOK: usize = 4;
+pub const MAX_PLUGIN_HTTP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_PLUGIN_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const PLUGIN_HOOK_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const PROVIDER_PLUGIN_REGISTRY_KEY: &str = "provider_plugin_registry_v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +112,14 @@ pub struct ProviderPluginBundle {
 pub struct InstalledProviderPlugin {
     pub bundle: ProviderPluginBundle,
     pub enabled: bool,
+    /// Effective permissions accepted by the user. Manifest permissions are
+    /// requests only and are never used directly by production runtime calls.
+    #[serde(default)]
+    pub granted_permissions: ProviderPluginPermissions,
+    /// Non-account settings owned by this plugin, validated against its schema
+    /// boundary and kept separate from Provider account credentials.
+    #[serde(default = "empty_settings_schema")]
+    pub settings_config: serde_json::Value,
     /// SHA-256 of canonical serialized bundle bytes at installation time.
     pub content_sha256: String,
 }
@@ -149,8 +160,6 @@ pub enum ProviderPluginError {
     HookCapabilityMismatch,
     #[error("Provider plugin requests an invalid or unsafe network origin")]
     InvalidNetworkOrigin,
-    #[error("Provider plugin requests a secret scope without account or settings capability")]
-    InvalidSecretScope,
     #[error("Provider plugin settings schema must be a bounded JSON Schema object")]
     InvalidSettingsSchema,
     #[error("Provider plugin bundle exceeds its size limit")]
@@ -161,12 +170,189 @@ pub enum ProviderPluginError {
     AlreadyInstalled,
     #[error("Provider plugin is not installed")]
     NotInstalled,
+    #[error("Provider plugin is disabled")]
+    Disabled,
+    #[error("Provider plugin is waiting for required services")]
+    DependencyMissing,
     #[error("Provider plugin id does not match installed package")]
     IdMismatch,
     #[error("Provider plugin downgrade is not allowed")]
     Downgrade,
     #[error("Provider plugin is required by another installed plugin")]
     RequiredByAnotherPlugin,
+    #[error("Provider plugin hook is not declared")]
+    HookNotFound,
+    #[error("Provider plugin hook or its granted network request failed")]
+    HookFailed,
+}
+
+/// Executes a declared Provider hook in a bounded QuickJS context. The only
+/// host capability is a blocking HTTP request whose exact origin is declared
+/// in the manifest. File, process and environment APIs are not exposed.
+///
+/// Hook expression contract is `(input, host) => output`. The host exposes
+/// `fetch({url, method?, headers?, body?})` and returns a JSON response object.
+fn run_hook(
+    bundle: &ProviderPluginBundle,
+    capability: ProviderPluginCapability,
+    input: &serde_json::Value,
+) -> Result<serde_json::Value, ProviderPluginError> {
+    run_hook_with_permissions(bundle, capability, input, &bundle.manifest.permissions)
+}
+
+/// Execute a hook using the effective grants recorded by the host. Manifest
+/// permissions are requests and production callers must not use them directly.
+pub(crate) fn run_hook_with_permissions(
+    bundle: &ProviderPluginBundle,
+    capability: ProviderPluginCapability,
+    input: &serde_json::Value,
+    granted_permissions: &ProviderPluginPermissions,
+) -> Result<serde_json::Value, ProviderPluginError> {
+    use rquickjs::{function::Func, Context, Runtime};
+    use std::io::Read;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    bundle.validate()?;
+    let source = match capability {
+        ProviderPluginCapability::Login => bundle.hooks.login.as_deref(),
+        ProviderPluginCapability::Models => bundle.hooks.models.as_deref(),
+        ProviderPluginCapability::Transport => bundle.hooks.transport.as_deref(),
+        ProviderPluginCapability::Quota => bundle.hooks.quota.as_deref(),
+    }
+    .ok_or(ProviderPluginError::HookNotFound)?
+    .to_owned();
+    let origins = granted_permissions.network_origins.clone();
+    let secret_scopes = granted_permissions.secret_scopes.clone();
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let mut client_builder = reqwest::blocking::Client::builder()
+        .timeout(PLUGIN_HOOK_TIMEOUT / MAX_PLUGIN_FETCHES_PER_HOOK as u32)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy_url) = crate::proxy::http_client::get_current_proxy_url() {
+        let proxy = reqwest::Proxy::all(&proxy_url).map_err(|_| ProviderPluginError::HookFailed)?;
+        client_builder = client_builder.proxy(proxy);
+    }
+    let client = client_builder
+        .build()
+        .map_err(|_| ProviderPluginError::HookFailed)?;
+    let deadline = std::time::Instant::now() + PLUGIN_HOOK_TIMEOUT;
+    let runtime = Runtime::new().map_err(|_| ProviderPluginError::HookFailed)?;
+    runtime.set_memory_limit(16 * 1024 * 1024);
+    runtime.set_max_stack_size(256 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    let context = Context::full(&runtime).map_err(|_| ProviderPluginError::HookFailed)?;
+    let input_json = serde_json::to_string(input).map_err(|_| ProviderPluginError::HookFailed)?;
+
+    let output = context
+        .with(|ctx| {
+            let counter = fetch_count.clone();
+            let allowed_origins = origins.clone();
+            let granted_secret_scopes = secret_scopes.clone();
+            let http = client.clone();
+            ctx.globals().set(
+                "__ccSwitchProviderFetch",
+                Func::from(move |request_json: String| -> Result<String, rquickjs::Error> {
+                    if counter.fetch_add(1, Ordering::Relaxed) >= MAX_PLUGIN_FETCHES_PER_HOOK {
+                        return Err(rquickjs::Error::new_from_js_message("fetch", "request", "request limit exceeded"));
+                    }
+                    let request: serde_json::Value = serde_json::from_str(&request_json)
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid JSON"))?;
+                    let url_text = request.get("url").and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| rquickjs::Error::new_from_js_message("fetch", "request", "url required"))?;
+                    let url = Url::parse(url_text)
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid URL"))?;
+                    let origin = normalize_network_origin(&url.origin().ascii_serialization())
+                        .ok_or_else(|| rquickjs::Error::new_from_js_message("fetch", "request", "unsupported origin"))?;
+                    if !allowed_origins.iter().any(|allowed| normalize_network_origin(allowed).as_deref() == Some(origin.as_str())) {
+                        return Err(rquickjs::Error::new_from_js_message("fetch", "request", "origin not granted"));
+                    }
+                    let method = request.get("method").and_then(serde_json::Value::as_str).unwrap_or("GET")
+                        .parse::<reqwest::Method>()
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid method"))?;
+                    if method != reqwest::Method::GET
+                        && method != reqwest::Method::POST
+                        && method != reqwest::Method::PUT
+                        && method != reqwest::Method::PATCH
+                        && method != reqwest::Method::DELETE
+                    {
+                        return Err(rquickjs::Error::new_from_js_message("fetch", "request", "method not allowed"));
+                    }
+                    let mut body = request.get("body").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                    if body.len() > MAX_PLUGIN_HTTP_REQUEST_BYTES {
+                        return Err(rquickjs::Error::new_from_js_message("fetch", "request", "body limit exceeded"));
+                    }
+                    let mut builder = http.request(method, url).body(body.clone());
+                    if let Some(credentials) =
+                        request.get("accountCredentials").and_then(serde_json::Value::as_str)
+                    {
+                        if !granted_secret_scopes
+                            .contains(&ProviderPluginSecretScope::PluginAccounts)
+                        {
+                            return Err(rquickjs::Error::new_from_js_message(
+                                "fetch",
+                                "request",
+                                "account credential scope not granted",
+                            ));
+                        }
+                        builder = builder.header(
+                            reqwest::header::AUTHORIZATION,
+                            format!("Bearer {credentials}"),
+                        );
+                    }
+                    if let Some(headers) = request.get("headers").and_then(serde_json::Value::as_object) {
+                        for (name, value) in headers {
+                            let value = value.as_str().ok_or_else(|| rquickjs::Error::new_from_js_message("fetch", "request", "header value must be string"))?;
+                            if name.eq_ignore_ascii_case("host")
+                                || name.eq_ignore_ascii_case("content-length")
+                                || name.eq_ignore_ascii_case("connection")
+                            {
+                                return Err(rquickjs::Error::new_from_js_message("fetch", "request", "restricted header"));
+                            }
+                            if name.eq_ignore_ascii_case("authorization")
+                                || name.eq_ignore_ascii_case("cookie")
+                            {
+                                if !granted_secret_scopes
+                                    .contains(&ProviderPluginSecretScope::PluginAccounts)
+                                {
+                                    return Err(rquickjs::Error::new_from_js_message("fetch", "request", "secret scope not granted"));
+                                }
+                            }
+                            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                                .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid header name"))?;
+                            let value = reqwest::header::HeaderValue::from_str(value)
+                                .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid header value"))?;
+                            builder = builder.header(name, value);
+                        }
+                    }
+                    let mut response = builder.send()
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "network request failed"))?;
+                    let status = response.status().as_u16();
+                    let headers: BTreeMap<String, String> = response.headers().iter()
+                        .filter_map(|(name, value)| value.to_str().ok().map(|value| (name.as_str().to_owned(), value.to_owned())))
+                        .collect();
+                    let mut bytes = Vec::new();
+                    response.take((MAX_PLUGIN_HTTP_RESPONSE_BYTES + 1) as u64).read_to_end(&mut bytes)
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "response", "response read failed"))?;
+                    if bytes.len() > MAX_PLUGIN_HTTP_RESPONSE_BYTES {
+                        return Err(rquickjs::Error::new_from_js_message("fetch", "response", "response limit exceeded"));
+                    }
+                    let body = String::from_utf8(bytes)
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "response", "response must be UTF-8 text"))?;
+                    serde_json::to_string(&serde_json::json!({"status":status,"headers":headers,"body":body}))
+                        .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "response", "serialization failed"))
+                }),
+            )?;
+            let input_arg = ctx.json_parse(input_json.as_str())?;
+            let wrapper_src = format!(
+                "(function(input) {{ const host = Object.freeze({{fetch: (spec) => JSON.parse(__ccSwitchProviderFetch(JSON.stringify(spec)))}}); const hook = ({source}); if (typeof hook !== 'function') throw new Error('hook must be a function'); const result = hook(input, host); if (result && typeof result.then === 'function') throw new Error('async hooks are not supported by Provider plugin API v1'); return JSON.stringify(result); }})"
+            );
+            let wrapper: rquickjs::Function = ctx.eval(wrapper_src)?;
+            wrapper.call::<_, String>((input_arg,))
+        })
+        .map_err(|_| ProviderPluginError::HookFailed)?;
+    serde_json::from_str(&output).map_err(|_| ProviderPluginError::HookFailed)
 }
 
 impl ProviderPluginManifest {
@@ -210,18 +396,6 @@ impl ProviderPluginManifest {
                 .any(|origin| normalize_network_origin(origin).is_none())
         {
             return Err(ProviderPluginError::InvalidNetworkOrigin);
-        }
-        if !self.permissions.secret_scopes.is_empty()
-            && !self.capabilities.contains(&ProviderPluginCapability::Login)
-            && !self
-                .capabilities
-                .contains(&ProviderPluginCapability::Models)
-            && !self
-                .capabilities
-                .contains(&ProviderPluginCapability::Transport)
-            && !self.capabilities.contains(&ProviderPluginCapability::Quota)
-        {
-            return Err(ProviderPluginError::InvalidSecretScope);
         }
         let normalized_origins: Option<BTreeSet<String>> = self
             .permissions
@@ -277,6 +451,7 @@ impl ProviderPluginBundle {
             matches!(
                 capability,
                 ProviderPluginCapability::Login
+                    | ProviderPluginCapability::Models
                     | ProviderPluginCapability::Transport
                     | ProviderPluginCapability::Quota
             )
@@ -298,6 +473,47 @@ impl ProviderPluginBundle {
 }
 
 impl ProviderPluginRegistry {
+    pub fn validate(&self) -> Result<(), ProviderPluginError> {
+        if self.plugins.len() > MAX_PROVIDER_PLUGINS {
+            return Err(ProviderPluginError::RegistryFull);
+        }
+        for (id, plugin) in &self.plugins {
+            if id != &plugin.bundle.manifest.id {
+                return Err(ProviderPluginError::IdMismatch);
+            }
+            plugin.bundle.validate()?;
+            if plugin.content_sha256 != plugin.bundle.content_sha256()? {
+                return Err(ProviderPluginError::InvalidMetadata);
+            }
+            if plugin
+                .granted_permissions
+                .network_origins
+                .iter()
+                .any(|origin| {
+                    !plugin
+                        .bundle
+                        .manifest
+                        .permissions
+                        .network_origins
+                        .contains(origin)
+                })
+                || !plugin
+                    .granted_permissions
+                    .secret_scopes
+                    .is_subset(&plugin.bundle.manifest.permissions.secret_scopes)
+            {
+                return Err(ProviderPluginError::InvalidGrant);
+            }
+            if !plugin.settings_config.is_object()
+                || serde_json::to_vec(&plugin.settings_config)
+                    .is_ok_and(|bytes| bytes.len() > 64 * 1024)
+            {
+                return Err(ProviderPluginError::InvalidSettingsSchema);
+            }
+        }
+        Ok(())
+    }
+
     pub fn install(
         &mut self,
         bundle: ProviderPluginBundle,
@@ -317,6 +533,8 @@ impl ProviderPluginRegistry {
             InstalledProviderPlugin {
                 bundle,
                 enabled,
+                granted_permissions: ProviderPluginPermissions::default(),
+                settings_config: serde_json::json!({}),
                 content_sha256,
             },
         );
@@ -338,12 +556,37 @@ impl ProviderPluginRegistry {
             return Err(ProviderPluginError::Downgrade);
         }
         let enabled = old.enabled;
+        let settings_config =
+            if old.bundle.manifest.settings_schema == bundle.manifest.settings_schema {
+                old.settings_config.clone()
+            } else {
+                serde_json::json!({})
+            };
+        // Preserve only previously accepted permissions that the new version
+        // still requests. New origins or scopes need fresh user consent.
+        let granted_permissions = ProviderPluginPermissions {
+            network_origins: old
+                .granted_permissions
+                .network_origins
+                .iter()
+                .filter(|origin| bundle.manifest.permissions.network_origins.contains(origin))
+                .cloned()
+                .collect(),
+            secret_scopes: old
+                .granted_permissions
+                .secret_scopes
+                .intersection(&bundle.manifest.permissions.secret_scopes)
+                .copied()
+                .collect(),
+        };
         let content_sha256 = bundle.content_sha256()?;
         self.plugins.insert(
             id,
             InstalledProviderPlugin {
                 bundle,
                 enabled,
+                granted_permissions,
+                settings_config,
                 content_sha256,
             },
         );
@@ -356,6 +599,78 @@ impl ProviderPluginRegistry {
             .ok_or(ProviderPluginError::NotInstalled)?
             .enabled = enabled;
         Ok(())
+    }
+
+    /// Store user-approved permissions, restricted to the package request.
+    pub fn grant_requested_permissions(
+        &mut self,
+        id: &str,
+        approved: bool,
+    ) -> Result<(), ProviderPluginError> {
+        let plugin = self
+            .plugins
+            .get_mut(id)
+            .ok_or(ProviderPluginError::NotInstalled)?;
+        plugin.granted_permissions = if approved {
+            plugin.bundle.manifest.permissions.clone()
+        } else {
+            ProviderPluginPermissions::default()
+        };
+        Ok(())
+    }
+
+    pub fn set_settings(
+        &mut self,
+        id: &str,
+        settings: serde_json::Value,
+    ) -> Result<(), ProviderPluginError> {
+        if !settings.is_object()
+            || serde_json::to_vec(&settings).is_ok_and(|bytes| bytes.len() > 64 * 1024)
+        {
+            return Err(ProviderPluginError::InvalidSettingsSchema);
+        }
+        let plugin = self
+            .plugins
+            .get_mut(id)
+            .ok_or(ProviderPluginError::NotInstalled)?;
+        plugin.settings_config = settings;
+        Ok(())
+    }
+
+    /// Runs one declared hook only for an installed and enabled plugin.
+    /// Callers must pass only plugin-scoped settings/account material here.
+    pub fn run_hook(
+        &self,
+        id: &str,
+        capability: ProviderPluginCapability,
+        input: &serde_json::Value,
+    ) -> Result<serde_json::Value, ProviderPluginError> {
+        let plugin = self
+            .plugins
+            .get(id)
+            .ok_or(ProviderPluginError::NotInstalled)?;
+        if !plugin.enabled {
+            return Err(ProviderPluginError::Disabled);
+        }
+        let state = self
+            .plan([
+                "core".to_owned(),
+                "settings".to_owned(),
+                "providers".to_owned(),
+                "gateway".to_owned(),
+            ])
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.state);
+        if state != Some(ProviderPluginState::Active) {
+            return Err(ProviderPluginError::DependencyMissing);
+        }
+        run_hook_with_permissions(
+            &plugin.bundle,
+            capability,
+            input,
+            &plugin.granted_permissions,
+        )
     }
 
     pub fn remove(&mut self, id: &str) -> Result<InstalledProviderPlugin, ProviderPluginError> {
@@ -487,12 +802,28 @@ mod tests {
     ) -> ProviderPluginBundle {
         let capabilities: BTreeSet<_> = capabilities.iter().copied().collect();
         let permissions = ProviderPluginPermissions {
-            network_origins: if capabilities.contains(&ProviderPluginCapability::Transport) {
+            network_origins: if capabilities.iter().any(|capability| {
+                matches!(
+                    capability,
+                    ProviderPluginCapability::Login
+                        | ProviderPluginCapability::Models
+                        | ProviderPluginCapability::Transport
+                        | ProviderPluginCapability::Quota
+                )
+            }) {
                 vec!["https://api.example.test".into()]
             } else {
                 Vec::new()
             },
-            secret_scopes: if capabilities.contains(&ProviderPluginCapability::Transport) {
+            secret_scopes: if capabilities.iter().any(|capability| {
+                matches!(
+                    capability,
+                    ProviderPluginCapability::Login
+                        | ProviderPluginCapability::Models
+                        | ProviderPluginCapability::Transport
+                        | ProviderPluginCapability::Quota
+                )
+            }) {
                 BTreeSet::from([ProviderPluginSecretScope::PluginAccounts])
             } else {
                 BTreeSet::new()
@@ -524,6 +855,63 @@ mod tests {
                 quota: None,
             },
         }
+    }
+
+    #[test]
+    fn provider_hook_runs_in_quickjs_with_json_input() {
+        let mut plugin = package(
+            "example-provider",
+            "1.0.0",
+            &[ProviderPluginCapability::Models],
+        );
+        plugin.hooks.models = Some("(input, host) => [{id: input.account + '-model'}]".into());
+        assert_eq!(
+            run_hook(
+                &plugin,
+                ProviderPluginCapability::Models,
+                &json!({"account":"demo"})
+            )
+            .unwrap(),
+            json!([{"id":"demo-model"}])
+        );
+    }
+
+    #[test]
+    fn provider_hook_cannot_fetch_an_ungranted_origin() {
+        let mut plugin = package(
+            "example-provider",
+            "1.0.0",
+            &[ProviderPluginCapability::Transport],
+        );
+        plugin.hooks.transport =
+            Some("(input, host) => host.fetch({url:'https://not-granted.example/data'})".into());
+        assert_eq!(
+            run_hook(&plugin, ProviderPluginCapability::Transport, &json!({})),
+            Err(ProviderPluginError::HookFailed)
+        );
+    }
+
+    #[test]
+    fn disabled_provider_plugins_do_not_execute_hooks() {
+        let mut registry = ProviderPluginRegistry::default();
+        registry
+            .install(
+                package(
+                    "example-provider",
+                    "1.0.0",
+                    &[ProviderPluginCapability::Models],
+                ),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            registry.run_hook(
+                "example-provider",
+                ProviderPluginCapability::Models,
+                &json!({"account":"demo"})
+            ),
+            Err(ProviderPluginError::Disabled)
+        );
     }
 
     #[test]
@@ -607,6 +995,81 @@ mod tests {
                 .manifest
                 .version,
             "1.1.0"
+        );
+    }
+
+    #[test]
+    fn manifest_permissions_are_requests_until_explicitly_granted() {
+        let mut registry = ProviderPluginRegistry::default();
+        registry
+            .install(
+                package(
+                    "example-provider",
+                    "1.0.0",
+                    &[ProviderPluginCapability::Transport],
+                ),
+                true,
+            )
+            .unwrap();
+        assert!(registry.plugins["example-provider"]
+            .granted_permissions
+            .network_origins
+            .is_empty());
+
+        registry
+            .grant_requested_permissions("example-provider", true)
+            .unwrap();
+        assert_eq!(
+            registry.plugins["example-provider"]
+                .granted_permissions
+                .network_origins,
+            vec!["https://api.example.test"]
+        );
+        registry.validate().unwrap();
+    }
+
+    #[test]
+    fn update_keeps_only_old_grants_that_new_manifest_still_requests() {
+        let mut registry = ProviderPluginRegistry::default();
+        registry
+            .install(
+                package(
+                    "example-provider",
+                    "1.0.0",
+                    &[ProviderPluginCapability::Transport],
+                ),
+                true,
+            )
+            .unwrap();
+        registry
+            .grant_requested_permissions("example-provider", true)
+            .unwrap();
+        let mut updated = package(
+            "example-provider",
+            "1.1.0",
+            &[ProviderPluginCapability::Transport],
+        );
+        updated
+            .manifest
+            .permissions
+            .network_origins
+            .push("https://login.example.test".into());
+        registry.update(updated).unwrap();
+        assert_eq!(
+            registry.plugins["example-provider"]
+                .granted_permissions
+                .network_origins,
+            vec!["https://api.example.test"]
+        );
+        registry
+            .grant_requested_permissions("example-provider", true)
+            .unwrap();
+        assert_eq!(
+            registry.plugins["example-provider"]
+                .granted_permissions
+                .network_origins
+                .len(),
+            2
         );
     }
 

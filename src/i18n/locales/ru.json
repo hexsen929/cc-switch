@@ -6427,7 +6427,6 @@
   },
   "requestDiagnostics": {
     "response": "Upstream response",
-    "servedModel": "Фактическая модель провайдера",
     "servedModel": "Actual upstream model",
     "phases": {
       "content": "First content",
@@ -6835,5 +6834,33 @@
     "uninstallVerified": "Удаление выбранной установки подтверждено. Если доступна другая установка, будет показан её путь.",
     "uninstallProgram": "Программа для удаления (необязательно)",
     "uninstallArgs": "Аргументы удаления (по одному в строке)"
+  },
+  "providerPlugins": {
+    "title": "Provider plugins",
+    "notice": "Provider plugin hooks use a bounded QuickJS worker with per-origin network permission and size/call limits. OAuth browser callbacks are not supported by API v1 yet.",
+    "installTitle": "Install Provider plugin bundle",
+    "confirmPermissions": "I approve these requested permissions.",
+    "reviewPermissions": "Review permissions before installing.",
+    "install": "Install disabled",
+    "installed": "Installed plugins",
+    "remove": "Remove",
+    "unbound": "Use built-in provider adapter",
+    "bind": "Bind selected Provider",
+    "providerBound": "Provider binding updated",
+    "runHook": "Run hook manually",
+    "run": "Run",
+    "confirmBindingSecrets": "Разрешаю плагину доступ к настройкам и учётным данным выбранной карточки Provider.",
+    "createCard": "Создать карточку Provider",
+    "update": "Обновить плагин",
+    "accountSettingsPlaceholder": "Настройки аккаунта плагина в JSON",
+    "accountSaved": "Данные для входа в плагин сохранены",
+    "saveLoginOutput": "Сохранить результат входа в эту карточку Provider",
+    "pluginSettingsPlaceholder": "Настройки плагина в JSON",
+    "savePluginSettings": "Сохранить настройки плагина",
+    "settingsSaved": "Настройки плагина сохранены",
+    "refreshModels": "Обновить модели плагина",
+    "refreshQuota": "Обновить квоту плагина",
+    "modelsRefreshed": "Каталог моделей плагина обновлён",
+    "quotaRefreshed": "Квота плагина обновлена"
   }
 }

@@ -6836,5 +6836,33 @@
     "uninstallVerified": "Seçilen yüklemenin kaldırıldığı doğrulandı. Başka bir yükleme varsa yolu gösterilir.",
     "uninstallProgram": "Kaldırmayı çalıştıracak program (isteğe bağlı)",
     "uninstallArgs": "Kaldırma bağımsız değişkenleri (her satıra bir tane)"
+  },
+  "providerPlugins": {
+    "title": "Provider plugins",
+    "notice": "Provider plugin hooks use a bounded QuickJS worker with per-origin network permission and size/call limits. OAuth browser callbacks are not supported by API v1 yet.",
+    "installTitle": "Install Provider plugin bundle",
+    "confirmPermissions": "I approve these requested permissions.",
+    "reviewPermissions": "Review permissions before installing.",
+    "install": "Install disabled",
+    "installed": "Installed plugins",
+    "remove": "Remove",
+    "unbound": "Use built-in provider adapter",
+    "bind": "Bind selected Provider",
+    "providerBound": "Provider binding updated",
+    "runHook": "Run hook manually",
+    "run": "Run",
+    "confirmBindingSecrets": "Bu Provider kartındaki ayarları ve kimlik bilgilerini eklentiyle paylaşmayı onaylıyorum.",
+    "createCard": "Provider kartı oluştur",
+    "update": "Eklentiyi güncelle",
+    "accountSettingsPlaceholder": "Eklenti hesap ayarları JSON",
+    "accountSaved": "Eklenti oturum açma bilgileri kaydedildi",
+    "saveLoginOutput": "Oturum açma sonucunu bu Provider kartına kaydet",
+    "pluginSettingsPlaceholder": "Eklenti ayarları JSON",
+    "savePluginSettings": "Eklenti ayarlarını kaydet",
+    "settingsSaved": "Eklenti ayarları kaydedildi",
+    "refreshModels": "Eklenti modellerini yenile",
+    "refreshQuota": "Eklenti kotasını yenile",
+    "modelsRefreshed": "Eklenti model kataloğu yenilendi",
+    "quotaRefreshed": "Eklenti kotası yenilendi"
   }
 }

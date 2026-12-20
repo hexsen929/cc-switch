@@ -6836,5 +6836,32 @@
     "uninstallVerified": "已確認所選安裝已移除。若還有其他安裝，會顯示其路徑。",
     "uninstallProgram": "執行解除安裝的程式（選填）",
     "uninstallArgs": "解除安裝參數（每行一個）"
+  },
+  "providerPlugins": {
+    "title": "Provider 外掛",
+    "notice": "外掛 hook 在受限 QuickJS worker 中執行。網路僅限逐項核准的 HTTPS 來源，並限制請求/回應大小與呼叫次數；只有核准外掛自有憑證權限後，才會向外掛提供該 Provider 的設定。只有明確綁定至已啟用外掛的 Provider 卡片才會使用外掛傳輸。API v1 暫不支援 OAuth 瀏覽器回呼。",
+    "installTitle": "安裝 Provider 外掛套件",
+    "confirmPermissions": "我已審查並核准這些網路來源與外掛自有憑證權限。",
+    "reviewPermissions": "安裝前請審查並核准外掛要求的權限。",
+    "install": "安裝（預設關閉）",
+    "installed": "已安裝外掛",
+    "remove": "移除",
+    "unbound": "使用內建 Provider 適配器",
+    "bind": "將所選 Provider 綁定至外掛",
+    "providerBound": "Provider 綁定已更新",
+    "runHook": "手動執行外掛 hook",
+    "run": "執行",
+    "confirmBindingSecrets": "我確認允許此外掛讀取此 Provider 卡片中儲存的設定與憑證。",
+    "createCard": "建立 Provider 卡片",
+    "update": "更新外掛",
+    "accountSaved": "已儲存外掛登入憑證",
+    "saveLoginOutput": "將登入結果儲存到此 Provider 卡片",
+    "pluginSettingsPlaceholder": "外掛設定 JSON",
+    "savePluginSettings": "儲存外掛設定",
+    "settingsSaved": "外掛設定已儲存",
+    "refreshModels": "重新整理外掛模型",
+    "refreshQuota": "重新整理外掛額度",
+    "modelsRefreshed": "外掛模型目錄已重新整理",
+    "quotaRefreshed": "外掛額度已重新整理"
   }
 }

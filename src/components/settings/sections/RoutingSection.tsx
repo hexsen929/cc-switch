@@ -27,6 +27,7 @@ import { ResponseMiddlewarePanel } from "@/components/proxy/ResponseMiddlewarePa
 import { IntentRoutingPanel } from "@/components/proxy/IntentRoutingPanel";
 import { PiiRedactionPanel } from "@/components/proxy/PiiRedactionPanel";
 import { ReliabilityPanel } from "@/components/proxy/ReliabilityPanel";
+import { ProviderPluginsPanel } from "@/components/proxy/ProviderPluginsPanel";
 import { GatewayKeysPanel } from "@/components/proxy/GatewayKeysPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -473,6 +474,18 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
       >
         <div className="rounded-panel border border-border bg-surface p-5">
           <RectifierConfigPanel />
+        </div>
+      </SettingsBlock>
+
+      <SettingsBlock
+        title={t("providerPlugins.title")}
+        help={{
+          title: t("providerPlugins.title"),
+          body: t("providerPlugins.notice"),
+        }}
+      >
+        <div className="rounded-panel border border-border bg-surface p-5">
+          <ProviderPluginsPanel />
         </div>
       </SettingsBlock>
 
