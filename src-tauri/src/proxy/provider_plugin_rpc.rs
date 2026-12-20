@@ -779,7 +779,7 @@ fn spawn_reader(
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-            let frame: Value = match serde_json::from_slice(&line) {
+            let frame: Value = match serde_json::from_slice::<Value>(&line) {
                 Ok(frame) if frame.is_object() => frame,
                 _ => {
                     closed
