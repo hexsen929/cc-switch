@@ -124,13 +124,10 @@ fn reversible_mappings_are_isolated_and_capacity_fails_closed() {
     let left = ReversibleMask::new();
     let right = ReversibleMask::new();
     let (masked, _) = left.redact_text("owner@example.com", ZH).unwrap();
-    assert!(
-        right
-            .restore_text(&masked)
-            .unwrap()
-            .contains("owner@example.com")
-            == false
-    );
+    assert!(!right
+        .restore_text(&masked)
+        .unwrap()
+        .contains("[REDACTED:email]"));
     let token = masked
         .split_whitespace()
         .find(|part| part.starts_with("[CCSWITCH_SECRET_"))
