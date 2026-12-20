@@ -131,7 +131,10 @@ fn reversible_stream_restores_placeholders_split_across_chunks() {
     let second = restorer.push(&masked.as_bytes()[split_at..], true);
     let mut restored = first.to_vec();
     restored.extend_from_slice(&second);
-    assert_eq!(String::from_utf8(restored).unwrap(), "contact [REDACTED:email]");
+    assert_eq!(
+        String::from_utf8(restored).unwrap(),
+        "contact [REDACTED:email]"
+    );
 }
 
 #[test]
@@ -191,7 +194,6 @@ fn reversible_store_reuses_namespaced_sessions_and_evicts_lru_entries() {
 #[test]
 fn reversible_mapping_rejects_expired_sessions() {
     let mask = ReversibleMask::new();
-    let (masked, _) = mask.redact_text("hello@example.test", ZH).unwrap();
     let _ = mask.redact_text("[REDACTED:email]", ZH).unwrap();
     assert_eq!(
         mask.touch_with_ttl(Duration::ZERO),
