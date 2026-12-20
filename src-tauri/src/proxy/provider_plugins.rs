@@ -436,6 +436,13 @@ impl ProviderPluginManifest {
             let Ok(base_url) = Url::parse(base_url) else {
                 return Err(ProviderPluginError::InvalidNetworkOrigin);
             };
+            if !base_url.username().is_empty()
+                || base_url.password().is_some()
+                || base_url.query().is_some()
+                || base_url.fragment().is_some()
+            {
+                return Err(ProviderPluginError::InvalidNetworkOrigin);
+            }
             let origin = normalize_network_origin(&base_url.origin().ascii_serialization());
             if origin.is_none()
                 || !normalized_origins
@@ -975,6 +982,12 @@ mod tests {
             Err(ProviderPluginError::InvalidNetworkOrigin)
         );
         plugin.manifest.permissions.network_origins = vec!["https://user:pass@example.test".into()];
+        assert_eq!(
+            plugin.validate(),
+            Err(ProviderPluginError::InvalidNetworkOrigin)
+        );
+        plugin.manifest.permissions.network_origins = vec!["https://api.example.test".into()];
+        plugin.manifest.base_url = Some("https://user:pass@api.example.test/v1?token=x".into());
         assert_eq!(
             plugin.validate(),
             Err(ProviderPluginError::InvalidNetworkOrigin)
