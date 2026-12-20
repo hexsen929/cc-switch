@@ -6842,6 +6842,7 @@
     "notice": "外掛 hook 在受限 QuickJS worker 中執行。Transport 外掛會讀取並傳送完整模型請求，內容可能包含提示詞與工具參數。網路僅限逐項核准的 HTTPS 來源，並限制請求/回應大小與呼叫次數；帳戶憑證需另外核准。只有明確綁定至已啟用外掛的 Provider 卡片才會使用外掛傳輸。API v1 目前尚未支援 OAuth 瀏覽器回呼與串流 transport。",
     "installTitle": "安裝 Provider 外掛套件",
     "confirmPermissions": "我已審查並核准這些網路來源與外掛自有憑證權限。",
+    "requestData": "允許外掛讀取完整模型請求（含提示詞與工具參數）",
     "reviewPermissions": "安裝前請審查並核准外掛要求的權限。",
     "install": "安裝（預設關閉）",
     "installed": "已安裝外掛",

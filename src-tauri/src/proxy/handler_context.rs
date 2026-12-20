@@ -818,7 +818,8 @@ impl RequestContext {
             .split(';')
             .next()
             .unwrap_or_default()
-            .trim();
+            .trim()
+            .to_owned();
         // Leave compressed and non-text responses untouched. A missed token is
         // safer than changing protocol metadata or turning a valid response
         // into a proxy error.

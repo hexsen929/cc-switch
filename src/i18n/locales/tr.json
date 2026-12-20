@@ -6842,6 +6842,7 @@
     "notice": "Provider plugin hooks run in a bounded QuickJS worker. Transport plugins receive full model requests, including prompts and tool arguments. Network origins and resource sizes are limited, and account credentials require separate approval. API v1 does not yet support OAuth browser callbacks or streaming transport.",
     "installTitle": "Install Provider plugin bundle",
     "confirmPermissions": "I approve these requested permissions.",
+    "requestData": "İstemler ve araç bağımsız değişkenleri dahil tam model isteklerine erişime izin ver",
     "reviewPermissions": "Review permissions before installing.",
     "install": "Install disabled",
     "installed": "Installed plugins",
