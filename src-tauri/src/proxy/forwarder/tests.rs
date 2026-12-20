@@ -790,10 +790,13 @@ fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
                 ]}
             ]
         });
-        fwd.apply_privacy_filter(&AppType::Claude, &mut body, "client");
+        fwd.apply_privacy_filter(&AppType::Claude, &mut body, "client")
+            .unwrap();
         // 子开关关闭：客户端那一遍不碰工具结果
         assert!(body.to_string().contains(password), "{body}");
-        let body = fwd.copilot_rewrite_tool_results(&AppType::Claude, body);
+        let body = fwd
+            .copilot_rewrite_tool_results(&AppType::Claude, body)
+            .unwrap();
         assert!(!body.to_string().contains(password), "{body}");
         super::super::copilot_optimizer::deterministic_request_id(&body, "known-session")
     };

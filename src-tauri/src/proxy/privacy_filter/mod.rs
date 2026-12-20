@@ -366,6 +366,7 @@ impl ReversibleMask {
     /// intended for individual user-visible text leaves and tool-argument
     /// strings. The caller must not apply it to model names, IDs, schemas,
     /// headers or other protocol metadata.
+    #[allow(dead_code)]
     pub fn restore_text(&self, text: &str) -> Result<String, ReversibleMaskError> {
         self.touch()?;
         let map = self
@@ -426,7 +427,7 @@ impl ReversibleMask {
                 serde_json::to_string(original).map_err(|_| ReversibleMaskError::Unavailable)?;
             replacements.push((
                 token.as_bytes().to_vec(),
-                escaped[1..escaped.len() - 1].as_bytes().to_vec(),
+                escaped.as_bytes()[1..escaped.len() - 1].to_vec(),
             ));
         }
         replacements.sort_unstable_by_key(|(token, _)| std::cmp::Reverse(token.len()));

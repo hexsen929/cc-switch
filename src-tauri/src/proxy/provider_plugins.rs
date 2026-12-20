@@ -3,6 +3,7 @@
 //! This module deliberately defines the wire contract and validates installed
 //! bundles without executing plugin code. The host can later load these bundles
 //! behind an explicit capability and permission boundary.
+#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -506,7 +507,7 @@ mod tests {
                 description: "Example provider plugin".into(),
                 requires: BTreeSet::new(),
                 provides: BTreeSet::new(),
-                capabilities,
+                capabilities: capabilities.clone(),
                 permissions,
                 settings_schema: empty_settings_schema(),
             },
