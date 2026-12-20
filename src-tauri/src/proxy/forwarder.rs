@@ -3697,11 +3697,23 @@ impl RequestForwarder {
                 && !matches!(retry_auto, AutoRetry::Requested(_))
             {
                 if let Some((auth_provider, account_id)) = &used_managed_account {
+                    let retry_after = (status_code == 429)
+                        .then(|| response.headers().get(http::header::RETRY_AFTER))
+                        .flatten()
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| {
+                            crate::proxy::provider_router::parse_retry_after(
+                                value,
+                                std::time::SystemTime::now(),
+                            )
+                        });
+                    let cooldown =
+                        retry_after.unwrap_or(crate::proxy::provider_router::ACCOUNT_COOLDOWN_TTL);
                     self.router
-                        .record_account_cooldown(auth_provider, account_id);
+                        .record_account_cooldown_for(auth_provider, account_id, cooldown);
                     log::warn!(
                         "[AccountFailover] {auth_provider} 账号 {account_id} 收到 {status_code}，进入 {}s 冷却",
-                        crate::proxy::provider_router::ACCOUNT_COOLDOWN_TTL.as_secs()
+                        cooldown.as_secs()
                     );
                 }
             }

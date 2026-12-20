@@ -6449,6 +6449,7 @@
     "upstream": "以下為最後一次上游嘗試的內容，尚未轉換為用戶端協定。不會收集驗證請求標頭。",
     "request": "上游請求",
     "response": "上游回應",
+    "servedModel": "上游實際服務模型",
     "phases": {
       "prepare": "本機準備",
       "headers": "等待上游標頭",

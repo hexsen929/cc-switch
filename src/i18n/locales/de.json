@@ -6436,6 +6436,8 @@
     "captureOn": "Enabled",
     "unavailable": "No diagnostics remain for this request. Historical and imported session records are not captured.",
     "response": "Upstream response",
+    "servedModel": "Tatsächlich verwendetes Upstream-Modell",
+    "servedModel": "Actual upstream model",
     "truncated": "Preview truncated at the capture limit.",
     "attemptsTruncated": "Additional attempts were omitted from this preview.",
     "request": "Upstream request",

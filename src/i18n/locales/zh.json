@@ -6449,6 +6449,7 @@
     "upstream": "以下为最后一次上游尝试的内容，尚未转换为客户端协议。不会采集鉴权请求头。",
     "request": "上游请求",
     "response": "上游响应",
+    "servedModel": "上游实际服务模型",
     "phases": {
       "prepare": "本地准备",
       "headers": "等待上游响应头",

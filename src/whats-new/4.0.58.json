@@ -24,10 +24,10 @@
     },
     {
       "type": "new",
-      "zh": "Mailbox 支持最长 300 秒等待及进度通知",
-      "zh-TW": "Mailbox 支援最長 300 秒等待及進度通知",
-      "en": "Mailbox supports waits up to 300 seconds with progress notifications",
-      "ja": "Mailbox が最長 300 秒の待機と進行状況の通知に対応"
+      "zh": "Mailbox 报告等待进度；路由显示实际模型并遵循 429 冷却时长",
+      "zh-TW": "Mailbox 回報等待進度；路由顯示實際模型並遵循 429 冷卻時間",
+      "en": "Mailbox reports wait progress; routing shows served models and honors 429 cooldowns",
+      "ja": "Mailbox が待機進捗を通知し、実際のモデルと429冷却時間を表示"
     }
   ]
 }

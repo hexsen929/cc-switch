@@ -8,6 +8,7 @@ export interface AttemptDiagnostics {
   providerId: string;
   providerName: string;
   model: string;
+  servedModel?: string;
   startedMs: number;
   preparedMs: number | null;
   headersMs: number | null;

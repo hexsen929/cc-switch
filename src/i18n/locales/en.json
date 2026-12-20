@@ -6449,6 +6449,7 @@
     "upstream": "These previews show the last upstream attempt, before client protocol conversion. Authorization headers are never captured.",
     "request": "Upstream request",
     "response": "Upstream response",
+    "servedModel": "Actual upstream model",
     "phases": {
       "prepare": "Local preparation",
       "headers": "Upstream headers",

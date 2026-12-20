@@ -9,7 +9,7 @@ use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, HalfOpenPermitGuard};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::RwLock;
 
 /// 会话粘性的空闲存活时间：同一会话超过该时长没有新请求，就释放其 Provider 绑定。
@@ -20,6 +20,23 @@ const STICKY_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 /// 在该时长内会被同订阅池的账号选择逻辑跳过，优先改选其它健康账号。
 /// 冷却到期后自动恢复参与（无需外部清理），避免永久性地弃用某个账号。
 pub(crate) const ACCOUNT_COOLDOWN_TTL: Duration = Duration::from_secs(60);
+pub(crate) const MAX_ACCOUNT_COOLDOWN_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// Parse the standard delta-seconds or HTTP-date form of `Retry-After`.
+/// Untrusted provider hints are capped at one hour so one bad header cannot
+/// permanently remove an account from its pool.
+pub(crate) fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    let duration = if let Ok(seconds) = value.parse::<u64>() {
+        Duration::from_secs(seconds)
+    } else {
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or_default()
+    };
+    Some(duration.min(MAX_ACCOUNT_COOLDOWN_TTL))
+}
 
 /// Provider 级路由策略（Fork 扩展，灵感来自 magpie 的 routing group 模式）
 ///
@@ -266,7 +283,7 @@ pub struct ProviderRouter {
     usage_counts: Mutex<HashMap<String, u64>>,
     /// 会话粘性绑定 - key: "app_type:session_id"，value: 上一轮成功应答的供应商（进程内）
     sticky_sessions: Mutex<HashMap<String, StickyBinding>>,
-    /// 订阅内账号冷却表 - key: "auth_provider:account_id"，value: 进入冷却的时刻（进程内）。
+    /// 订阅内账号冷却表 - key: "auth_provider:account_id"，value: 冷却到期时刻（进程内）。
     /// 仅在「订阅内多账号故障转移」开启的应用上被写入/读取；重启即清空。
     account_cooldowns: Mutex<HashMap<String, Instant>>,
     /// 可选的 Tauri AppHandle：仅额度感知路由（Smart/Pace）用来惰性读取进程内用量缓存
@@ -484,10 +501,25 @@ impl ProviderRouter {
     ///
     /// 写入前顺带回收所有已到期的冷却项，控制进程内内存占用。
     pub(crate) fn record_account_cooldown(&self, auth_provider: &str, account_id: &str) {
+        self.record_account_cooldown_for(auth_provider, account_id, ACCOUNT_COOLDOWN_TTL);
+    }
+
+    pub(crate) fn record_account_cooldown_for(
+        &self,
+        auth_provider: &str,
+        account_id: &str,
+        ttl: Duration,
+    ) {
         let now = Instant::now();
         let mut cooldowns = self.account_cooldowns.lock().unwrap();
-        cooldowns.retain(|_, since| now.duration_since(*since) < ACCOUNT_COOLDOWN_TTL);
-        cooldowns.insert(format!("{auth_provider}:{account_id}"), now);
+        cooldowns.retain(|_, expires_at| *expires_at > now);
+        let key = format!("{auth_provider}:{account_id}");
+        let ttl = ttl.min(MAX_ACCOUNT_COOLDOWN_TTL);
+        if ttl.is_zero() {
+            cooldowns.remove(&key);
+        } else {
+            cooldowns.insert(key, now + ttl);
+        }
     }
 
     /// 在同一订阅池内挑选一个「当前未冷却」的账号。
@@ -514,9 +546,13 @@ impl ProviderRouter {
 
         let now = Instant::now();
         let mut cooldowns = self.account_cooldowns.lock().unwrap();
-        cooldowns.retain(|_, since| now.duration_since(*since) < ACCOUNT_COOLDOWN_TTL);
+        cooldowns.retain(|_, expires_at| *expires_at > now);
 
-        let in_cooldown = |id: &str| cooldowns.contains_key(&format!("{auth_provider}:{id}"));
+        let in_cooldown = |id: &str| {
+            cooldowns
+                .get(&format!("{auth_provider}:{id}"))
+                .is_some_and(|expires_at| *expires_at > now)
+        };
 
         if !in_cooldown(&preferred) {
             return Some(preferred);
@@ -858,6 +894,28 @@ impl ProviderRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates_with_a_one_hour_cap() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(
+            parse_retry_after("120", now),
+            Some(Duration::from_secs(120))
+        );
+        let future = httpdate::fmt_http_date(now + Duration::from_secs(75));
+        assert_eq!(
+            parse_retry_after(&future, now),
+            Some(Duration::from_secs(75))
+        );
+        let past = httpdate::fmt_http_date(now - Duration::from_secs(20));
+        assert_eq!(parse_retry_after(&past, now), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after("999999", now),
+            Some(MAX_ACCOUNT_COOLDOWN_TTL)
+        );
+        assert_eq!(parse_retry_after("later", now), None);
+        assert_eq!(parse_retry_after("-1", now), None);
+    }
     use crate::database::Database;
     use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
     use crate::test_support::TempUserHome;
@@ -1977,6 +2035,26 @@ mod tests {
         // 不同 auth_provider 的同名账号互不影响
         assert_eq!(
             router.choose_managed_account("xai_oauth", Some("a".to_string()), &candidates),
+            Some("a".to_string())
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn retry_after_cooldown_keeps_the_account_out_of_the_next_selection() {
+        let _home = temp_home();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = ProviderRouter::new(db);
+        let candidates = vec!["a".to_string(), "b".to_string()];
+        router.record_account_cooldown_for("codex_oauth", "a", Duration::from_secs(120));
+        assert_eq!(
+            router.choose_managed_account("codex_oauth", Some("a".to_string()), &candidates),
+            Some("b".to_string())
+        );
+        // A later explicit zero-second hint removes a previous cooldown.
+        router.record_account_cooldown_for("codex_oauth", "a", Duration::ZERO);
+        assert_eq!(
+            router.choose_managed_account("codex_oauth", Some("a".to_string()), &candidates),
             Some("a".to_string())
         );
     }

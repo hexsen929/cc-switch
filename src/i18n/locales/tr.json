@@ -6415,6 +6415,7 @@
     "upstream": "Bunlar, istemci protokolü dönüşümünden önceki son üst sunucu denemesini gösterir. Kimlik doğrulama başlıkları kaydedilmez.",
     "request": "Üst sunucu isteği",
     "response": "Üst sunucu yanıtı",
+    "servedModel": "Üst sunucuda kullanılan model",
     "phases": {
       "prepare": "Yerel hazırlık",
       "headers": "Üst sunucu başlıkları",

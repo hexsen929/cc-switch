@@ -6427,6 +6427,8 @@
   },
   "requestDiagnostics": {
     "response": "Upstream response",
+    "servedModel": "실제 업스트림 모델",
+    "servedModel": "Actual upstream model",
     "phases": {
       "content": "First content",
       "prepare": "Local preparation",

@@ -6425,6 +6425,8 @@
   },
   "requestDiagnostics": {
     "response": "Upstream response",
+    "servedModel": "Фактическая модель провайдера",
+    "servedModel": "Actual upstream model",
     "phases": {
       "content": "First content",
       "prepare": "Local preparation",

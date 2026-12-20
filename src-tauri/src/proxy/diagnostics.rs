@@ -31,7 +31,11 @@ pub struct DiagnosticsConfig {
 pub struct AttemptDiagnostics {
     pub provider_id: String,
     pub provider_name: String,
+    /// Model returned by a successful upstream `OpenAI-Model` response header.
+    /// Kept separate from the model sent in the request body.
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub served_model: Option<String>,
     pub started_ms: u64,
     pub prepared_ms: Option<u64>,
     pub headers_ms: Option<u64>,
@@ -314,6 +318,11 @@ impl AttemptGuard {
     pub fn observe(&mut self, response: ProxyResponse) -> ProxyResponse {
         let status = response.status();
         let headers = response.headers().clone();
+        if status.is_success() {
+            if let Some(model) = served_model_from_headers(&headers) {
+                self.update(|attempt| attempt.served_model = Some(model));
+            }
+        }
         let sse = response.is_sse();
         // Capture decoded textual replies only. Binary/compressed data is never shown as text.
         let textual = response.content_type().is_some_and(|content_type| {
@@ -337,6 +346,17 @@ impl AttemptGuard {
         let stream = observed_stream(response.bytes_stream(), observer, sse, capture);
         ProxyResponse::streamed(status, headers, stream)
     }
+}
+
+fn served_model_from_headers(headers: &http::HeaderMap) -> Option<String> {
+    ["openai-model", "x-openai-model"]
+        .into_iter()
+        .filter_map(|name| headers.get(name).and_then(|value| value.to_str().ok()))
+        .map(str::trim)
+        .find(|model| {
+            !model.is_empty() && model.len() <= FIELD_BYTES && !model.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
 }
 
 impl Drop for AttemptGuard {
@@ -680,6 +700,44 @@ mod tests {
         assert!(got.attempts[0].duration_ms.is_some());
         assert!(!got.response_body.contains("opaque-token"));
         assert!(got.response_body.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn records_served_model_only_from_successful_upstream_headers() {
+        for (status, header, expected) in [
+            (200, "OpenAI-Model", Some("gpt-5.5-mini")),
+            (201, "X-OpenAI-Model", Some("gpt-5.5-nano")),
+            (429, "OpenAI-Model", None),
+        ] {
+            let handle = DiagnosticHandle::isolated(false);
+            handle.bind("served-model");
+            let mut attempt = handle.attempt("p", "Provider", "gpt-5.5");
+            attempt.prepared(&json!({"model":"gpt-5.5"}), &[]);
+            attempt.headers(status);
+            let response = ProxyResponse::streamed(
+                http::StatusCode::from_u16(status).unwrap(),
+                http::HeaderMap::from_iter([(
+                    http::header::HeaderName::from_bytes(header.as_bytes()).unwrap(),
+                    http::HeaderValue::from_static(match status {
+                        200 => " gpt-5.5-mini ",
+                        201 => "gpt-5.5-nano",
+                        _ => "gpt-5.5-fallback",
+                    }),
+                )]),
+                futures::stream::empty(),
+            );
+            let _ = attempt
+                .observe(response)
+                .bytes_with_limit(1024)
+                .await
+                .unwrap();
+            let got = handle.snapshot("served-model").unwrap();
+            assert_eq!(
+                got.attempts[0].served_model.as_deref(),
+                expected,
+                "status={status}"
+            );
+        }
     }
 
     #[test]

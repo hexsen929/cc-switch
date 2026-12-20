@@ -213,6 +213,13 @@ export function RequestDiagnostics({ requestId }: { requestId: string }) {
                   <p className="selectable m-0 mt-1 break-all font-mono text-caption text-fg-3">
                     {attempt.model}
                   </p>
+                  {attempt.servedModel &&
+                    attempt.servedModel !== attempt.model && (
+                      <p className="selectable m-0 mt-1 break-all text-caption text-fg-2">
+                        {t("requestDiagnostics.servedModel")}:{" "}
+                        {attempt.servedModel}
+                      </p>
+                    )}
                   {phases.length > 0 && (
                     <>
                       <div
