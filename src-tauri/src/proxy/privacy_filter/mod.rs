@@ -476,10 +476,6 @@ impl Drop for ReversibleRestorer {
 }
 
 impl ReversibleRestorer {
-    pub fn is_empty(&self) -> bool {
-        self.replacements.is_empty()
-    }
-
     pub fn push(&mut self, chunk: &[u8], final_chunk: bool) -> Bytes {
         if self.replacements.is_empty() {
             return Bytes::copy_from_slice(chunk);

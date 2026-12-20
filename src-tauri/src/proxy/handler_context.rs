@@ -1043,7 +1043,7 @@ fn restore_sse_event(
         .iter()
         .enumerate()
         .filter_map(|(index, line)| {
-            let content = line.trim_end_matches(|ch| ch == '\r' || ch == '\n');
+            let content = line.trim_end_matches(['\r', '\n']);
             content.strip_prefix("data:").map(|_| index)
         })
         .collect();
@@ -1135,13 +1135,13 @@ fn restore_protocol_visible_fields(
     if let Some(delta) = root.get_mut("delta") {
         match delta {
             serde_json::Value::String(_) => restore_string(delta, mask),
-            serde_json::Value::Object(delta) => {
+            serde_json::Value::Object(delta)
                 if event_type.as_deref().is_some_and(|event| {
                     event.contains("output_text") || event == "content_block_delta"
-                }) {
-                    restore_field(delta, "text", mask);
-                    restore_field(delta, "partial_json", mask);
-                }
+                }) =>
+            {
+                restore_field(delta, "text", mask);
+                restore_field(delta, "partial_json", mask);
             }
             _ => {}
         }

@@ -707,6 +707,7 @@ impl RequestForwarder {
         Ok(body)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_provider_plugin_transport(
         &self,
         plugin_id: &str,

@@ -206,6 +206,7 @@ pub enum ProviderPluginError {
 ///
 /// Hook expression contract is `(input, host) => output`. The host exposes
 /// `fetch({url, method?, headers?, body?})` and returns a JSON response object.
+#[cfg(test)]
 fn run_hook(
     bundle: &ProviderPluginBundle,
     capability: ProviderPluginCapability,
@@ -324,14 +325,12 @@ pub(crate) fn run_hook_with_permissions(
                             {
                                 return Err(rquickjs::Error::new_from_js_message("fetch", "request", "restricted header"));
                             }
-                            if name.eq_ignore_ascii_case("authorization")
-                                || name.eq_ignore_ascii_case("cookie")
-                            {
-                                if !granted_secret_scopes
+                            if (name.eq_ignore_ascii_case("authorization")
+                                || name.eq_ignore_ascii_case("cookie"))
+                                && !granted_secret_scopes
                                     .contains(&ProviderPluginSecretScope::PluginAccounts)
-                                {
-                                    return Err(rquickjs::Error::new_from_js_message("fetch", "request", "secret scope not granted"));
-                                }
+                            {
+                                return Err(rquickjs::Error::new_from_js_message("fetch", "request", "secret scope not granted"));
                             }
                             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
                                 .map_err(|_| rquickjs::Error::new_from_js_message("fetch", "request", "invalid header name"))?;
