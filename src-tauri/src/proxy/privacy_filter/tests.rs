@@ -177,7 +177,7 @@ fn reversible_store_reuses_namespaced_sessions_and_evicts_lru_entries() {
 fn reversible_mapping_rejects_expired_sessions() {
     let mask = ReversibleMask::new();
     let (masked, _) = mask.redact_text("hello@example.test", ZH).unwrap();
-    let token = masked.split_whitespace().next().unwrap().to_owned();
+    let _masked = mask.redact_text("[REDACTED:email]", ZH).unwrap();
     assert_eq!(
         mask.touch_with_ttl(Duration::ZERO),
         Err(ReversibleMaskError::Expired)
