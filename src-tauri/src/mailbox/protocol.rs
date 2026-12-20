@@ -9,15 +9,21 @@ use crate::{
 };
 use axum::{
     extract::Request,
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    http::{header, HeaderMap, StatusCode},
+    response::{sse::Event, IntoResponse, Response, Sse},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
-use tokio::{sync::Semaphore, time::Instant};
+use std::{convert::Infallible, time::Duration};
+use tokio::{
+    sync::Semaphore,
+    time::{Instant, MissedTickBehavior},
+};
 
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_TIMEOUT: u64 = 30;
+const MAX_TIMEOUT: u64 = 300;
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 static WAITERS: Semaphore = Semaphore::const_new(12);
 
 fn tools(config: &MailboxConfig) -> Vec<Value> {
@@ -50,7 +56,7 @@ fn tools(config: &MailboxConfig) -> Vec<Value> {
         "agent":label,"as":label,"reply_to":{"type":"integer","minimum":1}
     }), &["channel","text"]);
     add("read","Read oldest first after since. Without since, return the latest messages. Continue with next while more is true.",read.clone(), &["channel"]);
-    read["timeout"] = json!({"type":"integer","minimum":1,"maximum":30,"default":30,"description":"Maximum seconds to wait."});
+    read["timeout"] = json!({"type":"integer","minimum":1,"maximum":MAX_TIMEOUT,"default":DEFAULT_TIMEOUT,"description":"Maximum seconds to wait. Clients accepting SSE with a progress token receive progress every 15 seconds."});
     add("wait","Wait for messages after since, or for the next post if omitted. On timeout use next to wait again.",read,&["channel"]);
     entries
 }
@@ -76,8 +82,8 @@ fn valid_label(s: &str) -> bool {
 }
 
 impl Args {
-    fn parse(name: &str, raw: Value) -> Option<Self> {
-        let props = raw.as_object()?;
+    fn parse(name: &str, mut raw: Value) -> Option<Self> {
+        let props = raw.as_object_mut()?;
         // Match each tool's advertised schema, including optional fields.
         for (key, value) in props {
             let allowed = match key.as_str() {
@@ -91,6 +97,16 @@ impl Args {
             };
             if !allowed || value.is_null() {
                 return None;
+            }
+            // Some MCP clients encode integer arguments as decimal strings.
+            // Normalize only these fields, preserving serde's type/overflow checks.
+            if matches!(key.as_str(), "reply_to" | "since" | "limit" | "timeout") {
+                if let Some(number) = value.as_str() {
+                    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return None;
+                    }
+                    *value = Value::from(number.parse::<u64>().ok()?);
+                }
             }
         }
         let mut args: Self = serde_json::from_value(raw).ok()?;
@@ -137,7 +153,7 @@ impl Args {
             || args.reply_to.is_some_and(|v| v < 1)
             || args.since.is_some_and(|v| v < 0)
             || !(1..=200).contains(&args.limit.unwrap_or(50))
-            || !(1..=30).contains(&args.timeout.unwrap_or(30))
+            || !(1..=MAX_TIMEOUT).contains(&args.timeout.unwrap_or(DEFAULT_TIMEOUT))
         {
             return None;
         }
@@ -189,7 +205,8 @@ async fn invoke_tool(name: &'static str, args: Args, client: &str) -> Result<Val
             let _permit = WAITERS
                 .try_acquire()
                 .map_err(|_| AppError::Message("Too many waiting agents".into()))?;
-            let until = Instant::now() + Duration::from_secs(args.timeout.unwrap_or(30));
+            let until =
+                Instant::now() + Duration::from_secs(args.timeout.unwrap_or(DEFAULT_TIMEOUT));
             let mut since = args.since;
             loop {
                 // Subscribe before taking the snapshot. A post racing the read
@@ -217,6 +234,98 @@ async fn invoke_tool(name: &'static str, args: Args, client: &str) -> Result<Val
     }
 }
 
+fn tool_result(result: Result<Value, AppError>) -> Value {
+    match result {
+        Ok(value) => json!({
+            "content":[{"type":"text","text":value.to_string()}],
+            "structuredContent":value,
+            "isError":false
+        }),
+        Err(error) => {
+            let reason = match error {
+                AppError::Message(reason) => reason,
+                _ => "Mailbox storage is unavailable".to_owned(),
+            };
+            json!({"content":[{"type":"text","text":reason}],"isError":true})
+        }
+    }
+}
+
+fn accepts_event_stream(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT).iter().any(|header| {
+        header.to_str().is_ok_and(|value| {
+            value.split(',').any(|range| {
+                let mut parts = range.split(';');
+                parts
+                    .next()
+                    .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+                    && parts.all(|parameter| {
+                        let Some((name, value)) = parameter.trim().split_once('=') else {
+                            return false;
+                        };
+                        !name.trim().eq_ignore_ascii_case("q")
+                            || value
+                                .trim()
+                                .parse::<f32>()
+                                .is_ok_and(|q| q > 0.0 && q <= 1.0)
+                    })
+            })
+        })
+    })
+}
+
+fn progress_token(params: &Value) -> Option<Value> {
+    let token = params.get("_meta")?.get("progressToken")?;
+    (token.is_string() || token.as_i64().is_some() || token.as_u64().is_some())
+        .then(|| token.clone())
+}
+
+fn stream_wait(id: Value, args: Args, client: &'static str, token: Value) -> Response {
+    let stream = async_stream::stream! {
+        let total = args.timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let started = Instant::now();
+        let mut ticks = tokio::time::interval_at(started + PROGRESS_INTERVAL, PROGRESS_INTERVAL);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // The body owns this future. Dropping a disconnected response cancels
+        // the wait and releases its semaphore permit without a background task.
+        let waiting = invoke_tool("wait", args, client);
+        tokio::pin!(waiting);
+        let mut previous = 0;
+        loop {
+            let message = tokio::select! {
+                biased;
+                result = &mut waiting => {
+                    yield Ok::<_, Infallible>(Event::default().event("message").data(
+                        json!({"jsonrpc":"2.0","id":id,"result":tool_result(result)}).to_string()
+                    ));
+                    break;
+                }
+                _ = ticks.tick() => {
+                    let progress = started.elapsed().as_secs().max(previous + 1);
+                    previous = progress;
+                    let mut params = json!({
+                        "progressToken":token,
+                        "progress":progress,
+                        "message":"Waiting for a Mailbox message"
+                    });
+                    // A blocking storage read may finish after the deadline.
+                    // Keep progress increasing without exceeding a stated total.
+                    if progress <= total {
+                        params["total"] = json!(total);
+                    }
+                    json!({
+                        "jsonrpc":"2.0",
+                        "method":"notifications/progress",
+                        "params":params
+                    })
+                },
+            };
+            yield Ok::<_, Infallible>(Event::default().event("message").data(message.to_string()));
+        }
+    };
+    Sse::new(stream).into_response()
+}
+
 pub(crate) async fn handle_mcp(request: Request) -> Response {
     let config = settings::mailbox_config();
     if !config.enabled {
@@ -235,6 +344,7 @@ pub(crate) async fn handle_mcp(request: Request) -> Response {
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let accepts_sse = accepts_event_stream(request.headers());
     // Only store recognized product names. User-Agent is user-supplied and may
     // contain unrelated device details. These labels are never authentication.
     let ua = request
@@ -266,12 +376,12 @@ pub(crate) async fn handle_mcp(request: Request) -> Response {
             };
             let raw = params.get_mut("arguments").map(Value::take).unwrap_or_else(||json!({}));
             let Some(args) = Args::parse(name,raw) else {return gateway::error(id,-32602,"Invalid Mailbox arguments");};
-            let (result,failed) = match invoke_tool(name,args,client).await {
-                Ok(value) => (value.to_string(),false),
-                Err(AppError::Message(reason)) => (reason,true),
-                Err(_) => ("Mailbox storage is unavailable".to_owned(),true),
-            };
-            json!({"content":[{"type":"text","text":result}],"isError":failed})
+            if name == "wait" && accepts_sse {
+                if let Some(token) = progress_token(&params) {
+                    return stream_wait(id, args, client, token);
+                }
+            }
+            tool_result(invoke_tool(name,args,client).await)
         }
         _ => return gateway::error(id,-32601,"Method not found"),
     };

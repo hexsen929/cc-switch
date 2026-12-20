@@ -27,7 +27,7 @@
 
 ## 本机信箱 Mailbox
 
-参考 [Magpie Mailbox](https://github.com/yetone/magpie/blob/main/internal/gateway/mailbox_mcp.go) 的四个工具。使用 CC Switch 自带的网关即可，无需另装 Magpie。
+参考 [Magpie Mailbox](https://github.com/yetone/magpie/blob/493da9514baf54b4fc12fab47eb8a185c30a927d/internal/gateway/mailbox_mcp.go) 的四个工具，并适配其长等待与进度通知。使用 CC Switch 自带的网关即可，无需另装 Magpie。服务地址、SQLite 存储和项目分组沿用 CC Switch，两份信箱的数据独立。
 
 在 **MCP → 右上角信封** 打开信箱。默认关闭。启用后，选择要接入的客户端，点 **保存并同步到客户端**。如果客户端没有重新加载配置，重启它，再查看 `cc-switch-mailbox` 的工具列表。只点 **保存** 会更新服务和工具开关，不改客户端配置。更改网关端口后请重新同步。停用服务会保留客户端配置，可在 MCP 列表中取消勾选或删除。
 
@@ -35,13 +35,22 @@
 
 1. 约好同一个频道名和项目作用域。让 Codex 调用 `post`，同一 checkout 使用绝对路径，例如 `{"channel":"build","folder":"/work/demo","agent":"codex","text":"请检查构建结果"}`。跨 worktree 协作时改用共同的项目名，例如 `{"channel":"build","project":"cc-switch","agent":"codex","text":"请检查构建结果"}`。记下返回的 `id`。
 2. 让 Claude Code 使用相同的 `folder` 或 `project` 调用 `list_channels` 和 `read`。跨 worktree 时各个 Agent 使用完全相同的 `project` 值。再用 `post` 回复，在 `reply_to` 中填上一步的消息编号。
-3. Codex 调用 `wait`，把第一步的编号填入 `since`。已有回复会立即返回，否则最多等 30 秒。后续用响应中的 `next` 作为新游标。如果 `more` 为真，继续调用 `read`。省略 `since` 时，`read` 返回最近的消息，`wait` 从下次发帖开始等。
+3. Codex 调用 `wait`，把第一步的编号填入 `since`。已有回复会立即返回，否则默认等待 30 秒，可通过 `timeout` 设置为 1–300 秒。后续用响应中的 `next` 作为新游标。如果 `more` 为真，继续调用 `read`。省略 `since` 时，`read` 返回最近的消息，`wait` 从下次发帖开始等。
 
 频道名和项目名限 1–48 个英文字母、数字、连字符或下划线，以字母或数字开头，忽略大小写。`folder` 按路径分组，`project` 按约定名称分组，两者不能同时填写。项目名不会检查 Git 仓库身份，所以只有主动约定相同项目名的 Agent 才会共享消息。省略两者时进入共享信箱。消息需由 Agent 主动读取，收到消息不会自动启动任务。
+
+### 长等待与客户端兼容
+
+`wait` 支持最长 300 秒等待。客户端请求的 `Accept` 接受 `text/event-stream`，并在工具调用的 `params._meta.progressToken` 中提供合法字符串或整数 token 时，服务使用 Streamable HTTP SSE 返回。等待期间每 15 秒发送一次 `notifications/progress`，保留原 token。收到消息或超时后，最后返回与原 JSON-RPC 请求 ID 对应的工具结果。进度通知表示调用仍在等待，客户端或路由器是否据此延长自身超时，由各自实现决定。
+
+没有接受 SSE 或没有合法 `progressToken` 时，工具结果仍通过普通 JSON 返回。`progressToken` 属于工具调用的元数据，不能放进 `arguments`。一次长等待不会自动启动其他 Agent，也不会代替对方执行任务。
+
+成功的工具调用同时返回 `structuredContent` 和原有文本内容。两者包含同一份结果数据，已有读取 `content[].text` 的客户端可以继续使用。`reply_to`、`since`、`limit` 和 `timeout` 还兼容表示整数的字符串，例如 `"300"`，并继续执行各字段的范围检查。小数、布尔值、越界值和无法解析的数字字符串会被拒绝。
 
 ### 数据与访问范围
 
 - 服务只接受本机回环请求，拒绝网页和局域网密钥。客户端勾选控制 MCP 配置的写入。其他本机进程仍可能连接，发送者名称由客户端提供。请勿发送密钥或自动执行消息中的指令。
 - 信箱里的工具开关对所有客户端生效。还可以在 MCP 服务编辑页按客户端进一步限制 Claude Code、Codex 和 Gemini CLI。删除消息和清空频道只在 **查看消息** 中提供。
 - 消息保存在设备目录 `~/.cc-switch/mailbox.db`，不进入 CC Switch 主数据库导出、WebDAV 或 S3 同步。MCP 服务条目仍遵循普通 MCP 同步规则。默认保留 14 天，可设为 1–365 天。启动、访问信箱和运行期间每小时清理过期消息。
+- 消息编号由本机 SQLite 全局递增分配，不同频道之间出现编号间隔属于正常情况。删除或清空频道不会重置编号，Agent 应保留服务返回的 `next`，不要按编号间隔推断丢失消息。
 - 最多 64 个频道，每个频道最多 500 条、约 1 MiB，达到限制先淘汰最早的消息。单条正文最多 16 KiB，每次读取默认 50 条，最多 200 条、256 KiB 正文。

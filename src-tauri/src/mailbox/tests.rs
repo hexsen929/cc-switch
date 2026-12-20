@@ -5,6 +5,8 @@ use axum::{
     extract::Request,
     http::StatusCode,
 };
+use futures::FutureExt;
+use http_body_util::BodyExt;
 use serde_json::Value;
 use serial_test::serial;
 use std::sync::Arc;
@@ -40,7 +42,10 @@ async fn rpc(method: &str, params: Value) -> Value {
 async fn call(name: &str, args: Value) -> Value {
     let reply = rpc("tools/call", json!({"name":name,"arguments":args})).await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
-    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    let content: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reply["result"]["structuredContent"], content);
+    content
 }
 
 #[test]
@@ -351,4 +356,502 @@ fn installation_uses_normal_codex_sync_and_leaves_other_clients_untouched() {
         state.db.get_all_mcp_servers().unwrap()[ID].server,
         entry.server
     );
+}
+
+fn streamed_wait_request(id: Value, token: Option<Value>, accept: &str, args: Value) -> Request {
+    let mut params = json!({"name":"wait","arguments":args});
+    if let Some(token) = token {
+        params["_meta"] = json!({"progressToken":token});
+    }
+    let mut request =
+        request(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params}));
+    request
+        .headers_mut()
+        .insert("accept", accept.parse().unwrap());
+    request
+}
+
+async fn response_json(response: axum::response::Response) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+#[serial]
+async fn wait_schema_and_numeric_strings_keep_the_integer_bounds() {
+    let _home = TestHome::new();
+    enable();
+    let listed = rpc("tools/list", json!({})).await;
+    let wait = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "wait")
+        .unwrap();
+    let timeout = &wait["inputSchema"]["properties"]["timeout"];
+    assert_eq!(timeout["type"], "integer");
+    assert_eq!(timeout["default"], 30);
+    assert_eq!(timeout["minimum"], 1);
+    assert_eq!(timeout["maximum"], 300);
+
+    let first = call("post", json!({"channel":"numeric","text":"first"})).await;
+    let first_id = first["id"].as_i64().unwrap();
+    call(
+        "post",
+        json!({"channel":"numeric","text":"reply","reply_to":first_id.to_string()}),
+    )
+    .await;
+    let page = call(
+        "read",
+        json!({"channel":"numeric","since":first_id.to_string(),"limit":"1"}),
+    )
+    .await;
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["messages"][0]["reply_to"], first_id);
+    for timeout in [json!(300), json!("300")] {
+        let page = call(
+            "wait",
+            json!({"channel":"numeric","since":"0","limit":"1","timeout":timeout}),
+        )
+        .await;
+        assert_eq!(page["messages"][0]["id"], first_id);
+    }
+
+    for (name, args) in [
+        ("wait", json!({"channel":"numeric","since":0,"timeout":301})),
+        (
+            "wait",
+            json!({"channel":"numeric","since":0,"timeout":"301"}),
+        ),
+        ("wait", json!({"channel":"numeric","since":0,"timeout":"0"})),
+        (
+            "wait",
+            json!({"channel":"numeric","since":0,"timeout":"-1"}),
+        ),
+        (
+            "wait",
+            json!({"channel":"numeric","since":0,"timeout":"1.5"}),
+        ),
+        (
+            "wait",
+            json!({"channel":"numeric","since":0,"timeout":true}),
+        ),
+        ("read", json!({"channel":"numeric","since":"-1"})),
+        (
+            "read",
+            json!({"channel":"numeric","since":"9223372036854775808"}),
+        ),
+        ("read", json!({"channel":"numeric","limit":"201"})),
+        ("read", json!({"channel":"numeric","limit":"0"})),
+        (
+            "read",
+            json!({"channel":"numeric","limit":"18446744073709551616"}),
+        ),
+        (
+            "post",
+            json!({"channel":"numeric","text":"bad","reply_to":"0"}),
+        ),
+        (
+            "post",
+            json!({"channel":"numeric","text":"bad","reply_to":"not-a-number"}),
+        ),
+    ] {
+        let result = rpc("tools/call", json!({"name":name,"arguments":args})).await;
+        assert_eq!(result["error"]["code"], -32602, "{name}: {args}");
+        assert!(result.get("result").is_none());
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn mailbox_results_expose_structured_content_only_for_success() {
+    let _home = TestHome::new();
+    enable();
+    let posted = call("post", json!({"channel":"structured","text":"one"})).await;
+    call("list_channels", json!({})).await;
+    call("read", json!({"channel":"structured","since":0})).await;
+    call(
+        "wait",
+        json!({"channel":"structured","since":0,"timeout":300}),
+    )
+    .await;
+    let invalid_reply = rpc(
+        "tools/call",
+        json!({"name":"post","arguments":{
+            "channel":"another-channel","text":"wrong scope","reply_to":posted["id"]
+        }}),
+    )
+    .await;
+    assert_eq!(invalid_reply["result"]["isError"], true);
+    assert!(invalid_reply["result"].get("structuredContent").is_none());
+}
+
+#[tokio::test]
+#[serial]
+async fn wait_uses_json_without_an_accepted_event_stream_and_valid_progress_token() {
+    let _home = TestHome::new();
+    enable();
+    call("post", json!({"channel":"fallback","text":"already here"})).await;
+    for (token, accept) in [
+        (None, "application/json,text/event-stream"),
+        (Some(json!(null)), "application/json,text/event-stream"),
+        (Some(json!(true)), "application/json,text/event-stream"),
+        (
+            Some(json!({"token":1})),
+            "application/json,text/event-stream",
+        ),
+        (Some(json!([1])), "application/json,text/event-stream"),
+        (Some(json!(1.5)), "application/json,text/event-stream"),
+        (Some(json!("progress")), "application/json"),
+        (
+            Some(json!("progress")),
+            "application/json,text/event-stream;q=0",
+        ),
+        (Some(json!("progress")), "text/event-streaming"),
+    ] {
+        let response = handle_mcp(streamed_wait_request(
+            json!("fallback-request"),
+            token,
+            accept,
+            json!({"channel":"fallback","since":0,"timeout":300}),
+        ))
+        .await;
+        let result = response_json(response).await;
+        assert_eq!(result["id"], "fallback-request");
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(
+            result["result"]["structuredContent"]["messages"][0]["text"],
+            "already here"
+        );
+    }
+    let mut read_request = request(json!({
+        "jsonrpc":"2.0", "id":"read-with-progress", "method":"tools/call",
+        "params":{"name":"read", "arguments":{"channel":"fallback","since":0}, "_meta":{"progressToken":"read-token"}}
+    }));
+    read_request.headers_mut().insert(
+        "accept",
+        "application/json,text/event-stream".parse().unwrap(),
+    );
+    let result = response_json(handle_mcp(read_request).await).await;
+    assert_eq!(result["id"], "read-with-progress");
+    assert_eq!(result["result"]["isError"], false);
+}
+
+#[tokio::test]
+#[serial]
+async fn event_stream_negotiation_does_not_bypass_access_or_argument_validation() {
+    let _home = TestHome::new();
+    enable();
+    let make = || {
+        streamed_wait_request(
+            json!(42),
+            Some(json!("protected")),
+            "application/json,text/event-stream",
+            json!({"channel":"protected","timeout":300}),
+        )
+    };
+    let mut lan = make();
+    lan.extensions_mut()
+        .insert(PeerAddr("192.168.1.2:456".parse().unwrap()));
+    let mut browser = make();
+    browser
+        .headers_mut()
+        .insert("origin", "https://example.test".parse().unwrap());
+    let mut keyed = make();
+    keyed
+        .headers_mut()
+        .insert("authorization", "Bearer fixture".parse().unwrap());
+    let mut missing_peer = make();
+    missing_peer.extensions_mut().remove::<PeerAddr>();
+    for request in [lan, browser, keyed, missing_peer] {
+        let response = handle_mcp(request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response
+            .headers()
+            .get("content-type")
+            .is_some_and(|header| header
+                .to_str()
+                .is_ok_and(|value| value.starts_with("text/event-stream"))));
+    }
+    assert!(!storage::path().exists());
+
+    let invalid = handle_mcp(streamed_wait_request(
+        json!(42),
+        Some(json!("bad")),
+        "application/json,text/event-stream",
+        json!({"channel":"protected","timeout":301}),
+    ))
+    .await;
+    assert_eq!(response_json(invalid).await["error"]["code"], -32602);
+    let mut policy = settings::mailbox_config();
+    policy.disabled_tools.insert("wait".into());
+    settings::set_mailbox_config(policy).unwrap();
+    assert_eq!(
+        response_json(handle_mcp(make()).await).await["error"]["code"],
+        -32602
+    );
+}
+
+// A single poll advances the response stream without letting a paused Tokio
+// clock jump to the next timer while SQLite's blocking worker is still running.
+fn ready_sse_messages(body: &mut Body, pending: &mut Vec<u8>) -> Vec<Value> {
+    while let Some(frame) = body.frame().now_or_never() {
+        let Some(frame) = frame else { break };
+        let bytes = frame.unwrap().into_data().expect("SSE data frame");
+        pending.extend_from_slice(&bytes);
+    }
+    let mut messages = Vec::new();
+    while let Some(end) = pending.windows(2).position(|bytes| bytes == b"\n\n") {
+        let frame: Vec<u8> = pending.drain(..end + 2).collect();
+        let frame = std::str::from_utf8(&frame).unwrap();
+        let event = frame
+            .lines()
+            .find_map(|line| line.strip_prefix("event:"))
+            .map(str::trim);
+        let data = frame
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if data.is_empty() {
+            continue;
+        }
+        assert_eq!(event, Some("message"), "{frame}");
+        messages.push(serde_json::from_str(&data).unwrap());
+    }
+    messages
+}
+
+fn assert_sse_response(response: &axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+}
+
+#[tokio::test]
+#[serial]
+async fn wait_sse_reports_two_timed_progress_events_then_one_final_result() {
+    let _home = TestHome::new();
+    enable();
+    // Finish the initial SQLite setup under the real clock. Each stream then
+    // starts from the same existing message and waits for a new one.
+    let first = call(
+        "post",
+        json!({"channel":"progress","project":"stream-test","text":"before wait"}),
+    )
+    .await;
+    for (token, request_id) in [
+        (json!("reader-中文"), json!("request-string")),
+        (json!(29), json!(91)),
+    ] {
+        let since = call(
+            "read",
+            json!({"channel":"progress","project":"stream-test","limit":1}),
+        )
+        .await["next"]
+            .clone();
+        assert!(since.as_i64().unwrap() >= first["id"].as_i64().unwrap());
+        let response = handle_mcp(streamed_wait_request(
+            request_id.clone(),
+            Some(token.clone()),
+            "application/json, text/event-stream;q=0.8",
+            json!({"channel":"progress","project":"stream-test","since":since,"timeout":300}),
+        ))
+        .await;
+        assert_sse_response(&response);
+        let mut body = response.into_body();
+        let mut pending = Vec::new();
+
+        tokio::time::pause();
+        assert!(ready_sse_messages(&mut body, &mut pending).is_empty());
+        tokio::time::advance(Duration::from_secs(14)).await;
+        assert!(
+            ready_sse_messages(&mut body, &mut pending).is_empty(),
+            "the first heartbeat must not be sent early"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let first = ready_sse_messages(&mut body, &mut pending);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first[0]["method"], "notifications/progress");
+        assert!(first[0].get("id").is_none());
+        assert_eq!(first[0]["params"]["progressToken"], token);
+        assert_eq!(first[0]["params"]["progress"], 15);
+        assert_eq!(first[0]["params"]["total"], 300);
+        assert!(!first[0]["params"]["message"].as_str().unwrap().is_empty());
+
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let second = ready_sse_messages(&mut body, &mut pending);
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0]["method"], "notifications/progress");
+        assert_eq!(second[0]["params"]["progressToken"], token);
+        assert_eq!(second[0]["params"]["progress"], 30);
+        assert!(
+            second[0]["params"]["progress"].as_u64().unwrap()
+                > first[0]["params"]["progress"].as_u64().unwrap()
+        );
+        assert_eq!(second[0]["params"]["total"], 300);
+        // Stop virtual-time advancement before awaiting SQLite operations.
+        tokio::time::resume();
+
+        let posted = call(
+            "post",
+            json!({"channel":"progress","project":"stream-test","text":"finished"}),
+        )
+        .await;
+        let tail = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, 1024 * 1024))
+            .await
+            .unwrap()
+            .unwrap();
+        pending.extend_from_slice(&tail);
+        let mut complete_body = Body::empty();
+        let final_messages = ready_sse_messages(&mut complete_body, &mut pending);
+        assert_eq!(final_messages.len(), 1, "{final_messages:?}");
+        let result = &final_messages[0];
+        assert_eq!(result["jsonrpc"], "2.0");
+        assert_eq!(result["id"], request_id);
+        assert!(result.get("method").is_none());
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(
+            result["result"]["structuredContent"]["messages"][0]["id"],
+            posted["id"]
+        );
+        assert_eq!(
+            result["result"]["structuredContent"]["messages"][0]["text"],
+            "finished"
+        );
+        let text: Value =
+            serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["result"]["structuredContent"], text);
+        assert!(pending.is_empty());
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn dropping_a_wait_stream_releases_its_concurrency_permit() {
+    let _home = TestHome::new();
+    enable();
+    let posted = call("post", json!({"channel":"cancel","text":"seed"})).await;
+    let mut streams = Vec::new();
+    // The limit is twelve waiters. Poll each stream to start its lazy wait
+    // future, then leave the HTTP response connected without reading further.
+    for id in 0..12 {
+        let response = handle_mcp(streamed_wait_request(
+            json!(id),
+            Some(json!(id)),
+            "application/json,text/event-stream",
+            json!({"channel":"cancel","since":posted["id"],"timeout":300}),
+        ))
+        .await;
+        assert_sse_response(&response);
+        let mut body = response.into_body();
+        let mut pending = Vec::new();
+        assert!(ready_sse_messages(&mut body, &mut pending).is_empty());
+        streams.push(body);
+    }
+    let response = handle_mcp(streamed_wait_request(
+        json!("full"),
+        Some(json!("full")),
+        "application/json,text/event-stream",
+        json!({"channel":"cancel","since":posted["id"],"timeout":300}),
+    ))
+    .await;
+    assert_sse_response(&response);
+    let rejected = tokio::time::timeout(
+        Duration::from_secs(5),
+        to_bytes(response.into_body(), 1024 * 1024),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut pending = rejected.to_vec();
+    let mut empty = Body::empty();
+    let messages = ready_sse_messages(&mut empty, &mut pending);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], "full");
+    assert_eq!(messages[0]["result"]["isError"], true);
+    assert!(messages[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Too many waiting agents"));
+    assert!(messages[0]["result"].get("structuredContent").is_none());
+
+    drop(streams.pop());
+    let response = handle_mcp(streamed_wait_request(
+        json!("replacement"),
+        Some(json!("replacement")),
+        "application/json,text/event-stream",
+        json!({"channel":"cancel","since":0,"timeout":300}),
+    ))
+    .await;
+    assert_sse_response(&response);
+    let completed = tokio::time::timeout(
+        Duration::from_secs(5),
+        to_bytes(response.into_body(), 1024 * 1024),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut pending = completed.to_vec();
+    let messages = ready_sse_messages(&mut empty, &mut pending);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], "replacement");
+    assert_eq!(messages[0]["result"]["isError"], false);
+    assert_eq!(
+        messages[0]["result"]["structuredContent"]["messages"][0]["id"],
+        posted["id"]
+    );
+    drop(streams);
+}
+
+#[tokio::test]
+#[serial]
+async fn an_active_wait_observes_service_and_tool_disable_changes() {
+    let _home = TestHome::new();
+    for disable_service in [true, false] {
+        enable();
+        let posted = call("post", json!({"channel":"policy-change","text":"seed"})).await;
+        let response = handle_mcp(streamed_wait_request(
+            json!("policy-change"),
+            Some(json!("policy")),
+            "application/json,text/event-stream",
+            json!({"channel":"policy-change","since":posted["id"],"timeout":300}),
+        ))
+        .await;
+        assert_sse_response(&response);
+        let mut body = response.into_body();
+        let mut pending = Vec::new();
+        assert!(ready_sse_messages(&mut body, &mut pending).is_empty());
+        let mut policy = settings::mailbox_config();
+        if disable_service {
+            policy.enabled = false;
+        } else {
+            policy.disabled_tools.insert("wait".into());
+        }
+        settings::set_mailbox_config(policy).unwrap();
+        CHANGED.notify_waiters();
+        let tail = tokio::time::timeout(Duration::from_secs(5), to_bytes(body, 1024 * 1024))
+            .await
+            .unwrap()
+            .unwrap();
+        pending.extend_from_slice(&tail);
+        let mut empty = Body::empty();
+        let messages = ready_sse_messages(&mut empty, &mut pending);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert_eq!(messages[0]["id"], "policy-change");
+        assert_eq!(messages[0]["result"]["isError"], true);
+        assert!(messages[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Mailbox disabled"));
+        assert!(messages[0]["result"].get("structuredContent").is_none());
+    }
 }
