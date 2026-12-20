@@ -258,12 +258,16 @@ impl ReversibleMask {
     }
 
     fn touch(&self) -> Result<(), ReversibleMaskError> {
+        self.touch_with_ttl(REVERSIBLE_SESSION_TTL)
+    }
+
+    fn touch_with_ttl(&self, ttl: Duration) -> Result<(), ReversibleMaskError> {
         let now = Instant::now();
         let mut last_used = self
             .last_used
             .lock()
             .map_err(|_| ReversibleMaskError::Unavailable)?;
-        if now.duration_since(*last_used) >= REVERSIBLE_SESSION_TTL {
+        if now.duration_since(*last_used) >= ttl {
             return Err(ReversibleMaskError::Expired);
         }
         *last_used = now;

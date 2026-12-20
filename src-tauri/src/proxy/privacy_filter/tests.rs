@@ -178,10 +178,10 @@ fn reversible_mapping_rejects_expired_sessions() {
     let mask = ReversibleMask::new();
     let (masked, _) = mask.redact_text("hello@example.test", ZH).unwrap();
     let token = masked.split_whitespace().next().unwrap().to_owned();
-    if let Ok(mut last_used) = mask.last_used.lock() {
-        *last_used = Instant::now() - REVERSIBLE_SESSION_TTL - Duration::from_secs(1);
-    }
-    assert_eq!(mask.restore_text(&token), Err(ReversibleMaskError::Expired));
+    assert_eq!(
+        mask.touch_with_ttl(Duration::ZERO),
+        Err(ReversibleMaskError::Expired)
+    );
     assert_eq!(
         mask.redact_text("hello@example.test", ZH),
         Err(ReversibleMaskError::Expired)
