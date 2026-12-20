@@ -1528,6 +1528,19 @@ fn codex_client_fingerprint_headers_are_dropped_for_anthropic_upstreams() {
 }
 
 #[test]
+fn native_claude_route_keeps_auto_mode_server_review_beta() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "anthropic-beta",
+        HeaderValue::from_static("dangerous-tool-use-2026-09-03"),
+    );
+    let value = super::headers::anthropic_beta_value(&headers, true, false, false)
+        .expect("native Anthropic routes forward beta headers");
+    assert!(value.contains("dangerous-tool-use-2026-09-03"));
+    assert!(value.contains("claude-code-20250219"));
+}
+
+#[test]
 fn codex_anthropic_2xx_error_envelope_is_detected_for_failover() {
     let body = br#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
     let envelope = codex_anthropic_failure_envelope(body).expect("failure envelope");

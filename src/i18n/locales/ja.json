@@ -6842,7 +6842,7 @@
     "processExecution": "現在のユーザー権限でこのプラグインを実行する",
     "notice": "プラグインは制限付き QuickJS hook、または stdio runtime を使用できます。runtime は個別の許可が必要で、現在のユーザー権限で実行されます。ローカルファイルとネットワークにアクセスでき、manifest の origin 制限は適用されません。Transport プラグインにはプロンプトやツール引数を含む完全なモデルリクエストが渡ります。QuickJS API v1 は OAuth ブラウザーコールバックと streaming transport に未対応です。stdio runtime は JSON-RPC streaming response に対応します。",
     "installTitle": "Provider プラグインバンドルをインストール",
-    "confirmPermissions": "要求されたオリジンとプラグイン所有の認証情報権限を確認し、承認します。",
+    "confirmPermissions": "プラグインの実行、要求されたオリジン、認証情報へのアクセスを確認して承認します。",
     "requestData": "プロンプトとツール引数を含むモデルリクエスト全体へのアクセスを許可",
     "reviewPermissions": "インストール前に要求権限を確認して承認してください。",
     "install": "無効状態でインストール",

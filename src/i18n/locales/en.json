@@ -6842,7 +6842,7 @@
     "processExecution": "Allow this plugin program to run with your user privileges",
     "notice": "Plugins can use bounded QuickJS hooks or declare a stdio runtime. A runtime needs a separate grant and runs with the current user's privileges, including access to local files and network destinations. Its network access is not restricted by the manifest origins. Transport plugins receive full model requests, which can include prompts and tool arguments. Plugin transport runs only for Provider cards bound to an enabled plugin. QuickJS API v1 has no OAuth browser callback or streaming transport. Stdio runtimes support JSON-RPC streaming responses.",
     "installTitle": "Install a Provider plugin bundle",
-    "confirmPermissions": "I reviewed and approve these requested origins and plugin-owned credential scopes.",
+    "confirmPermissions": "I reviewed and approve running the plugin program, its requested network origins, and its credential access.",
     "requestData": "Allow access to full model requests, including prompts and tool arguments",
     "reviewPermissions": "Review and approve the requested permissions before installing.",
     "install": "Install disabled",

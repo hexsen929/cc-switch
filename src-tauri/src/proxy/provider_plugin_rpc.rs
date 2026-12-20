@@ -31,7 +31,7 @@ use futures::Stream;
 use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::{broadcast, mpsc, watch, Mutex},
     time,
@@ -41,6 +41,7 @@ const MAX_RPC_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_RPC_HEADERS_BYTES: usize = 64 * 1024;
 const MAX_RPC_HEADER_COUNT: usize = 256;
 const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RPC_IN_FLIGHT: usize = 64;
 const REQUEST_QUEUE_CAPACITY: usize = 2;
 const CANCEL_GRACE_PERIOD: Duration = Duration::from_millis(500);
 
@@ -61,6 +62,8 @@ pub enum ProviderPluginRpcError {
     Remote(String),
     #[error("Provider plugin response exceeded its size limit")]
     ResponseTooLarge,
+    #[error("Provider plugin has too many in-flight requests")]
+    TooManyRequests,
 }
 
 enum WriterMessage {
@@ -246,15 +249,15 @@ impl ProviderPluginRpcHost {
                         let mut body = body;
                         let mut consumed_credit = 0usize;
                         loop {
-                            if consumed_credit > 0 {
+                            let credit = std::mem::take(&mut consumed_credit);
+                            if credit > 0 {
                                 if let Err(error) = body.host.send_notification(json!({
                                     "method": "credit",
-                                    "params": {"id": body.id, "n": consumed_credit}
+                                    "params": {"id": body.id, "n": credit}
                                 })).await {
                                     yield Err(io::Error::new(io::ErrorKind::BrokenPipe, error.to_string()));
                                     break;
                                 }
-                                consumed_credit = 0;
                             }
                             let next = tokio::select! {
                                 changed = body.closed.changed() => {
@@ -368,7 +371,11 @@ impl ProviderPluginRpcHost {
             ));
         }
         let (sender, receiver) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
-        self.inner.pending.lock().await.insert(id, sender);
+        let mut pending = self.inner.pending.lock().await;
+        if pending.len() >= MAX_RPC_IN_FLIGHT {
+            return Err(ProviderPluginRpcError::TooManyRequests);
+        }
+        pending.insert(id, sender);
         Ok((id, receiver))
     }
 
@@ -643,6 +650,43 @@ fn rpc_error_text(error: &Value) -> String {
         .unwrap_or_else(|| "remote error".into())
 }
 
+async fn read_bounded_line<R>(
+    reader: &mut R,
+    max_bytes: usize,
+    line: &mut Vec<u8>,
+) -> io::Result<usize>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut total = 0usize;
+    loop {
+        let (take, ends_line) = {
+            let available = reader.fill_buf().await?;
+            if available.is_empty() {
+                return Ok(total);
+            }
+            let take = available
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map(|index| index + 1)
+                .unwrap_or(available.len());
+            if total.saturating_add(take) > max_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "plugin RPC line exceeded its size limit",
+                ));
+            }
+            line.extend_from_slice(&available[..take]);
+            (take, available[take - 1] == b'\n')
+        };
+        reader.consume(take);
+        total += take;
+        if ends_line {
+            return Ok(total);
+        }
+    }
+}
+
 fn spawn_writer(
     stdin: tokio::process::ChildStdin,
     mut messages: mpsc::Receiver<WriterMessage>,
@@ -710,11 +754,7 @@ fn spawn_reader(
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = Vec::with_capacity(4096);
-            let read = reader
-                .by_ref()
-                .take((MAX_RPC_FRAME_BYTES + 1) as u64)
-                .read_until(b'\n', &mut line)
-                .await;
+            let read = read_bounded_line(&mut reader, MAX_RPC_FRAME_BYTES, &mut line).await;
             let count = match read {
                 Ok(count) => count,
                 Err(error) => {
@@ -728,7 +768,7 @@ fn spawn_reader(
                 kill.send_replace(true);
                 return;
             }
-            if count > MAX_RPC_FRAME_BYTES || line.last() != Some(&b'\n') {
+            if line.last() != Some(&b'\n') {
                 closed.send_replace(Some(
                     "plugin RPC frame exceeded its size limit or lacked a newline".into(),
                 ));
@@ -769,12 +809,7 @@ fn spawn_stderr_reader(stderr: tokio::process::ChildStderr) {
         let mut reader = BufReader::new(stderr);
         loop {
             let mut line = Vec::new();
-            match reader
-                .by_ref()
-                .take(8192)
-                .read_until(b'\n', &mut line)
-                .await
-            {
+            match read_bounded_line(&mut reader, 8192, &mut line).await {
                 Ok(0) | Err(_) => break,
                 Ok(length) => {
                     // Keep plugin output out of stdout protocol frames and avoid

@@ -6840,7 +6840,7 @@
     "processExecution": "Разрешить запуск плагина с правами текущего пользователя",
     "notice": "Плагины могут использовать ограниченные QuickJS hooks или stdio runtime. Для runtime требуется отдельное разрешение. Он работает с правами текущего пользователя и имеет доступ к локальным файлам и сети. Origins из manifest не ограничивают runtime. Transport-плагины получают полный запрос модели, включая prompts и аргументы инструментов. QuickJS API v1 не поддерживает OAuth browser callback и streaming transport. stdio runtime поддерживает потоковые ответы JSON-RPC.",
     "installTitle": "Install Provider plugin bundle",
-    "confirmPermissions": "I approve these requested permissions.",
+    "confirmPermissions": "Я проверил и разрешаю запуск плагина, запрошенные сетевые адреса и доступ к учётным данным.",
     "requestData": "Разрешить доступ к полным запросам модели, включая промпты и аргументы инструментов",
     "reviewPermissions": "Review permissions before installing.",
     "install": "Install disabled",

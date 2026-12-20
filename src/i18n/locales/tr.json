@@ -6842,7 +6842,7 @@
     "processExecution": "Eklenti programının mevcut kullanıcı izinleriyle çalışmasına izin ver",
     "notice": "Eklentiler sınırlı QuickJS hook'ları veya stdio runtime kullanabilir. Runtime için ayrı izin gerekir. Geçerli kullanıcının yetkileriyle çalışır ve yerel dosyalara ve ağa erişebilir. Manifest origin listesi runtime erişimini kısıtlamaz. Transport eklentileri istemleri ve araç bağımsız değişkenlerini içerebilen tam model isteklerini alır. QuickJS API v1 OAuth tarayıcı callback'lerini veya streaming transport'u desteklemez. stdio runtime JSON-RPC streaming yanıtlarını destekler.",
     "installTitle": "Install Provider plugin bundle",
-    "confirmPermissions": "I approve these requested permissions.",
+    "confirmPermissions": "Eklentinin çalıştırılmasını, istenen ağ kaynaklarını ve kimlik bilgilerine erişimini inceleyip onaylıyorum.",
     "requestData": "İstemler ve araç bağımsız değişkenleri dahil tam model isteklerine erişime izin ver",
     "reviewPermissions": "Review permissions before installing.",
     "install": "Install disabled",

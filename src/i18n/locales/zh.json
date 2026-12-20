@@ -6842,7 +6842,7 @@
     "processExecution": "允许运行此插件程序（可使用当前用户权限）",
     "notice": "插件可使用受限 QuickJS hook，也可声明 stdio runtime。runtime 需要单独批准，会以当前用户权限运行，可访问本机文件和网络，清单域名不会限制它。Transport 插件会读取完整模型请求，其中可能包含提示词和工具参数。只有绑定到已启用插件的 Provider 卡片才会使用插件传输。QuickJS API v1 尚无 OAuth 浏览器回调或流式 transport；stdio runtime 支持 JSON-RPC 流式响应。",
     "installTitle": "安装 Provider 插件包",
-    "confirmPermissions": "我已审核并批准这些联网来源和插件自有凭据权限。",
+    "confirmPermissions": "我已审核并批准运行插件程序、联网来源和插件自有凭据权限。",
     "requestData": "允许插件读取完整模型请求（含提示词和工具参数）",
     "reviewPermissions": "安装前请审核并批准插件请求的权限。",
     "install": "安装（默认关闭）",

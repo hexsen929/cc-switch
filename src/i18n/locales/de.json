@@ -6842,7 +6842,7 @@
     "processExecution": "Plugin-Programm mit den Rechten des aktuellen Benutzers ausführen",
     "notice": "Plugins können begrenzte QuickJS-Hooks oder eine stdio-Laufzeit verwenden. Für die Laufzeit ist eine eigene Freigabe nötig. Sie läuft mit den Rechten des aktuellen Benutzers und kann auf lokale Dateien und Netzwerke zugreifen. Die Origins im Manifest beschränken diese Laufzeit nicht. Transport-Plugins erhalten vollständige Modellanfragen einschließlich Prompts und Tool-Argumenten. QuickJS API v1 unterstützt keine OAuth-Browser-Callbacks oder Streaming-Transporte. stdio-Laufzeiten unterstützen JSON-RPC-Streamingantworten.",
     "installTitle": "Install Provider plugin bundle",
-    "confirmPermissions": "I approve these requested permissions.",
+    "confirmPermissions": "Ich bestätige die Ausführung des Plugins, die angeforderten Netzwerk-Origins und den Zugriff auf Anmeldedaten.",
     "requestData": "Zugriff auf vollständige Modellanfragen einschließlich Prompts und Tool-Argumenten erlauben",
     "reviewPermissions": "Review permissions before installing.",
     "install": "Install disabled",
