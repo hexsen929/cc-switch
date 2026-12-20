@@ -120,6 +120,21 @@ fn reversible_masks_are_random_idempotent_and_exactly_restorable() {
 }
 
 #[test]
+fn reversible_stream_restores_placeholders_split_across_chunks() {
+    let mask = ReversibleMask::new();
+    let (masked, _) = mask.redact_text("contact [REDACTED:email]", ZH).unwrap();
+    let token = masked.split_whitespace().last().unwrap();
+    let split = token.len() / 2;
+    let split_at = masked.len() - token.len() + split;
+    let mut restorer = mask.restorer().unwrap();
+    let first = restorer.push(&masked.as_bytes()[..split_at], false);
+    let second = restorer.push(&masked.as_bytes()[split_at..], true);
+    let mut restored = first.to_vec();
+    restored.extend_from_slice(&second);
+    assert_eq!(String::from_utf8(restored).unwrap(), "contact [REDACTED:email]");
+}
+
+#[test]
 fn reversible_mappings_are_isolated_and_capacity_fails_closed() {
     let left = ReversibleMask::new();
     let right = ReversibleMask::new();
@@ -177,7 +192,7 @@ fn reversible_store_reuses_namespaced_sessions_and_evicts_lru_entries() {
 fn reversible_mapping_rejects_expired_sessions() {
     let mask = ReversibleMask::new();
     let (masked, _) = mask.redact_text("hello@example.test", ZH).unwrap();
-    let _masked = mask.redact_text("[REDACTED:email]", ZH).unwrap();
+    let _ = mask.redact_text("[REDACTED:email]", ZH).unwrap();
     assert_eq!(
         mask.touch_with_ttl(Duration::ZERO),
         Err(ReversibleMaskError::Expired)
