@@ -654,6 +654,7 @@ function ProviderFormFull({
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
     setBillingMultiplier(initialData?.meta?.billingMultiplier ?? "");
+    setPeakPricing(initialData?.meta?.peakPricing);
     setLocalProxyHeadersOverride(
       formatRequestOverrideObject(
         initialData?.meta?.localProxyRequestOverrides?.headers,
@@ -911,6 +912,9 @@ function ProviderFormFull({
   );
   const [billingMultiplier, setBillingMultiplier] = useState(
     initialData?.meta?.billingMultiplier ?? "",
+  );
+  const [peakPricing, setPeakPricing] = useState(
+    initialData?.meta?.peakPricing,
   );
   // 只有走本地路由的应用记得到按供应商的花费；官方卡的花费跟单价无关，不显示。
   const supportsBillingMultiplier =
@@ -2592,6 +2596,8 @@ function ProviderFormFull({
       )
         nextMeta.billingMultiplier = billingMultiplier.trim();
       else delete nextMeta.billingMultiplier;
+      if (peakPricing === undefined) delete nextMeta.peakPricing;
+      else nextMeta.peakPricing = peakPricing;
     }
     payload.meta = nextMeta;
 
@@ -3100,6 +3106,10 @@ function ProviderFormFull({
               onBillingMultiplierChange={
                 supportsBillingMultiplier ? setBillingMultiplier : undefined
               }
+              peakPricing={peakPricing}
+              onPeakPricingChange={
+                supportsBillingMultiplier ? setPeakPricing : undefined
+              }
               localProxyHeadersOverride={localProxyHeadersOverride}
               onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
               localProxyBodyOverride={localProxyBodyOverride}
@@ -3214,6 +3224,10 @@ function ProviderFormFull({
                 onBillingMultiplierChange={
                   supportsBillingMultiplier ? setBillingMultiplier : undefined
                 }
+                peakPricing={peakPricing}
+                onPeakPricingChange={
+                  supportsBillingMultiplier ? setPeakPricing : undefined
+                }
                 localProxyHeadersOverride={localProxyHeadersOverride}
                 onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
                 localProxyBodyOverride={localProxyBodyOverride}
@@ -3287,6 +3301,10 @@ function ProviderFormFull({
               billingMultiplier={billingMultiplier}
               onBillingMultiplierChange={
                 supportsBillingMultiplier ? setBillingMultiplier : undefined
+              }
+              peakPricing={peakPricing}
+              onPeakPricingChange={
+                supportsBillingMultiplier ? setPeakPricing : undefined
               }
             />
           )}

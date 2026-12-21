@@ -576,7 +576,8 @@
       "sharedInstructions": "Shared agent instructions",
       "sharedInstructionsHelp": "Keep instructions in your own file and synchronize a CC Switch-managed block into each agent. Existing user content is preserved.",
       "sharedInstructionsFile": "Source file",
-      "sharedInstructionsPathHint": "Use an absolute path or ~/path/to/AGENTS.md. Leave empty to remove managed blocks."
+      "sharedInstructionsPathHint": "Use an absolute path or ~/path/to/AGENTS.md. Leave empty to remove managed blocks.",
+      "confirmDesktopRestartHelp": "When disabled, clicking \"Restart app\" in notifications skips the confirmation dialog and restarts running desktop apps immediately."
     },
     "tabGeneral": "General",
     "tabAuth": "Auth",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "Start in background mode without showing main window",
     "autoLaunchFailed": "Failed to set auto-launch",
     "minimizeToTray": "Minimize to tray on close",
+    "confirmDesktopRestart": "Confirm before restarting desktop apps",
     "minimizeToTrayDescription": "When checked, clicking the close button will hide to system tray, otherwise the app will exit directly.",
     "useAppWindowControls": "Enable app-level window controls",
     "useAppWindowControlsDescription": "Use built-in minimize, maximize/restore, and close buttons in the app header.",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "Provider cost multiplier",
     "billingMultiplierHelp": "Every model's reference price for this provider is multiplied by this value to estimate what requests through local routing cost. 0.5 means half price; leave blank for 1×. Only affects future requests; in direct mode (routing off), usage imported from session logs is still counted at 1×.",
     "billingMultiplierInvalid": "Enter a number from 0 to 1000, or leave blank for 1×.",
+    "peakPricing": "DeepSeek peak pricing",
+    "peakPricingHelp": "Turn on if this provider charges peak and off-peak prices for DeepSeek models; peak prices are twice the off-peak ones. DeepSeek's own peak hours are Monday to Friday, 9:00–12:00 and 14:00–18:00 Beijing time, excluding Chinese public holidays; providers known to use other hours follow their own. Works in both direct and routing modes and only affects future requests. On by default for providers confirmed to charge this way, such as DeepSeek, OpenCode Go and Ollama Cloud.",
     "nativeConfig": {
       "title": "Config file {{path}} (this provider only)",
       "hint": "Shows this provider's part of the file in the app's own format and writes it there on save. Global settings such as the default model are not here. Comments typed here are not saved.",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "Enterprise Lite",
       "enterprisePro": "Enterprise Pro",
       "stepPlan": "Step Plan",
@@ -2862,6 +2867,10 @@
     "longContext": "Long context",
     "longContextRate": "Input and cache ×2, output ×1.5",
     "longContextHint": "This request's input, including cache, exceeded 272K tokens and was billed at long-context rates",
+    "peakPrice": "Peak price",
+    "offPeakPrice": "Off-peak price",
+    "pricePeriod": "Price period",
+    "peakPriceHint": "Peak prices are twice the off-peak ones, based on when the request started",
     "requestDetail": "Request Detail",
     "requestNotFound": "Request not found",
     "requestLoadFailed": "Couldn't load request details",
@@ -4296,6 +4305,7 @@
         "daemon": "CLI: reopening codex isn't enough; its background daemon needs a restart.",
         "others": "Desktop app: quit it completely and reopen it (⌘Q on macOS; closing the window isn't enough). Editor extensions: reopen the editor window.",
         "restart": "Restart Codex daemon",
+        "restartDesktop": "Restart Codex desktop",
         "confirmTitle": "Restart the Codex daemon?",
         "confirmMessage": "Every codex session in your terminals shares this daemon, so running tasks will be interrupted. Reopen codex afterwards to load the current account and model list.",
         "confirm": "Restart",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "Config",
     "memory": "Memory",
     "webUi": "Web UI",
-    "viewUsage": "View usage for this app"
+    "viewUsage": "View usage for this app",
+    "desktopApp": {
+      "restartApp": "Restart app",
+      "restarted": "Restarted {{name}}",
+      "restartFailed": "Failed to restart {{name}}: {{error}}",
+      "confirmRestartTitle": "Restart {{name}}?",
+      "confirmRestartMessage": "Closing {{name}} will interrupt any running tasks. Continue and restart it now?",
+      "confirmRestart": "Restart",
+      "dontAskAgain": "Don't ask again"
+    }
   },
   "mode": {
     "tabsLabel": "Connection mode",

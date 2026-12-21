@@ -146,6 +146,7 @@ import {
   orderAppIds,
 } from "@/config/appConfig";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
+import { DesktopAppRestartHost } from "@/components/shell/DesktopAppRestartHost";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
@@ -2176,6 +2177,7 @@ function App() {
       />
       <NewLayoutDialog />
       <WhatsNewNotice />
+      <DesktopAppRestartHost />
     </WindowControlsContext.Provider>
   );
 }

@@ -576,7 +576,8 @@
       "sharedInstructionsPathHint": "Use an absolute path or ~/path/to/AGENTS.md. Leave empty to remove managed blocks.",
       "sharedInstructions": "Shared agent instructions",
       "sharedInstructionsFile": "Source file",
-      "sharedInstructionsHelp": "Keep instructions in your own file and synchronize a CC Switch-managed block into each agent. Existing user content is preserved."
+      "sharedInstructionsHelp": "Keep instructions in your own file and synchronize a CC Switch-managed block into each agent. Existing user content is preserved.",
+      "confirmDesktopRestartHelp": "끄면 알림에서 '앱 다시 시작'을 클릭할 때 확인 대화상자를 건너뛰고 실행 중인 데스크톱 앱을 즉시 다시 시작합니다."
     },
     "tabGeneral": "일반",
     "tabAuth": "인증",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "앱 시작 시 메인 창을 표시하지 않고 시스템 트레이에서만 실행합니다.",
     "autoLaunchFailed": "자동 실행을 설정하지 못했습니다.",
     "minimizeToTray": "닫을 때 트레이로 최소화",
+    "confirmDesktopRestart": "데스크톱 앱 다시 시작 전 확인",
     "minimizeToTrayDescription": "켜면 닫기 버튼을 눌러도 앱이 종료되지 않고 시스템 트레이로 숨겨집니다. 끄면 앱이 바로 종료됩니다.",
     "useAppWindowControls": "앱 수준 창 컨트롤 활성화",
     "useAppWindowControlsDescription": "앱 상단에 내장된 최소화, 최대화/복원 및 닫기 버튼을 사용합니다. 끄면 시스템 창 모드를 사용합니다.",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "공급자 비용 배율",
     "billingMultiplierHelp": "이 공급자의 모든 모델 기준 가격에 이 값을 곱해 로컬 라우팅을 거친 요청의 비용을 추정합니다. 0.5는 반값이며 비워 두면 1배입니다. 이후 요청에만 적용됩니다. 라우팅을 끈 직접 연결 모드에서는 세션 기록에서 가져온 사용량이 계속 1배로 집계됩니다.",
     "billingMultiplierInvalid": "0부터 1000까지의 숫자를 입력하거나 1배를 쓰려면 비워 두세요.",
+    "peakPricing": "DeepSeek 피크 요금",
+    "peakPricingHelp": "이 공급자의 DeepSeek 모델에 피크와 비피크 두 가지 요금이 있으면 켜세요. 피크 시간의 단가는 비피크의 2배입니다. DeepSeek 공식 피크 시간은 베이징 시간 월~금 9:00–12:00, 14:00–18:00이며 중국 법정 공휴일은 제외됩니다. 시간대가 다른 것으로 알려진 공급자는 해당 공급자의 시간대로 계산합니다. 직접 연결과 라우팅 모두에 적용되며 이후 요청에만 영향을 줍니다. DeepSeek 공식, OpenCode Go, Ollama Cloud 등 피크 요금이 확인된 공급자에서는 기본으로 켜져 있습니다.",
     "nativeConfig": {
       "title": "설정 파일 {{path}} (이 공급자만 해당)",
       "hint": "앱에서 사용하는 설정 형식으로 파일 내 이 공급자에 해당하는 부분을 표시하며, 저장 시 해당 파일에 반영합니다. 기본 모델 등의 전역 설정은 포함되지 않습니다. 여기에 입력한 주석은 저장되지 않습니다.",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "Enterprise Lite",
       "enterprisePro": "Enterprise Pro",
       "stepPlan": "Step Plan",
@@ -2857,6 +2862,10 @@
     "longContext": "긴 컨텍스트",
     "longContextRate": "입력·캐시 ×2, 출력 ×1.5",
     "longContextHint": "이 요청의 입력(캐시 포함)이 272K 토큰을 넘어 긴 컨텍스트 요금으로 계산되었습니다",
+    "peakPrice": "피크 요금",
+    "offPeakPrice": "비피크 요금",
+    "pricePeriod": "요금 시간대",
+    "peakPriceHint": "피크 시간의 단가는 비피크의 2배이며, 요청이 시작된 시각을 기준으로 합니다",
     "requestDetail": "요청 세부정보",
     "requestNotFound": "요청을 찾을 수 없습니다",
     "requestLoadFailed": "요청 세부정보를 로드할 수 없습니다.",
@@ -4296,6 +4305,7 @@
         "daemon": "CLI: codex를 다시 여는 것만으로는 부족합니다. 백그라운드 데몬을 다시 시작해야 합니다.",
         "others": "데스크톱 앱은 완전히 종료한 후 다시 여세요(macOS에서는 ⌘Q를 누르세요. 창만 닫아서는 앱이 완전히 종료되지 않습니다). 편집기 확장 프로그램을 사용하는 경우에는 편집기 창을 닫았다가 다시 여세요.",
         "restart": "Codex 데몬 다시 시작",
+        "restartDesktop": "Codex 데스크톱 다시 시작",
         "confirmTitle": "Codex 데몬을 다시 시작하시겠습니까?",
         "confirmMessage": "모든 터미널의 codex 세션이 이 데몬을 공유하므로 실행 중인 작업이 중단됩니다. 이후 codex를 다시 열어 현재 계정과 모델 목록을 불러오세요.",
         "confirm": "다시 시작",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "설정",
     "memory": "메모리",
     "webUi": "웹 UI",
-    "viewUsage": "이 앱의 사용량 보기"
+    "viewUsage": "이 앱의 사용량 보기",
+    "desktopApp": {
+      "restartApp": "앱 다시 시작",
+      "restarted": "{{name}}을(를) 다시 시작했습니다",
+      "restartFailed": "{{name}} 다시 시작 실패: {{error}}",
+      "confirmRestartTitle": "{{name}}을(를) 다시 시작할까요?",
+      "confirmRestartMessage": "{{name}}을(를) 종료하면 실행 중인 작업이 중단됩니다. 지금 다시 시작할까요?",
+      "confirmRestart": "다시 시작",
+      "dontAskAgain": "다시 묻지 않기"
+    }
   },
   "mode": {
     "tabsLabel": "연결 모드",

@@ -576,7 +576,8 @@
       "sharedInstructions": "共有 Agent 指示",
       "sharedInstructionsHelp": "指示を自分のファイルに保存すると、CC Switch が管理ブロックを各 Agent に同期します。対象ファイルの既存内容は保持されます。",
       "sharedInstructionsFile": "指示のソースファイル",
-      "sharedInstructionsPathHint": "絶対パスまたは ~/path/to/AGENTS.md を指定してください。空欄にすると CC Switch の管理ブロックを削除します。"
+      "sharedInstructionsPathHint": "絶対パスまたは ~/path/to/AGENTS.md を指定してください。空欄にすると CC Switch の管理ブロックを削除します。",
+      "confirmDesktopRestartHelp": "オフにすると、通知内の「アプリを再起動」をクリックした際に確認ダイアログを省略し、実行中のデスクトップアプリをすぐに再起動します。"
     },
     "tabGeneral": "一般",
     "tabAuth": "認証",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "起動時にメインウィンドウを表示せず、トレイのみで起動",
     "autoLaunchFailed": "自動起動の設定に失敗しました",
     "minimizeToTray": "閉じるときトレイへ最小化",
+    "confirmDesktopRestart": "デスクトップアプリの再起動前に確認",
     "minimizeToTrayDescription": "チェックすると閉じるボタンでトレイに隠し、オフならアプリを終了します。",
     "useAppWindowControls": "アプリ内ウィンドウボタンを有効化",
     "useAppWindowControlsDescription": "有効にすると、アプリヘッダーに最小化・最大化/復元・閉じるボタンを表示します。",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "プロバイダーの料金倍率",
     "billingMultiplierHelp": "このプロバイダーの全モデルの参考価格にこの値を掛けて、ローカルルーティング経由のリクエストにかかった費用を見積もります。0.5 は半額、空欄は 1 倍です。今後のリクエストにのみ適用されます。ルーティングを使わない直結モードでは、セッション記録から取り込んだ使用量は引き続き 1 倍で集計されます。",
     "billingMultiplierInvalid": "0 から 1000 までの数値を入力するか、空欄のまま 1 倍にしてください。",
+    "peakPricing": "DeepSeek のピーク料金",
+    "peakPricingHelp": "このプロバイダーの DeepSeek モデルにピークとオフピークの 2 つの料金がある場合にオンにします。ピーク時の単価はオフピークの 2 倍です。DeepSeek 公式のピーク時間は北京時間の月〜金 9:00〜12:00 と 14:00〜18:00（中国の祝日を除く）で、別の時間帯を使うことが分かっているプロバイダーはその時間帯で計算します。直結・ルーティングの両方で有効で、今後のリクエストにのみ適用されます。DeepSeek 公式、OpenCode Go、Ollama Cloud など、この料金体系を確認済みのプロバイダーでは既定でオンです。",
     "nativeConfig": {
       "title": "設定ファイル {{path}}（このプロバイダーのみ）",
       "hint": "このプロバイダーの部分をアプリ本来の形式で表示し、保存時にこのファイルへ書き込みます。デフォルトモデルなどのグローバル設定はここにはありません。ここに書いたコメントは保存されません。",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "Enterprise Lite",
       "enterprisePro": "Enterprise Pro",
       "stepPlan": "Step Plan",
@@ -2862,6 +2867,10 @@
     "longContext": "ロングコンテキスト",
     "longContextRate": "入力・キャッシュ ×2、出力 ×1.5",
     "longContextHint": "このリクエストの入力（キャッシュを含む）が 272K トークンを超えたため、ロングコンテキスト料金で計算されています",
+    "peakPrice": "ピーク料金",
+    "offPeakPrice": "オフピーク料金",
+    "pricePeriod": "料金の時間帯",
+    "peakPriceHint": "ピーク時の単価はオフピークの 2 倍で、リクエストの開始時刻で判定します",
     "requestDetail": "リクエスト詳細",
     "requestNotFound": "リクエストが見つかりません",
     "requestLoadFailed": "リクエスト詳細を読み込めませんでした",
@@ -4296,6 +4305,7 @@
         "daemon": "CLI：codex を開き直すだけでは反映されません。バックグラウンドのデーモンを再起動する必要があります。",
         "others": "デスクトップ版：完全に終了してから開き直してください（macOS では ⌘Q。ウィンドウを閉じるだけでは不十分です）。エディター拡張：エディターのウィンドウを開き直してください。",
         "restart": "Codex デーモンを再起動",
+        "restartDesktop": "Codex デスクトップを再起動",
         "confirmTitle": "Codex デーモンを再起動しますか？",
         "confirmMessage": "ターミナルで動いているすべての codex がこのデーモンを共有しているため、実行中のタスクは中断されます。再起動後に codex を開き直して現在のアカウントとモデル一覧を読み込んでください。",
         "confirm": "再起動",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "設定",
     "memory": "メモリ",
     "webUi": "Web UI",
-    "viewUsage": "このアプリの使用量を見る"
+    "viewUsage": "このアプリの使用量を見る",
+    "desktopApp": {
+      "restartApp": "アプリを再起動",
+      "restarted": "{{name}} を再起動しました",
+      "restartFailed": "{{name}} の再起動に失敗しました：{{error}}",
+      "confirmRestartTitle": "{{name}} を再起動しますか？",
+      "confirmRestartMessage": "{{name}} を終了すると実行中のタスクが中断されます。このまま再起動しますか？",
+      "confirmRestart": "再起動",
+      "dontAskAgain": "次回から表示しない"
+    }
   },
   "mode": {
     "tabsLabel": "接続モード",

@@ -45,6 +45,8 @@ mod linux_fix;
 #[cfg(target_os = "linux")]
 mod linux_rendering;
 #[cfg(target_os = "linux")]
+mod linux_rpm_update;
+#[cfg(target_os = "linux")]
 mod linux_window_geometry;
 pub mod live;
 #[cfg(any(target_os = "macos", test))]
@@ -1394,6 +1396,7 @@ pub fn run() {
             let index_db=app_state.db.clone();
             tauri::async_runtime::spawn_blocking(move || SkillService::reconcile_skill_indexes(&index_db));
             app.manage(app_state);
+            app.manage(services::desktop_app::DesktopApps::default());
             app.manage(services::kimi_oauth::KimiOAuthManager::default());
             app.manage(commands::QoderAuthState::default());
 
@@ -1776,6 +1779,8 @@ pub fn run() {
             commands::ensure_grokbuild_official_provider,
             commands::get_config_status,
             commands::is_desktop_app_installed,
+            commands::get_desktop_app_status,
+            commands::restart_desktop_app,
             commands::get_config_dir,
             commands::inspect_codex_instructions_file,
             commands::read_codex_instructions_file,

@@ -576,7 +576,8 @@
       "sharedInstructions": "共用 Agent 指令",
       "sharedInstructionsHelp": "將統一指令保存在你自己的檔案中，CC Switch 會把管理區塊同步到各個 Agent，同時保留目標檔案原有的內容。",
       "sharedInstructionsFile": "指令來源檔案",
-      "sharedInstructionsPathHint": "填寫絕對路徑或 ~/path/to/AGENTS.md。留空會移除 CC Switch 寫入的管理區塊。"
+      "sharedInstructionsPathHint": "填寫絕對路徑或 ~/path/to/AGENTS.md。留空會移除 CC Switch 寫入的管理區塊。",
+      "confirmDesktopRestartHelp": "關閉後，點擊提示中的「重啟應用」將略過確認對話框並直接重啟正在執行的桌面應用。"
     },
     "tabGeneral": "通用",
     "tabAuth": "驗證",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "程式啟動時不顯示主視窗，僅在系統匣執行",
     "autoLaunchFailed": "設定開機自動啟動失敗",
     "minimizeToTray": "關閉時最小化至系統匣",
+    "confirmDesktopRestart": "重啟桌面應用前確認",
     "minimizeToTrayDescription": "勾選後點擊關閉按鈕會隱藏至系統匣，取消則直接退出應用程式。",
     "useAppWindowControls": "啟用應用程式等級視窗按鈕",
     "useAppWindowControlsDescription": "開啟後使用應用程式自建的最小化、最大化/還原、關閉按鈕；關閉後沿用系統視窗模式。",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "供應商費用倍率",
     "billingMultiplierHelp": "該供應商所有模型的參考價都乘以這個值，用來估算經本機路由的請求花了多少錢。0.5 即半價，留空為 1 倍。只影響之後的請求；不開路由（直連）時從會話記錄匯入的用量仍按 1 倍統計。",
     "billingMultiplierInvalid": "請輸入 0 到 1000 的數字，或留空使用 1 倍。",
+    "peakPricing": "DeepSeek 尖離峰計價",
+    "peakPricingHelp": "供應商的 DeepSeek 模型分尖峰、離峰兩檔價時開啟，尖峰時段的單價是離峰時段的 2 倍。官方的尖峰時段是北京時間週一至週五 9:00–12:00、14:00–18:00，中國法定節假日除外；時段不同的供應商，已知的按它自己的算。直連和路由都生效，只影響之後的請求。DeepSeek 官方、OpenCode Go、Ollama Cloud 等已確認分尖峰離峰的供應商預設開啟。",
     "nativeConfig": {
       "title": "設定檔 {{path}}（只顯示這一家）",
       "hint": "按應用自己的格式顯示這一家在檔案裡的部分，儲存後寫進這個檔案；預設模型等全域設定不在這裡。在這裡寫的註解不會儲存。",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "企業 Lite",
       "enterprisePro": "企業 Pro",
       "stepPlan": "Step Plan",
@@ -2862,6 +2867,10 @@
     "longContext": "長上下文",
     "longContextRate": "輸入、快取 ×2，輸出 ×1.5",
     "longContextHint": "這次請求的輸入（含快取）超過 272K token，按長上下文價計費",
+    "peakPrice": "尖峰時段價",
+    "offPeakPrice": "離峰時段價",
+    "pricePeriod": "計費時段",
+    "peakPriceHint": "尖峰時段的單價是離峰時段的 2 倍，按請求開始的時間算",
     "requestDetail": "請求詳情",
     "requestNotFound": "請求未找到",
     "requestLoadFailed": "請求詳情載入失敗",
@@ -4296,6 +4305,7 @@
         "daemon": "命令列：重開 codex 不夠，要重新啟動背景的守護行程。",
         "others": "桌面版：要完全結束再重開（macOS 上按 ⌘Q，只關視窗不行）；編輯器擴充功能要重開編輯器視窗。",
         "restart": "重新啟動 Codex 守護行程",
+        "restartDesktop": "重新啟動 Codex 桌面版",
         "confirmTitle": "重新啟動 Codex 守護行程？",
         "confirmMessage": "所有終端機裡的 codex 共用這個守護行程，正在執行的任務會被中斷。重新啟動後重開 codex，以載入最新的帳號和模型清單。",
         "confirm": "重新啟動",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "設定",
     "memory": "記憶",
     "webUi": "Web UI",
-    "viewUsage": "查看此應用的用量"
+    "viewUsage": "查看此應用的用量",
+    "desktopApp": {
+      "restartApp": "重新啟動應用",
+      "restarted": "已重新啟動 {{name}}",
+      "restartFailed": "重新啟動 {{name}} 失敗：{{error}}",
+      "confirmRestartTitle": "重新啟動 {{name}}？",
+      "confirmRestartMessage": "關閉 {{name}} 會中斷正在執行的任務，是否繼續立即重新啟動？",
+      "confirmRestart": "立即重新啟動",
+      "dontAskAgain": "不再提示"
+    }
   },
   "mode": {
     "tabsLabel": "連線模式",

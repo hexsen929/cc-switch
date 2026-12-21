@@ -576,7 +576,8 @@
       "sharedInstructions": "共享 Agent 指令",
       "sharedInstructionsHelp": "把统一指令保存在你自己的文件中，CC Switch 会将托管区块同步到各个 Agent，同时保留目标文件中的原有内容。",
       "sharedInstructionsFile": "指令源文件",
-      "sharedInstructionsPathHint": "填写绝对路径或 ~/path/to/AGENTS.md。留空会移除 CC Switch 写入的托管区块。"
+      "sharedInstructionsPathHint": "填写绝对路径或 ~/path/to/AGENTS.md。留空会移除 CC Switch 写入的托管区块。",
+      "confirmDesktopRestartHelp": "关闭后，点击提示中的「重启应用」将跳过确认框并直接重启正在运行的桌面应用。"
     },
     "tabGeneral": "通用",
     "tabAuth": "认证",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "程序启动时不显示主窗口，仅在系统托盘运行",
     "autoLaunchFailed": "设置开机自启失败",
     "minimizeToTray": "关闭时最小化到托盘",
+    "confirmDesktopRestart": "重启桌面应用前确认",
     "minimizeToTrayDescription": "勾选后点击关闭按钮会隐藏到系统托盘，取消则直接退出应用。",
     "useAppWindowControls": "启用应用级窗口按钮",
     "useAppWindowControlsDescription": "开启后使用应用自建的最小化、最大化/还原、关闭按钮；关闭后沿用系统窗口模式。",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "供应商费用倍率",
     "billingMultiplierHelp": "该供应商所有模型的参考价都乘以这个值，用来估算经本地路由的请求花了多少钱。0.5 即半价，留空为 1 倍。只影响之后的请求；不开路由（直连）时从会话记录导入的用量仍按 1 倍统计。",
     "billingMultiplierInvalid": "请输入 0 到 1000 的数字，或留空使用 1 倍。",
+    "peakPricing": "DeepSeek 峰谷计价",
+    "peakPricingHelp": "供应商的 DeepSeek 模型分高峰、空闲两档价时打开，高峰时段的单价是空闲时段的 2 倍。官方的高峰时段是北京时间周一至周五 9:00–12:00、14:00–18:00，法定节假日除外；时段不同的供应商，已知的按它自己的算。直连和路由都生效，只影响之后的请求。DeepSeek 官方、OpenCode Go、Ollama Cloud 等已确认分峰谷的供应商默认打开。",
     "nativeConfig": {
       "title": "配置文件 {{path}}（只显示这一家）",
       "hint": "按应用自己的格式显示这一家在文件里的部分，保存后写进这个文件；默认模型等全局设置不在这里。在这里写的注释不会保存。",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "企业 Lite",
       "enterprisePro": "企业 Pro",
       "stepPlan": "Step Plan",
@@ -2862,6 +2867,10 @@
     "longContext": "长上下文",
     "longContextRate": "输入、缓存 ×2，输出 ×1.5",
     "longContextHint": "这次请求的输入（含缓存）超过 272K token，按长上下文价计费",
+    "peakPrice": "高峰时段价",
+    "offPeakPrice": "空闲时段价",
+    "pricePeriod": "计费时段",
+    "peakPriceHint": "高峰时段的单价是空闲时段的 2 倍，按请求开始的时间算",
     "requestDetail": "请求详情",
     "requestNotFound": "请求未找到",
     "requestLoadFailed": "请求详情加载失败",
@@ -4296,6 +4305,7 @@
         "daemon": "命令行：重开 codex 不够，要重启后台的守护进程。",
         "others": "桌面版：要彻底退出再重开（macOS 上按 ⌘Q，只关窗口不行）；编辑器插件要重开编辑器窗口。",
         "restart": "重启 Codex 守护进程",
+        "restartDesktop": "重启 Codex 桌面版",
         "confirmTitle": "重启 Codex 守护进程？",
         "confirmMessage": "所有终端里的 codex 共用这个守护进程，正在运行的任务会被中断。重启之后重新打开 codex，载入最新的账号和模型列表。",
         "confirm": "重启",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "配置",
     "memory": "记忆",
     "webUi": "Web UI",
-    "viewUsage": "查看此应用的用量"
+    "viewUsage": "查看此应用的用量",
+    "desktopApp": {
+      "restartApp": "重启应用",
+      "restarted": "已重启 {{name}}",
+      "restartFailed": "重启 {{name}} 失败：{{error}}",
+      "confirmRestartTitle": "重启 {{name}}？",
+      "confirmRestartMessage": "关闭 {{name}} 会中断正在进行的任务，是否继续立即重启？",
+      "confirmRestart": "立即重启",
+      "dontAskAgain": "不再提示"
+    }
   },
   "mode": {
     "tabsLabel": "连接模式",

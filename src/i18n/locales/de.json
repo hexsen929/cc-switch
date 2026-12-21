@@ -576,7 +576,8 @@
       "sharedInstructionsFile": "Source file",
       "sharedInstructionsHelp": "Keep instructions in your own file and synchronize a CC Switch-managed block into each agent. Existing user content is preserved.",
       "sharedInstructionsPathHint": "Use an absolute path or ~/path/to/AGENTS.md. Leave empty to remove managed blocks.",
-      "sharedInstructions": "Shared agent instructions"
+      "sharedInstructions": "Shared agent instructions",
+      "confirmDesktopRestartHelp": "Wenn deaktiviert, wird beim Klicken auf „App neu starten“ in Benachrichtigungen kein Bestätigungsdialog angezeigt und laufende Desktop-Apps werden sofort neu gestartet."
     },
     "tabGeneral": "Allgemein",
     "tabAuth": "Autorisierung",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "Im Hintergrund starten, ohne das Hauptfenster anzuzeigen",
     "autoLaunchFailed": "Autostart konnte nicht eingerichtet werden",
     "minimizeToTray": "Beim Schließen in den Tray minimieren",
+    "confirmDesktopRestart": "Vor dem Neustart von Desktop-Apps bestätigen",
     "minimizeToTrayDescription": "Wenn aktiviert, blendet die Schließen-Schaltfläche das Fenster im System-Tray aus, andernfalls wird die App direkt beendet.",
     "useAppWindowControls": "Fenstersteuerung der App aktivieren",
     "useAppWindowControlsDescription": "Integrierte Schaltflächen zum Minimieren, Maximieren/Wiederherstellen und Schließen in der Kopfzeile der App verwenden.",
@@ -1995,6 +1997,8 @@
     "billingMultiplier": "Kostenfaktor des Anbieters",
     "billingMultiplierHelp": "Der Referenzpreis jedes Modells dieses Anbieters wird mit diesem Wert multipliziert, um die Kosten von Anfragen über das lokale Routing zu schätzen. 0,5 bedeutet halber Preis; leer lassen für 1×. Gilt nur für künftige Anfragen; im Direktmodus (Routing aus) wird aus Sitzungsprotokollen importierte Nutzung weiter mit 1× gezählt.",
     "billingMultiplierInvalid": "Gib eine Zahl von 0 bis 1000 ein oder lass das Feld für 1× leer.",
+    "peakPricing": "DeepSeek-Spitzenzeitpreise",
+    "peakPricingHelp": "Aktivieren, wenn dieser Anbieter für DeepSeek-Modelle getrennte Preise für Haupt- und Nebenzeit berechnet; in der Hauptzeit ist der Preis doppelt so hoch. Bei DeepSeek selbst gilt die Hauptzeit montags bis freitags von 9:00–12:00 und 14:00–18:00 Uhr Pekinger Zeit, außer an chinesischen Feiertagen; für Anbieter mit bekannten anderen Zeiten gelten deren eigene. Wirkt im Direkt- und im Routing-Modus und nur für künftige Anfragen. Standardmäßig aktiviert bei Anbietern, die nachweislich so abrechnen, etwa DeepSeek, OpenCode Go und Ollama Cloud.",
     "nativeConfig": {
       "title": "Konfigurationsdatei {{path}} (nur dieser Anbieter)",
       "hint": "Zeigt den Teil der Datei, der zu diesem Anbieter gehört, im eigenen Format der App und schreibt ihn beim Speichern dorthin. Globale Einstellungen wie das Standardmodell sind hier nicht enthalten. Hier eingegebene Kommentare werden nicht gespeichert.",
@@ -2697,6 +2701,7 @@
       "codingPlan": "Coding Plan",
       "agentPlan": "Agent Plan",
       "tokenPlan": "Token Plan",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "Enterprise Lite",
       "enterprisePro": "Enterprise Pro",
       "stepPlan": "Step Plan",
@@ -2862,6 +2867,10 @@
     "longContext": "Langer Kontext",
     "longContextRate": "Eingabe und Cache ×2, Ausgabe ×1,5",
     "longContextHint": "Die Eingabe dieser Anfrage (inklusive Cache) lag über 272K Token und wurde zum Langkontext-Preis abgerechnet",
+    "peakPrice": "Hauptzeitpreis",
+    "offPeakPrice": "Nebenzeitpreis",
+    "pricePeriod": "Preiszeitraum",
+    "peakPriceHint": "In der Hauptzeit ist der Preis doppelt so hoch wie in der Nebenzeit; maßgeblich ist der Beginn der Anfrage",
     "requestDetail": "Anfragedetails",
     "requestNotFound": "Anfrage nicht gefunden",
     "requestLoadFailed": "Anfragedetails konnten nicht geladen werden",
@@ -4296,6 +4305,7 @@
         "daemon": "CLI: Codex erneut zu öffnen genügt nicht; der Hintergrund-Daemon muss neu gestartet werden.",
         "others": "Desktop-App: Beenden Sie sie vollständig und öffnen Sie sie erneut (⌘Q unter macOS; das Fenster zu schließen genügt nicht). Editor-Erweiterungen: Öffnen Sie das Editor-Fenster erneut.",
         "restart": "Codex-Daemon neu starten",
+        "restartDesktop": "Codex-Desktop neu starten",
         "confirmTitle": "Codex-Daemon neu starten?",
         "confirmMessage": "Alle Codex-Sitzungen in Ihren Terminals teilen sich diesen Daemon, daher werden laufende Aufgaben unterbrochen. Öffnen Sie Codex danach erneut, um das aktuelle Konto und die Modellliste zu laden.",
         "confirm": "Neu starten",
@@ -5099,7 +5109,16 @@
     "openclawConfig": "Konfiguration",
     "memory": "Memory",
     "webUi": "Web UI",
-    "viewUsage": "Nutzung dieser App ansehen"
+    "viewUsage": "Nutzung dieser App ansehen",
+    "desktopApp": {
+      "restartApp": "App neu starten",
+      "restarted": "{{name}} wurde neu gestartet",
+      "restartFailed": "{{name}} konnte nicht neu gestartet werden: {{error}}",
+      "confirmRestartTitle": "{{name}} neu starten?",
+      "confirmRestartMessage": "Das Schließen von {{name}} unterbricht laufende Aufgaben. Jetzt fortfahren und neu starten?",
+      "confirmRestart": "Neu starten",
+      "dontAskAgain": "Nicht erneut fragen"
+    }
   },
   "mode": {
     "tabsLabel": "Verbindungsmodus",

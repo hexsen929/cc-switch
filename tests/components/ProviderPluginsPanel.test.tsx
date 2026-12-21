@@ -8,6 +8,7 @@ import type {
   ProviderPluginBundle,
   ProviderPluginRegistry,
 } from "@/lib/api/providerPlugins";
+import type { Provider } from "@/types";
 import { ProviderPluginsPanel } from "@/components/proxy/ProviderPluginsPanel";
 
 const mocks = vi.hoisted(() => ({
@@ -82,7 +83,7 @@ beforeAll(async () => {
   });
 });
 
-const card = {
+const card: Provider = {
   id: "card-1",
   name: "Example account",
   settingsConfig: {},
@@ -138,6 +139,7 @@ function renderPanel() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  card.settingsConfig = {};
   const registry: ProviderPluginRegistry = { plugins: {} };
   mocks.getRegistry.mockResolvedValue(registry);
   mocks.install.mockImplementation(async (bundle) => ({
@@ -224,7 +226,7 @@ describe("Provider plugin lifecycle UI", () => {
     );
   });
 
-  it("discovers auth methods, opens the URL, and saves returned credentials without showing them", async () => {
+  it("discovers auth methods, saves the Provider mapping, and finishes OAuth without returning tokens to the UI", async () => {
     const registry: ProviderPluginRegistry = {
       plugins: { "example-provider": installedPlugin },
     };
@@ -238,10 +240,7 @@ describe("Provider plugin lifecycle UI", () => {
       })
       .mockResolvedValueOnce({
         authenticated: true,
-        accountCredentials: {
-          accessToken: "private-access-token",
-          refreshToken: "private-refresh-token",
-        },
+        account: "card-1",
       });
     renderPanel();
     await screen.findByText("Example Provider · 1.0.0");
@@ -264,9 +263,11 @@ describe("Provider plugin lifecycle UI", () => {
       }),
     );
     await screen.findByRole("combobox", { name: "Provider in plugin" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Save plugin Provider selection" }),
-    );
+    const saveProviderButton = screen.getByRole("button", {
+      name: "Save plugin Provider selection",
+    });
+    await waitFor(() => expect(saveProviderButton).toBeEnabled());
+    fireEvent.click(saveProviderButton);
     await waitFor(() => expect(mocks.bindAccountProvider).toHaveBeenCalled());
     expect(screen.getByTestId("provider-plugin-auth-method")).toHaveTextContent(
       "Browser authorization",
@@ -289,20 +290,8 @@ describe("Provider plugin lifecycle UI", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Finish sign-in and save account" }),
     );
-    await waitFor(() =>
-      expect(mocks.saveAccountSettings).toHaveBeenCalledWith(
-        "claude",
-        "card-1",
-        "example-provider",
-        {
-          accessToken: "private-access-token",
-          refreshToken: "private-refresh-token",
-        },
-        true,
-      ),
-    );
-    expect(screen.queryByText("private-access-token")).not.toBeInTheDocument();
-    expect(screen.queryByText("private-refresh-token")).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.runHook).toHaveBeenCalledTimes(2));
+    expect(mocks.saveAccountSettings).not.toHaveBeenCalled();
   });
 
   it("stores the selected OpenCode Provider association with its capability list", async () => {

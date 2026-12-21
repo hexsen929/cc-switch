@@ -576,7 +576,8 @@
       "sharedInstructions": "Paylaşılan Agent talimatları",
       "sharedInstructionsHelp": "Talimatları kendi dosyanızda saklayın. CC Switch, yönettiği bloğu her Agent'a eşitler ve hedef dosyalardaki mevcut içeriği korur.",
       "sharedInstructionsFile": "Kaynak dosya",
-      "sharedInstructionsPathHint": "Mutlak bir yol veya ~/path/to/AGENTS.md girin. Boş bırakırsanız CC Switch'in yönettiği bloklar kaldırılır."
+      "sharedInstructionsPathHint": "Mutlak bir yol veya ~/path/to/AGENTS.md girin. Boş bırakırsanız CC Switch'in yönettiği bloklar kaldırılır.",
+      "confirmDesktopRestartHelp": "Devre dışı bırakıldığında, bildirimlerde \"Uygulamayı yeniden başlat\"a tıklamak onay penceresini atlar ve çalışan masaüstü uygulamasını hemen yeniden başlatır."
     },
     "tabGeneral": "Genel",
     "tabAuth": "Kimlik doğrulama",
@@ -1032,6 +1033,7 @@
     "silentStartupDescription": "Ana pencereyi göstermeden arka plan modunda başlat",
     "autoLaunchFailed": "Otomatik başlatma ayarlanamadı",
     "minimizeToTray": "Kapatıldığında tepsiye küçült",
+    "confirmDesktopRestart": "Masaüstü uygulamalarını yeniden başlatmadan önce onayla",
     "minimizeToTrayDescription": "İşaretlendiğinde kapat düğmesine basıldığında sistem tepsisinde gizlenir, aksi halde uygulama doğrudan çıkar.",
     "useAppWindowControls": "Uygulama düzeyinde pencere kontrollerini etkinleştir",
     "useAppWindowControlsDescription": "Uygulama başlığındaki yerleşik küçültme, büyütme/geri yükleme ve kapatma düğmelerini kullanın.",
@@ -1908,6 +1910,8 @@
     "billingMultiplier": "Sağlayıcı maliyet çarpanı",
     "billingMultiplierHelp": "Bu sağlayıcıdaki her modelin referans fiyatı, yerel yönlendirmeden geçen isteklerin maliyetini tahmin etmek için bu değerle çarpılır. 0.5 yarı fiyat demektir; 1× için boş bırakın. Yalnızca sonraki istekleri etkiler; doğrudan modda (yönlendirme kapalı) oturum kayıtlarından içe aktarılan kullanım yine 1× olarak sayılır.",
     "billingMultiplierInvalid": "0 ile 1000 arasında bir sayı girin veya 1× için boş bırakın.",
+    "peakPricing": "DeepSeek yoğun saat fiyatı",
+    "peakPricingHelp": "Bu sağlayıcı DeepSeek modelleri için yoğun ve sakin saatlerde ayrı fiyat uyguluyorsa açın; yoğun saat fiyatı sakin saat fiyatının 2 katıdır. DeepSeek'in kendi yoğun saatleri Pekin saatiyle pazartesi–cuma 9:00–12:00 ve 14:00–18:00'dir, Çin resmî tatilleri hariçtir; farklı saatler kullandığı bilinen sağlayıcılar kendi saatlerine göre hesaplanır. Hem doğrudan hem yönlendirme modunda geçerlidir ve yalnızca sonraki istekleri etkiler. DeepSeek, OpenCode Go ve Ollama Cloud gibi bu şekilde ücretlendirdiği doğrulanan sağlayıcılarda varsayılan olarak açıktır.",
     "nativeConfig": {
       "title": "Yapılandırma dosyası {{path}} (yalnızca bu sağlayıcı)",
       "hint": "Dosyanın yalnızca bu sağlayıcıya ait bölümünü uygulamanın kendi biçiminde gösterir ve kaydeder. Varsayılan model gibi genel ayarlar burada yer almaz. Buraya yazılan yorumlar kaydedilmez.",
@@ -2610,6 +2614,7 @@
       "codingPlan": "Kodlama Planı",
       "agentPlan": "Ajan Planı",
       "tokenPlan": "Token Planı",
+      "tokenPass": "Token Pass",
       "enterpriseLite": "Kurumsal Lite",
       "enterprisePro": "Kurumsal Pro",
       "stepPlan": "Adım Planı",
@@ -2775,6 +2780,10 @@
     "longContext": "Uzun bağlam",
     "longContextRate": "Girdi ve önbellek ×2, çıktı ×1,5",
     "longContextHint": "Bu isteğin girdisi (önbellek dahil) 272K token'ı aştığı için uzun bağlam fiyatıyla hesaplandı",
+    "peakPrice": "Yoğun saat fiyatı",
+    "offPeakPrice": "Sakin saat fiyatı",
+    "pricePeriod": "Fiyat dönemi",
+    "peakPriceHint": "Yoğun saat fiyatı sakin saat fiyatının 2 katıdır; isteğin başladığı saat esas alınır",
     "requestDetail": "Talep Detayı",
     "requestNotFound": "İstek bulunamadı",
     "requestLoadFailed": "İstek ayrıntıları yüklenemedi",
@@ -4209,6 +4218,7 @@
         "daemon": "CLI: kodeksi yeniden açmak yeterli değil; arka plan arka plan programının yeniden başlatılması gerekiyor.",
         "others": "Masaüstü uygulaması: tamamen çıkın ve yeniden açın (macOS'de ⌘Q; pencereyi kapatmak yeterli değildir). Editör uzantıları: editör penceresini yeniden açın.",
         "restart": "Codex arka plan programını yeniden başlatın",
+        "restartDesktop": "Codex masaüstünü yeniden başlat",
         "confirmTitle": "Codex arka plan programı yeniden başlatılsın mı?",
         "confirmMessage": "Terminallerinizdeki her kodeks oturumu bu arka plan programını paylaşır, dolayısıyla yürütülen görevler kesintiye uğrayacaktır. Mevcut hesabı ve model listesini yüklemek için kodeksi daha sonra yeniden açın.",
         "confirm": "Yeniden başlat",
@@ -5012,7 +5022,16 @@
     "openclawConfig": "Yapılandırma",
     "memory": "Bellek",
     "webUi": "Web kullanıcı arayüzü",
-    "viewUsage": "Bu uygulamanın kullanımını görüntüle"
+    "viewUsage": "Bu uygulamanın kullanımını görüntüle",
+    "desktopApp": {
+      "restartApp": "Uygulamayı yeniden başlat",
+      "restarted": "{{name}} yeniden başlatıldı",
+      "restartFailed": "{{name}} yeniden başlatılamadı: {{error}}",
+      "confirmRestartTitle": "{{name}} yeniden başlatılsın mı?",
+      "confirmRestartMessage": "{{name}} kapatıldığında çalışan görevler kesintiye uğrar. Şimdi devam edip yeniden başlatılsın mı?",
+      "confirmRestart": "Yeniden başlat",
+      "dontAskAgain": "Tekrar sorma"
+    }
   },
   "mode": {
     "tabsLabel": "Bağlantı modu",
