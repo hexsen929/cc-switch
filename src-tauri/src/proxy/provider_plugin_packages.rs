@@ -203,7 +203,7 @@ async fn install_npm_package(
         .arg(install_dir)
         .args(["--save-exact", "--no-audit", "--no-fund", package])
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", effective_path(node))
         .env("HOME", home)
         .env("NPM_CONFIG_USERCONFIG", home.join("npmrc"))
         .env("NPM_CONFIG_REGISTRY", NPM_REGISTRY_ORIGIN)
@@ -244,7 +244,7 @@ async fn install_bun_package(
         .current_dir(install_dir)
         .args(["add", package])
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", effective_path(bun))
         .env("HOME", home)
         .env("BUN_CONFIG_REGISTRY", NPM_REGISTRY_ORIGIN)
         .stdin(Stdio::null())
@@ -305,6 +305,17 @@ async fn resolve_node_20() -> Result<PathBuf, String> {
         }
     }
     Err("OpenCode Provider packages require Node.js 20 or later".into())
+}
+
+fn effective_path(runtime_program: &Path) -> OsString {
+    let mut paths = Vec::new();
+    if let Some(parent) = runtime_program.parent().filter(|parent| parent.is_dir()) {
+        paths.push(parent.to_path_buf());
+    }
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
 async fn prepare_package(
@@ -423,7 +434,7 @@ pub async fn prepare_runtime(
         return Ok(ProviderPluginLaunchSpec {
             program,
             args: vec![host.into_os_string()],
-            env: isolated_runtime_env(&data),
+            env: isolated_runtime_env(&data, &program),
             init,
             fingerprint: plugin.content_sha256.clone(),
         });
@@ -440,17 +451,15 @@ pub async fn prepare_runtime(
                 .join("provider-plugins")
                 .join(plugin_id)
                 .join("data"),
+            Path::new(&runtime.command),
         ),
         init: Value::Null,
         fingerprint: plugin.content_sha256.clone(),
     })
 }
 
-fn isolated_runtime_env(home: &Path) -> Vec<(OsString, OsString)> {
-    let mut env = vec![(
-        OsString::from("PATH"),
-        std::env::var_os("PATH").unwrap_or_default(),
-    )];
+fn isolated_runtime_env(home: &Path, runtime_program: &Path) -> Vec<(OsString, OsString)> {
+    let mut env = vec![(OsString::from("PATH"), effective_path(runtime_program))];
     #[cfg(windows)]
     {
         env.push((OsString::from("USERPROFILE"), home.as_os_str().into()));
@@ -508,7 +517,12 @@ mod tests {
     fn package_source_requires_a_pinned_npm_version_or_absolute_path() {
         assert!(valid_package_source("@example/provider@1.2.3"));
         assert!(valid_package_source("open-code-provider@0.9.1"));
-        assert!(valid_package_source("/Users/example/provider-package"));
+        let local_path = if cfg!(windows) {
+            r"C:\provider-package"
+        } else {
+            "/Users/example/provider-package"
+        };
+        assert!(valid_package_source(local_path));
         assert!(!valid_package_source("@example/provider"));
         assert!(!valid_package_source("open-code-provider@^1.2.3"));
         assert!(!valid_package_source("https://example.test/provider.tgz"));

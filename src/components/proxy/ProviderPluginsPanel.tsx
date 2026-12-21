@@ -269,7 +269,7 @@ export function ProviderPluginsPanel() {
           runtimeProvider.capabilities?.includes(item),
         )
       : declaredCapabilities;
-  const manualCapabilities = selectedPlugin?.bundle.manifest.runtime
+  const manualCapabilities = selectedPlugin?.bundle.manifest.runtime?.package
     ? availableCapabilities.filter((item) => item !== "transport")
     : availableCapabilities;
   const activeCapability = manualCapabilities.includes(capability)
@@ -667,7 +667,9 @@ export function ProviderPluginsPanel() {
       !providerId ||
       !bindingPermissionsConfirmed ||
       !boundToPlugin ||
-      Boolean(selectedPlugin?.bundle.manifest.runtime && !runtimeProviderId)
+      Boolean(
+        selectedPlugin?.bundle.manifest.runtime?.package && !runtimeProviderId,
+      )
     )
       return;
     const generation = selectionGeneration.current;
@@ -1192,7 +1194,7 @@ export function ProviderPluginsPanel() {
           >
             {t("providerPlugins.bind")}
           </Button>
-          {selectedPlugin?.bundle.manifest.runtime && (
+          {selectedPlugin?.bundle.manifest.runtime?.package && (
             <Button
               variant="neutral"
               disabled={operationBusy}
@@ -1274,7 +1276,8 @@ export function ProviderPluginsPanel() {
               !bindingPermissionsConfirmed ||
               !runtimeSelectionSaved ||
               Boolean(
-                selectedPlugin?.bundle.manifest.runtime && !runtimeProviderId,
+                selectedPlugin?.bundle.manifest.runtime?.package &&
+                  !runtimeProviderId,
               )
             }
             onClick={() => void createCard()}
@@ -1366,7 +1369,8 @@ export function ProviderPluginsPanel() {
                 !bindingPermissionsConfirmed ||
                 !runtimeSelectionSaved ||
                 Boolean(
-                  selectedPlugin?.bundle.manifest.runtime && !runtimeProviderId,
+                  selectedPlugin?.bundle.manifest.runtime?.package &&
+                    !runtimeProviderId,
                 )
               }
               onClick={() => void startLogin()}

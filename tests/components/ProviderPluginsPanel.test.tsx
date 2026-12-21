@@ -206,7 +206,7 @@ describe("Provider plugin lifecycle UI", () => {
       source: "@example/opencode-provider-example@1.0.0",
       runtime: "node",
     });
-    expect(bundle.manifest.permissions.networkOrigins).toContain(
+    expect(bundle.manifest.permissions?.networkOrigins).toContain(
       "https://registry.npmjs.org",
     );
   });
