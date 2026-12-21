@@ -69,9 +69,33 @@ pub struct ProviderPluginPermissions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderPluginRuntime {
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<ProviderPluginPackage>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderPluginEngine {
+    #[default]
+    Node,
+    Bun,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderPluginPackage {
+    /// npm package spec or an absolute local package directory/entry file.
+    pub source: String,
+    #[serde(default)]
+    pub runtime: ProviderPluginEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default = "empty_plugin_settings")]
+    pub options: serde_json::Value,
 }
 
 /// Static metadata and permissions requested by a Provider plugin package.
@@ -154,6 +178,8 @@ pub struct InstalledProviderPlugin {
     pub settings_config: serde_json::Value,
     /// SHA-256 of canonical serialized bundle bytes at installation time.
     pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_bundle: Option<ProviderPluginBundle>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -414,7 +440,31 @@ impl ProviderPluginManifest {
             return Err(ProviderPluginError::NoCapabilities);
         }
         if let Some(runtime) = &self.runtime {
-            if runtime.command.trim().is_empty()
+            if let Some(package) = &runtime.package {
+                if !runtime.command.is_empty()
+                    || !runtime.args.is_empty()
+                    || !crate::proxy::provider_plugin_packages::valid_package_source(
+                        &package.source,
+                    )
+                    || !package.options.is_object()
+                    || serde_json::to_vec(&package.options)
+                        .is_ok_and(|bytes| bytes.len() > 64 * 1024)
+                    || package.provider_id.as_ref().is_some_and(|id| {
+                        id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+                    })
+                {
+                    return Err(ProviderPluginError::InvalidMetadata);
+                }
+                if !std::path::Path::new(&package.source).is_absolute()
+                    && !self
+                        .permissions
+                        .network_origins
+                        .iter()
+                        .any(|origin| origin == "https://registry.npmjs.org")
+                {
+                    return Err(ProviderPluginError::InvalidNetworkOrigin);
+                }
+            } else if runtime.command.trim().is_empty()
                 || runtime.command.len() > 4096
                 || runtime.command.chars().any(char::is_control)
                 || !std::path::Path::new(&runtime.command).is_absolute()
@@ -624,6 +674,7 @@ impl ProviderPluginRegistry {
                 granted_permissions: ProviderPluginPermissions::default(),
                 settings_config: serde_json::json!({}),
                 content_sha256,
+                previous_bundle: None,
             },
         );
         Ok(())
@@ -672,6 +723,7 @@ impl ProviderPluginRegistry {
                 .collect(),
         };
         let content_sha256 = bundle.content_sha256()?;
+        let previous_bundle = Some(old.bundle.clone());
         self.plugins.insert(
             id,
             InstalledProviderPlugin {
@@ -680,8 +732,67 @@ impl ProviderPluginRegistry {
                 granted_permissions,
                 settings_config,
                 content_sha256,
+                previous_bundle,
             },
         );
+        Ok(())
+    }
+
+    pub fn rollback(
+        &mut self,
+        id: &str,
+        permissions_confirmed: bool,
+    ) -> Result<(), ProviderPluginError> {
+        let current = self
+            .plugins
+            .get(id)
+            .ok_or(ProviderPluginError::NotInstalled)?;
+        let bundle = current
+            .previous_bundle
+            .clone()
+            .ok_or(ProviderPluginError::InvalidVersion)?;
+        bundle.validate()?;
+        let old_grants = &current.granted_permissions;
+        let requested = &bundle.manifest.permissions;
+        let permission_expansion = (requested.process_execution && !old_grants.process_execution)
+            || (requested.request_data_access && !old_grants.request_data_access)
+            || requested
+                .network_origins
+                .iter()
+                .any(|origin| !old_grants.network_origins.contains(origin))
+            || !requested.secret_scopes.is_subset(&old_grants.secret_scopes);
+        if permission_expansion && !permissions_confirmed {
+            return Err(ProviderPluginError::InvalidGrant);
+        }
+        let granted_permissions = if permissions_confirmed {
+            requested.clone()
+        } else {
+            ProviderPluginPermissions {
+                process_execution: old_grants.process_execution && requested.process_execution,
+                request_data_access: old_grants.request_data_access
+                    && requested.request_data_access,
+                network_origins: old_grants
+                    .network_origins
+                    .iter()
+                    .filter(|origin| requested.network_origins.contains(origin))
+                    .cloned()
+                    .collect(),
+                secret_scopes: old_grants
+                    .secret_scopes
+                    .intersection(&requested.secret_scopes)
+                    .copied()
+                    .collect(),
+            }
+        };
+        let restored = InstalledProviderPlugin {
+            content_sha256: bundle.content_sha256()?,
+            previous_bundle: Some(current.bundle.clone()),
+            bundle,
+            enabled: current.enabled,
+            granted_permissions,
+            settings_config: current.settings_config.clone(),
+        };
+        self.plugins.insert(id.to_owned(), restored);
         Ok(())
     }
 
@@ -1245,6 +1356,7 @@ mod tests {
                 "/usr/bin/provider-plugin-host".into()
             },
             args: vec!["--stdio".into()],
+            package: None,
         });
         plugin.manifest.permissions.process_execution = false;
         plugin.hooks.login = None;

@@ -1,4 +1,5 @@
 import type { AppId } from "@/lib/api";
+import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "@/types";
 import { claudePresetModelsUrl } from "@/config/claudeProviderPresets";
 import {
@@ -100,6 +101,28 @@ export async function fetchRoutingModels(
   const { meta } = p;
   const cfg = p.settingsConfig ?? {};
   const kind = meta?.providerType;
+  const pluginId = text(meta?.gatewayPluginId);
+  if (pluginId) {
+    const result = await invoke<unknown>("refresh_provider_plugin_models", {
+      app,
+      providerId: p.id,
+      pluginId,
+    });
+    if (!Array.isArray(result)) {
+      throw new Error("Provider plugin returned an invalid model catalog");
+    }
+    return result.flatMap((row) => {
+      if (!row || typeof row !== "object") return [];
+      const id = text((row as { id?: unknown }).id);
+      if (!id) return [];
+      const model: FetchedModel = { id, ownedBy: null };
+      const ownedBy =
+        text((row as { ownedBy?: unknown }).ownedBy) ||
+        text((row as { owned_by?: unknown }).owned_by);
+      if (ownedBy) model.ownedBy = ownedBy;
+      return [model];
+    });
+  }
   const account = (type: string) => resolveManagedAccountId(meta, type);
   const official = resolveCodexOfficialIdentity(app, p);
   // The unbound native login may belong to a different user than the managed default.

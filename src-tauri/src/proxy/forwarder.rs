@@ -747,6 +747,12 @@ impl RequestForwarder {
                 "Provider plugin transport requires a UTF-8 JSON request body".into(),
             )
         })?;
+        let package_runtime = plugin
+            .bundle
+            .manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.package.is_some());
         let provider_secret_scopes = provider
             .meta
             .as_ref()
@@ -761,16 +767,18 @@ impl RequestForwarder {
                 "Provider plugin {plugin_id} has not been granted access to full model requests"
             )));
         }
-        let account_access_granted = plugin
-            .granted_permissions
-            .secret_scopes
-            .contains(&ProviderPluginSecretScope::PluginAccounts)
+        let account_access_granted = !package_runtime
+            && plugin
+                .granted_permissions
+                .secret_scopes
+                .contains(&ProviderPluginSecretScope::PluginAccounts)
             && provider_secret_scopes
                 .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginAccounts));
-        let settings_access_granted = plugin
-            .granted_permissions
-            .secret_scopes
-            .contains(&ProviderPluginSecretScope::PluginSettings)
+        let settings_access_granted = !package_runtime
+            && plugin
+                .granted_permissions
+                .secret_scopes
+                .contains(&ProviderPluginSecretScope::PluginSettings)
             && provider_secret_scopes
                 .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginSettings));
         let mut request_headers = serde_json::Map::new();
@@ -790,12 +798,61 @@ impl RequestForwarder {
             "providerId": provider.id,
             "providerName": provider.name,
             "model": self.last_outbound_model(),
+            "session": self.session_id,
             "method": method.as_str(),
             "url": url,
             "headers": request_headers,
-            "body": request_body,
+            "body": if plugin.bundle.manifest.runtime.as_ref().is_some_and(|runtime| runtime.package.is_some()) { Value::Null } else { Value::String(request_body.clone()) },
         });
-        if account_access_granted {
+        if package_runtime {
+            let default_base = plugin.bundle.manifest.base_url.as_deref().ok_or_else(|| {
+                ProxyError::ConfigError(format!("Provider plugin {plugin_id} has no base URL"))
+            })?;
+            let parsed_base = url::Url::parse(default_base).map_err(|_| {
+                ProxyError::ConfigError(format!(
+                    "Provider plugin {plugin_id} has an invalid base URL"
+                ))
+            })?;
+            let parsed_request = url::Url::parse(url).map_err(|_| {
+                ProxyError::ConfigError("Provider plugin request URL could not be parsed".into())
+            })?;
+            let base_path = parsed_base.path().trim_end_matches('/');
+            let request_path = parsed_request.path();
+            let suffix = if !base_path.is_empty() && request_path.starts_with(base_path) {
+                request_path[base_path.len()..].trim_start_matches('/')
+            } else {
+                request_path.trim_start_matches('/')
+            };
+            let mut relative = suffix.to_owned();
+            if let Some(query) = parsed_request.query() {
+                relative.push('?');
+                relative.push_str(query);
+            }
+            input["defaultBaseURL"] = Value::String(default_base.to_owned());
+            input["url"] = Value::String(relative);
+        }
+        if plugin
+            .bundle
+            .manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.package.is_some())
+        {
+            input["account"] = provider
+                .settings_config
+                .get("pluginAccountId")
+                .cloned()
+                .unwrap_or_else(|| Value::String(provider.id.clone()));
+            input["provider"] = provider
+                .settings_config
+                .get("pluginProviderId")
+                .cloned()
+                .ok_or_else(|| {
+                    ProxyError::ConfigError(format!(
+                        "Provider plugin {plugin_id} has no selected OpenCode Provider"
+                    ))
+                })?;
+        } else if account_access_granted {
             input["accountCredentials"] = provider.settings_config.clone();
         }
         if settings_access_granted {
@@ -804,19 +861,21 @@ impl RequestForwarder {
         if plugin.bundle.manifest.runtime.is_some() {
             let host = super::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
                 .host_for(plugin_id, plugin)
+                .await
                 .map_err(|error| {
                     ProxyError::ForwardFailed(format!(
                         "Provider plugin runtime could not start: {error}"
                     ))
                 })?;
-            let (status, headers, stream) =
-                host.stream("provider.fetch", input)
+            let rpc_response = if package_runtime {
+                host.stream_with_body("provider.fetch", input, request_body.as_bytes())
                     .await
-                    .map_err(|error| {
-                        ProxyError::ForwardFailed(format!(
-                            "Provider plugin transport failed: {error}"
-                        ))
-                    })?;
+            } else {
+                host.stream("provider.fetch", input).await
+            };
+            let (status, headers, stream) = rpc_response.map_err(|error| {
+                ProxyError::ForwardFailed(format!("Provider plugin transport failed: {error}"))
+            })?;
             let status = http::StatusCode::from_u16(status).map_err(|_| {
                 ProxyError::ForwardFailed("Provider plugin returned an invalid HTTP status".into())
             })?;

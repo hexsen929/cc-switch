@@ -1,0 +1,413 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createInstance } from "i18next";
+import { I18nextProvider, initReactI18next } from "react-i18next";
+import en from "@/i18n/locales/en.json";
+import type {
+  InstalledProviderPlugin,
+  ProviderPluginBundle,
+  ProviderPluginRegistry,
+} from "@/lib/api/providerPlugins";
+import { ProviderPluginsPanel } from "@/components/proxy/ProviderPluginsPanel";
+
+const mocks = vi.hoisted(() => ({
+  getRegistry: vi.fn(),
+  install: vi.fn(),
+  update: vi.fn(),
+  setEnabled: vi.fn(),
+  saveSettings: vi.fn(),
+  remove: vi.fn(),
+  rollback: vi.fn(),
+  runtimeInfo: vi.fn(),
+  bindAccountProvider: vi.fn(),
+  bind: vi.fn(),
+  createProviderCard: vi.fn(),
+  saveAccountSettings: vi.fn(),
+  runHook: vi.fn(),
+  refreshModels: vi.fn(),
+  refreshQuota: vi.fn(),
+  getAll: vi.fn(),
+  openExternal: vi.fn(),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}));
+
+vi.mock("@/lib/api/providerPlugins", () => ({
+  providerPluginsApi: {
+    getRegistry: mocks.getRegistry,
+    install: mocks.install,
+    update: mocks.update,
+    setEnabled: mocks.setEnabled,
+    saveSettings: mocks.saveSettings,
+    remove: mocks.remove,
+    rollback: mocks.rollback,
+    runtimeInfo: mocks.runtimeInfo,
+    bindAccountProvider: mocks.bindAccountProvider,
+    bind: mocks.bind,
+    createProviderCard: mocks.createProviderCard,
+    saveAccountSettings: mocks.saveAccountSettings,
+    runHook: mocks.runHook,
+    refreshModels: mocks.refreshModels,
+    refreshQuota: mocks.refreshQuota,
+  },
+}));
+vi.mock("@/lib/api/providers", () => ({
+  providersApi: { getAll: mocks.getAll },
+}));
+vi.mock("@/lib/api/settings", () => ({
+  settingsApi: { openExternal: mocks.openExternal },
+}));
+vi.mock("@/lib/toast", () => ({
+  toast: { error: mocks.toastError, success: mocks.toastSuccess },
+}));
+vi.mock("@/components/quota/useQuotaDisplay", () => ({
+  useQuotaDisplay: () => "left",
+}));
+vi.mock("@/components/SubscriptionQuotaFooter", () => ({
+  SubscriptionQuotaView: ({ quota }: { quota: { tool: string } }) => (
+    <div data-testid="plugin-quota">{quota.tool}</div>
+  ),
+}));
+vi.mock("@/components/settings/SettingsLayout", () => ({
+  SettingsSwitchRow: ({ label }: { label: string }) => <span>{label}</span>,
+}));
+
+const instance = createInstance();
+beforeAll(async () => {
+  await instance.use(initReactI18next).init({
+    lng: "en",
+    fallbackLng: "en",
+    resources: { en: { translation: en } },
+    interpolation: { escapeValue: false },
+  });
+});
+
+const card = {
+  id: "card-1",
+  name: "Example account",
+  settingsConfig: {},
+  meta: { gatewayPluginId: "example-provider" },
+};
+
+const installedPlugin = {
+  bundle: {
+    manifest: {
+      id: "example-provider",
+      name: "Example Provider",
+      version: "1.0.0",
+      api: "^1.0",
+      runtime: {
+        package: {
+          source: "@example/opencode-provider-example@1.0.0",
+          runtime: "node",
+          providerId: "example",
+        },
+      },
+      capabilities: ["login", "models", "transport", "quota"],
+      permissions: {
+        processExecution: true,
+        requestDataAccess: true,
+        networkOrigins: [
+          "https://api.example.test",
+          "https://registry.npmjs.org",
+        ],
+        secretScopes: ["pluginAccounts", "pluginSettings"],
+      },
+    },
+    hooks: {},
+  },
+  enabled: true,
+  grantedPermissions: {
+    processExecution: true,
+    requestDataAccess: true,
+    networkOrigins: ["https://api.example.test", "https://registry.npmjs.org"],
+    secretScopes: ["pluginAccounts", "pluginSettings"],
+  },
+  contentSha256: "abcdef0123456789",
+  settingsConfig: {},
+  previousVersion: null,
+} satisfies InstalledProviderPlugin;
+
+function renderPanel() {
+  return render(
+    <I18nextProvider i18n={instance}>
+      <ProviderPluginsPanel />
+    </I18nextProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  const registry: ProviderPluginRegistry = { plugins: {} };
+  mocks.getRegistry.mockResolvedValue(registry);
+  mocks.install.mockImplementation(async (bundle) => ({
+    plugins: {
+      [bundle.manifest.id]: { ...installedPlugin, bundle },
+    },
+  }));
+  mocks.update.mockResolvedValue(registry);
+  mocks.setEnabled.mockResolvedValue(registry);
+  mocks.saveSettings.mockResolvedValue(registry);
+  mocks.remove.mockResolvedValue(registry);
+  mocks.rollback.mockResolvedValue(registry);
+  mocks.runtimeInfo.mockResolvedValue({
+    protocolVersion: 1,
+    providers: [
+      {
+        id: "example",
+        name: "Example Provider",
+        methods: [
+          { type: "oauth", label: "Browser authorization", prompts: [] },
+        ],
+        accounts: [{ id: "account-1", authenticated: false }],
+      },
+    ],
+    runtime: { name: "node", nodeVersion: "v22" },
+  });
+  mocks.bindAccountProvider.mockResolvedValue(undefined);
+  mocks.bind.mockResolvedValue(undefined);
+  mocks.createProviderCard.mockResolvedValue("card-2");
+  mocks.saveAccountSettings.mockResolvedValue(undefined);
+  mocks.runHook.mockResolvedValue({
+    session: "session-1",
+    url: "https://auth.example.test/authorize",
+    method: "code",
+    instructions: "Authorize the plugin",
+  });
+  mocks.refreshModels.mockResolvedValue([]);
+  mocks.refreshQuota.mockResolvedValue(null);
+  mocks.getAll.mockResolvedValue({ "card-1": card });
+  mocks.openExternal.mockResolvedValue(undefined);
+});
+
+describe("Provider plugin lifecycle UI", () => {
+  it("reviews npm registry access and defaults the package runtime to Node.js", async () => {
+    renderPanel();
+    fireEvent.change(
+      screen.getByRole("textbox", {
+        name: "npm package or local directory/file",
+      }),
+      {
+        target: { value: "@example/opencode-provider-example@1.0.0" },
+      },
+    );
+    expect(
+      screen.getByRole("combobox", { name: "JavaScript runtime" }),
+    ).toHaveValue("node");
+    expect(screen.getByText(/registry\.npmjs\.org/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Install disabled" }));
+    await waitFor(() => expect(mocks.install).toHaveBeenCalledTimes(1));
+    const [bundle] = mocks.install.mock.calls[0] as [
+      ProviderPluginBundle,
+      boolean,
+    ];
+    expect(bundle.manifest.runtime?.package).toMatchObject({
+      source: "@example/opencode-provider-example@1.0.0",
+      runtime: "node",
+    });
+    expect(bundle.manifest.permissions.networkOrigins).toContain(
+      "https://registry.npmjs.org",
+    );
+  });
+
+  it("discovers auth methods, opens the URL, and saves returned credentials without showing them", async () => {
+    const registry: ProviderPluginRegistry = {
+      plugins: { "example-provider": installedPlugin },
+    };
+    mocks.getRegistry.mockResolvedValue(registry);
+    mocks.runHook
+      .mockResolvedValueOnce({
+        session: "session-1",
+        url: "https://auth.example.test/authorize",
+        method: "code",
+        instructions: "Paste the code",
+      })
+      .mockResolvedValueOnce({
+        authenticated: true,
+        accountCredentials: {
+          accessToken: "private-access-token",
+          refreshToken: "private-refresh-token",
+        },
+      });
+    renderPanel();
+    await screen.findByText("Example Provider · 1.0.0");
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "Provider plugin" }),
+      {
+        target: { value: "example-provider" },
+      },
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Apply binding to selected Provider",
+      }),
+    );
+    await waitFor(() => expect(mocks.bind).toHaveBeenCalled());
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Read plugin Providers and login methods",
+      }),
+    );
+    await screen.findByRole("combobox", { name: "Provider in plugin" });
+    expect(
+      screen.getByRole("combobox", { name: "Login method" }),
+    ).toHaveTextContent("Browser authorization");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start plugin sign-in" }),
+    );
+    await screen.findByText("Paste the code");
+    expect(mocks.openExternal).toHaveBeenCalledWith(
+      "https://auth.example.test/authorize",
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", {
+        name: "Paste the authorization code if requested",
+      }),
+      {
+        target: { value: "one-time-code" },
+      },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Finish sign-in and save account" }),
+    );
+    await waitFor(() =>
+      expect(mocks.saveAccountSettings).toHaveBeenCalledWith(
+        "claude",
+        "card-1",
+        "example-provider",
+        {
+          accessToken: "private-access-token",
+          refreshToken: "private-refresh-token",
+        },
+        true,
+      ),
+    );
+    expect(screen.queryByText("private-access-token")).not.toBeInTheDocument();
+    expect(screen.queryByText("private-refresh-token")).not.toBeInTheDocument();
+  });
+
+  it("stores the selected OpenCode Provider association with its capability list", async () => {
+    mocks.getRegistry.mockResolvedValue({
+      plugins: { "example-provider": installedPlugin },
+    });
+    renderPanel();
+    await screen.findByText("Example Provider · 1.0.0");
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "Provider plugin" }),
+      {
+        target: { value: "example-provider" },
+      },
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Read plugin Providers and login methods",
+      }),
+    );
+    await screen.findByRole("combobox", { name: "Provider in plugin" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save plugin Provider selection" }),
+    );
+    await waitFor(() =>
+      expect(mocks.bindAccountProvider).toHaveBeenCalledWith(
+        "claude",
+        "card-1",
+        "example-provider",
+        "example",
+      ),
+    );
+  });
+
+  it("pins an npm version during update and offers a rollback to the prior bundle", async () => {
+    const previousBundle = {
+      ...installedPlugin.bundle,
+      manifest: {
+        ...installedPlugin.bundle.manifest,
+        version: "0.9.0",
+      },
+    };
+    mocks.update.mockImplementation(async (bundle) => ({
+      plugins: {
+        "example-provider": {
+          ...installedPlugin,
+          bundle,
+          previousVersion: "0.9.0",
+          previousBundle,
+        },
+      },
+    }));
+    mocks.getRegistry.mockResolvedValue({
+      plugins: {
+        "example-provider": {
+          ...installedPlugin,
+          previousVersion: "0.9.0",
+          previousBundle,
+        },
+      },
+    });
+    renderPanel();
+    await screen.findByText("Example Provider · 1.0.0");
+    fireEvent.click(screen.getByRole("button", { name: "Edit and update" }));
+    expect(
+      screen.getByRole("textbox", {
+        name: "npm package or local directory/file",
+      }),
+    ).toHaveValue("@example/opencode-provider-example@1.0.1");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Update plugin" }));
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+    const [bundle] = mocks.update.mock.calls[0] as [
+      ProviderPluginBundle,
+      boolean,
+    ];
+    expect(bundle.manifest.version).toBe("1.0.1");
+    expect(bundle.manifest.runtime?.package?.source).toBe(
+      "@example/opencode-provider-example@1.0.1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Roll back to 0.9.0" }));
+    await waitFor(() =>
+      expect(mocks.rollback).toHaveBeenCalledWith("example-provider", false),
+    );
+  });
+
+  it("requires a separate grant when rollback restores a requested permission", async () => {
+    mocks.getRegistry.mockResolvedValue({
+      plugins: {
+        "example-provider": {
+          ...installedPlugin,
+          previousVersion: "0.9.0",
+          previousBundle: {
+            ...installedPlugin.bundle,
+            manifest: {
+              ...installedPlugin.bundle.manifest,
+              version: "0.9.0",
+              permissions: {
+                ...installedPlugin.bundle.manifest.permissions,
+                networkOrigins: [
+                  ...installedPlugin.bundle.manifest.permissions.networkOrigins,
+                  "https://legacy.example.test",
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+    renderPanel();
+    await screen.findByText("Example Provider · 1.0.0");
+    const rollback = screen.getByRole("button", {
+      name: "Roll back to 0.9.0",
+    });
+    expect(rollback).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "This rollback requests these permissions. Review and approve them to continue.",
+      }),
+    );
+    fireEvent.click(rollback);
+    await waitFor(() =>
+      expect(mocks.rollback).toHaveBeenCalledWith("example-provider", true),
+    );
+  });
+});

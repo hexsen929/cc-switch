@@ -85,7 +85,7 @@ pub async fn create_provider_plugin_card(
     state: tauri::State<'_, AppState>,
     app: String,
     plugin_id: String,
-    account_settings: serde_json::Value,
+    mut account_settings: serde_json::Value,
     permissions_confirmed: bool,
 ) -> Result<String, String> {
     let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
@@ -119,12 +119,35 @@ pub async fn create_provider_plugin_card(
         return Err("Review and approve the plugin's access to these account settings".into());
     }
     let provider_id = format!("plugin-{plugin_id}-{}", uuid::Uuid::new_v4().simple());
+    if plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+    {
+        account_settings["pluginAccountId"] = serde_json::Value::String(provider_id.clone());
+    }
     let mut provider = Provider::with_id(
         provider_id.clone(),
         plugin.bundle.manifest.name.clone(),
         account_settings,
         None,
     );
+    if let Some(provider_id) = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .and_then(|runtime| runtime.package.as_ref())
+        .and_then(|package| package.provider_id.as_ref())
+    {
+        provider.settings_config["pluginProviderId"] =
+            serde_json::Value::String(provider_id.clone());
+    }
+    provider.settings_config["pluginCapabilities"] =
+        serde_json::to_value(&plugin.bundle.manifest.capabilities)
+            .map_err(|error| error.to_string())?;
     let mut meta = provider.meta.take().unwrap_or_default();
     meta.gateway_plugin_id = Some(plugin_id);
     meta.gateway_plugin_secret_scopes = if permissions_confirmed {
@@ -162,6 +185,15 @@ pub async fn save_provider_plugin_account_settings(
         .get(&plugin_id)
         .filter(|plugin| plugin.enabled)
         .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
+    let package_runtime = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some());
+    if package_runtime {
+        return Err("OpenCode package credentials are stored by the private plugin runtime".into());
+    }
     if !plugin
         .bundle
         .manifest
@@ -196,6 +228,93 @@ pub async fn save_provider_plugin_account_settings(
         return Err("This Provider card has not granted plugin account access".into());
     }
     provider.settings_config = account_settings;
+    state
+        .db
+        .save_provider(&app_type, &provider)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn bind_provider_plugin_account(
+    state: tauri::State<'_, AppState>,
+    app: String,
+    provider_id: String,
+    plugin_id: String,
+    plugin_provider_id: String,
+    plugin_account_id: Option<String>,
+) -> Result<(), String> {
+    if plugin_provider_id.trim().is_empty()
+        || plugin_provider_id.len() > 128
+        || plugin_provider_id.chars().any(char::is_control)
+    {
+        return Err("OpenCode Provider id is invalid".into());
+    }
+    let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&plugin_id)
+        .filter(|plugin| plugin.enabled)
+        .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
+    if !plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+    {
+        return Err("OpenCode Provider account selection requires a package runtime".into());
+    }
+    let mut provider = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Provider card not found".to_owned())?;
+    if provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        != Some(plugin_id.as_str())
+    {
+        return Err("Provider card is not bound to this plugin".into());
+    }
+    let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+        .host_for(&plugin_id, plugin)
+        .await
+        .map_err(|error| error.to_string())?;
+    let runtime_info = host
+        .call("provider.providers", serde_json::json!({}))
+        .await
+        .map_err(|error| error.to_string())?;
+    if !runtime_info
+        .get("providers")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|providers| {
+            providers.iter().any(|provider| {
+                provider.get("id").and_then(serde_json::Value::as_str)
+                    == Some(plugin_provider_id.as_str())
+            })
+        })
+    {
+        return Err("OpenCode Provider id was not discovered in this package".into());
+    }
+    let account_id = plugin_account_id.unwrap_or_else(|| provider.id.clone());
+    if account_id != provider.id
+        && !runtime_provider_accounts_include(&runtime_info, &plugin_provider_id, &account_id)
+    {
+        return Err("Selected private account is not available for this OpenCode Provider".into());
+    }
+    provider.settings_config["pluginProviderId"] = serde_json::Value::String(plugin_provider_id);
+    provider.settings_config["pluginAccountId"] = serde_json::Value::String(account_id);
+    provider.settings_config["pluginCapabilities"] =
+        serde_json::to_value(&plugin.bundle.manifest.capabilities)
+            .map_err(|error| error.to_string())?;
+    let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+    manager.invalidate(&plugin_id);
+    manager.activate(&plugin_id, plugin.content_sha256.clone());
     state
         .db
         .save_provider(&app_type, &provider)
@@ -263,8 +382,15 @@ pub async fn set_provider_plugin_enabled(
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
-    if !enabled {
-        crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+    if enabled {
+        let plugin = registry
+            .plugins
+            .get(&id)
+            .ok_or_else(|| "Provider plugin is not installed".to_owned())?;
+        manager.activate(&id, plugin.content_sha256.clone());
+    } else {
+        manager.invalidate(&id);
     }
     Ok(registry)
 }
@@ -297,6 +423,12 @@ pub async fn save_provider_plugin_settings(
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
+    let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+    manager.invalidate(&id);
+    if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
+    {
+        manager.activate(&id, registry.plugins[&id].content_sha256.clone());
+    }
     Ok(registry)
 }
 
@@ -328,6 +460,37 @@ pub async fn update_provider_plugin(
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
     crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+    if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
+    {
+        manager.activate(&id, registry.plugins[&id].content_sha256.clone());
+    }
+    Ok(registry)
+}
+
+#[tauri::command]
+pub async fn rollback_provider_plugin(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    permissions_confirmed: bool,
+) -> Result<ProviderPluginRegistry, String> {
+    let mut registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    registry
+        .rollback(&id, permissions_confirmed)
+        .map_err(|error| error.to_string())?;
+    state
+        .db
+        .set_provider_plugin_registry(&registry)
+        .map_err(|error| error.to_string())?;
+    let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+    manager.invalidate(&id);
+    if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
+    {
+        manager.activate(&id, registry.plugins[&id].content_sha256.clone());
+    }
     Ok(registry)
 }
 
@@ -388,14 +551,38 @@ pub async fn invoke_provider_plugin_hook(
         }
         input["providerId"] = serde_json::Value::String(provider.id.clone());
         input["providerName"] = serde_json::Value::String(provider.name.clone());
+        if plugin
+            .bundle
+            .manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.package.is_some())
+        {
+            let runtime_provider = provider
+                .settings_config
+                .get("pluginProviderId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Select an OpenCode Provider for this account card".to_owned())?;
+            input["account"] = provider
+                .settings_config
+                .get("pluginAccountId")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::String(provider.id.clone()));
+            input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+        }
         let granted_scopes = provider
             .meta
             .as_ref()
             .map(|meta| &meta.gateway_plugin_secret_scopes);
-        if plugin
-            .granted_permissions
-            .secret_scopes
-            .contains(&crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts)
+        if !plugin
+            .bundle
+            .manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.package.is_some())
+            && plugin.granted_permissions.secret_scopes.contains(
+                &crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts,
+            )
             && granted_scopes.is_some_and(|scopes| {
                 scopes.contains(
                     &crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts,
@@ -405,14 +592,79 @@ pub async fn invoke_provider_plugin_hook(
             input["accountCredentials"] = provider.settings_config.clone();
         }
     }
-    if plugin
-        .granted_permissions
-        .secret_scopes
-        .contains(&crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginSettings)
+    if !plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+        && plugin
+            .granted_permissions
+            .secret_scopes
+            .contains(&crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginSettings)
     {
         input["pluginSettings"] = plugin.settings_config.clone();
     }
-    invoke_plugin_lifecycle(plugin, capability, input).await
+    let Some(app) = app else {
+        return Err("Provider app is required".into());
+    };
+    let Some(provider_id) = provider_id else {
+        return Err("Provider card is required".into());
+    };
+    let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
+    let mut provider = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Provider not found".to_owned())?;
+    if provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        != Some(id.as_str())
+    {
+        return Err("Provider card is not bound to this plugin".into());
+    }
+    let package_runtime = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some());
+    if package_runtime {
+        let runtime_provider = provider
+            .settings_config
+            .get("pluginProviderId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "Select an OpenCode Provider for this account card".to_owned())?;
+        input["account"] = provider
+            .settings_config
+            .get("pluginAccountId")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::String(provider.id.clone()));
+        input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+    }
+    let operation = input
+        .get("operation")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let result = invoke_plugin_lifecycle(plugin.clone(), capability, input).await?;
+    if package_runtime && capability == ProviderPluginCapability::Login {
+        match operation {
+            "callback" | "apiKey" | "import" | "refresh" => {
+                provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(true)
+            }
+            "logout" => {
+                provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(false)
+            }
+            _ => return Ok(result),
+        }
+        state
+            .db
+            .save_provider(&app_type, &provider)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(result)
 }
 
 async fn invoke_plugin_lifecycle(
@@ -429,6 +681,8 @@ async fn invoke_plugin_lifecycle(
                     Some("import") => "provider.import",
                     Some("logout") => "provider.logout",
                     Some("refresh") => "provider.refresh",
+                    Some("checkin") => "provider.checkin",
+                    Some("keepAlive") => "provider.keepAlive",
                     Some("cancel") => "provider.cancel",
                     _ => "provider.authorize",
                 }
@@ -439,7 +693,11 @@ async fn invoke_plugin_lifecycle(
         };
         let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
             .host_for(&plugin.bundle.manifest.id, &plugin)
+            .await
             .map_err(|error| error.to_string())?;
+        if capability == ProviderPluginCapability::Transport {
+            return Err("Streaming transport is only called by the gateway".into());
+        }
         return host
             .call(method, input)
             .await
@@ -456,6 +714,41 @@ async fn invoke_plugin_lifecycle(
     })
     .await
     .map_err(|error| format!("Provider plugin worker failed: {error}"))?
+}
+
+fn plugin_package_provider_id(bundle: &ProviderPluginBundle) -> Option<String> {
+    bundle
+        .manifest
+        .runtime
+        .as_ref()?
+        .package
+        .as_ref()?
+        .provider_id
+        .clone()
+}
+
+#[tauri::command]
+pub async fn get_provider_plugin_runtime_info(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&id)
+        .filter(|plugin| plugin.enabled)
+        .cloned()
+        .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
+    let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+        .host_for(&id, &plugin)
+        .await
+        .map_err(|error| error.to_string())?;
+    host.call("provider.providers", serde_json::json!({}))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn normalize_plugin_quota(
@@ -499,14 +792,40 @@ fn plugin_hook_input(
         "providerId": provider.id,
         "providerName": provider.name,
     });
+    if plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+    {
+        input["account"] = provider
+            .settings_config
+            .get("pluginAccountId")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::String(provider.id.clone()));
+        if let Some(runtime_provider) = provider
+            .settings_config
+            .get("pluginProviderId")
+            .and_then(serde_json::Value::as_str)
+        {
+            input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+        }
+    }
     let card_scopes = provider
         .meta
         .as_ref()
         .map(|meta| &meta.gateway_plugin_secret_scopes);
-    if plugin
-        .granted_permissions
-        .secret_scopes
-        .contains(&crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts)
+    if !plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+        && plugin
+            .granted_permissions
+            .secret_scopes
+            .contains(&crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts)
         && card_scopes.is_some_and(|scopes| {
             scopes.contains(
                 &crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts,
@@ -523,6 +842,32 @@ fn plugin_hook_input(
         input["pluginSettings"] = plugin.settings_config.clone();
     }
     input
+}
+
+fn runtime_provider_accounts_include(
+    runtime_info: &serde_json::Value,
+    provider_id: &str,
+    account_id: &str,
+) -> bool {
+    runtime_info
+        .get("providers")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|providers| {
+            providers.iter().find(|provider| {
+                provider.get("id").and_then(serde_json::Value::as_str) == Some(provider_id)
+            })
+        })
+        .and_then(|provider| provider.get("accounts"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|accounts| {
+            accounts.iter().any(|account| {
+                account.get("id").and_then(serde_json::Value::as_str) == Some(account_id)
+                    && account
+                        .get("authenticated")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+            })
+        })
 }
 
 #[tauri::command]
@@ -563,6 +908,20 @@ pub async fn refresh_provider_plugin_models(
         .contains(&ProviderPluginCapability::Models)
     {
         return Err("Provider plugin does not provide models".into());
+    }
+    if plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+        && provider
+            .settings_config
+            .get("pluginProviderId")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+    {
+        return Err("Select an OpenCode Provider for this account card".into());
     }
     let input = plugin_hook_input(&plugin, &provider);
     let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Models, input).await?;
@@ -628,6 +987,20 @@ pub async fn refresh_provider_plugin_quota(
         .contains(&ProviderPluginCapability::Quota)
     {
         return Err("Provider plugin does not provide quota".into());
+    }
+    if plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.package.is_some())
+        && provider
+            .settings_config
+            .get("pluginProviderId")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+    {
+        return Err("Select an OpenCode Provider for this account card".into());
     }
     let input = plugin_hook_input(&plugin, &provider);
     let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Quota, input).await?;

@@ -34,6 +34,7 @@ pub mod model_mapper;
 pub mod opaque_state_rectifier;
 pub mod pii_redaction;
 pub mod privacy_filter;
+pub mod provider_plugin_packages;
 pub mod provider_plugin_rpc;
 pub mod provider_plugins;
 pub mod provider_router;

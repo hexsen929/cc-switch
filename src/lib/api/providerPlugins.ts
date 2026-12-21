@@ -13,8 +13,14 @@ export interface ProviderPluginBundle {
     version: string;
     api: string;
     runtime?: {
-      command: string;
+      command?: string;
       args?: string[];
+      package?: {
+        source: string;
+        runtime: "node" | "bun";
+        providerId?: string;
+        options?: unknown;
+      };
     };
     baseUrl?: string;
     description?: string;
@@ -47,9 +53,46 @@ export interface InstalledProviderPlugin {
   };
   contentSha256: string;
   settingsConfig: Record<string, unknown>;
+  previousBundle?: ProviderPluginBundle | null;
+  previousVersion?: string | null;
 }
 export interface ProviderPluginRegistry {
   plugins: Record<string, InstalledProviderPlugin>;
+}
+
+export interface ProviderPluginAuthPrompt {
+  key: string;
+  label?: string;
+  message?: string;
+  type?: string;
+  placeholder?: string;
+  options?: { label: string; value: string; hint?: string }[];
+}
+
+export interface ProviderPluginAuthMethod {
+  type: string;
+  label: string;
+  prompts?: ProviderPluginAuthPrompt[];
+}
+
+export interface ProviderPluginRuntimeProvider {
+  id: string;
+  name?: string;
+  methods?: ProviderPluginAuthMethod[];
+  models?: unknown;
+  accounts?: {
+    id: string;
+    authenticated: boolean;
+    type?: string;
+    expires?: number;
+  }[];
+  capabilities?: string[];
+}
+
+export interface ProviderPluginRuntimeInfo {
+  protocolVersion?: number;
+  providers: ProviderPluginRuntimeProvider[];
+  runtime?: { name?: string; version?: string };
 }
 
 export const providerPluginsApi = {
@@ -77,6 +120,29 @@ export const providerPluginsApi = {
     }),
   remove: (id: string) =>
     invoke<ProviderPluginRegistry>("remove_provider_plugin", { id }),
+  rollback: (id: string, permissionsConfirmed: boolean) =>
+    invoke<ProviderPluginRegistry>("rollback_provider_plugin", {
+      id,
+      permissionsConfirmed,
+    }),
+  runtimeInfo: (id: string) =>
+    invoke<ProviderPluginRuntimeInfo>("get_provider_plugin_runtime_info", {
+      id,
+    }),
+  bindAccountProvider: (
+    app: AppId,
+    providerId: string,
+    pluginId: string,
+    pluginProviderId: string,
+    pluginAccountId?: string,
+  ) =>
+    invoke<void>("bind_provider_plugin_account", {
+      app,
+      providerId,
+      pluginId,
+      pluginProviderId,
+      pluginAccountId,
+    }),
   bind: (
     app: AppId,
     providerId: string,

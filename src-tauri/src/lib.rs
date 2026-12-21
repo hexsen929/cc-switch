@@ -2006,8 +2006,11 @@ pub fn run() {
             commands::set_provider_plugin_enabled,
             commands::save_provider_plugin_settings,
             commands::update_provider_plugin,
+            commands::rollback_provider_plugin,
+            commands::bind_provider_plugin_account,
             commands::remove_provider_plugin,
             commands::invoke_provider_plugin_hook,
+            commands::get_provider_plugin_runtime_info,
             commands::refresh_provider_plugin_models,
             commands::refresh_provider_plugin_quota,
             // Fork 意图路由（intent routing）

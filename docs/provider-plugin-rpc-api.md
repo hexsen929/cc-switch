@@ -1,6 +1,6 @@
 # Provider 插件 stdio RPC
 
-Provider 插件包可以在 `manifest.runtime` 中声明一个绝对路径的程序和参数。安装时必须单独批准 `permissions.processExecution`。CC Switch 直接启动该程序，并通过 stdin/stdout 的单行 JSON 消息交换数据。插件日志写到 stderr，不能写进 stdout 协议流。
+CC Switch supports two Provider runtime forms. An OpenCode v1 npm package or local package directory can be declared with `runtime.package`. Node.js 20+ is the default. Pick Bun when a plugin uses Bun-specific APIs. A separate custom stdio executable can be declared with `runtime.command` and `runtime.args`.
 
 ```json
 {
@@ -10,14 +10,17 @@ Provider 插件包可以在 `manifest.runtime` 中声明一个绝对路径的程
     "version": "1.0.0",
     "api": "^1.0",
     "runtime": {
-      "command": "/absolute/path/to/provider-host",
-      "args": ["--stdio"]
+      "package": {
+        "source": "@example/provider-plugin@1.2.3",
+        "runtime": "node",
+        "providerId": "example"
+      }
     },
     "capabilities": ["login", "models", "transport", "quota"],
     "permissions": {
       "processExecution": true,
       "requestDataAccess": true,
-      "networkOrigins": ["https://api.example.test"],
+      "networkOrigins": ["https://api.example.test", "https://registry.npmjs.org"],
       "secretScopes": ["pluginAccounts"]
     }
   },
@@ -25,9 +28,9 @@ Provider 插件包可以在 `manifest.runtime` 中声明一个绝对路径的程
 }
 ```
 
-The executable path must be absolute. Runtime plugins do not use the legacy QuickJS hooks. The host keeps one process per installed plugin and package hash, so authorization sessions can span several RPC calls. The process is invalidated when the plugin is disabled, removed, or updated.
+The npm source must name an exact package version. Package files and private account data are stored under the user's CC Switch data directory. npm installation is enabled only when `https://registry.npmjs.org` appears in both the manifest request and the user's grants. The executable path for a custom stdio plugin must be absolute. Runtime plugins do not use the legacy QuickJS hooks. The host keeps one process per installed plugin and content hash, so authorization sessions can span several RPC calls. The process is invalidated when the plugin is disabled, removed, updated, or rolled back.
 
-This wire contract is CC Switch's own stdio API. It does not load a Magpie plugin package directly. A bridge program can adapt an existing Magpie or OpenCode provider plugin to these methods, while direct package discovery and installation still need an adapter for Magpie's provider and account schemas.
+The package runtime loads OpenCode v1 server plugin exports, discovers their Provider IDs, and adapts their auth, models, loader/fetch, refresh, and usage hooks to these CC Switch RPC methods. It supports the OpenCode Provider/auth surface and Magpie's compatible refresh/usage extensions. It does not implement the complete Magpie plugin API or OpenCode's tools, TUI, sessions, and workspace server surfaces. Standard JavaScript plugins use Node.js. Plugins which call `Bun.*`, or provide only TypeScript source entry points that Node.js cannot load directly, require the Bun engine or a compatible build step.
 
 ## Request methods
 
@@ -41,11 +44,13 @@ Every request is a JSON line such as `{"id":1,"method":"provider.models","params
 | `provider.import` | Import an account. |
 | `provider.logout` | Remove an account. |
 | `provider.refresh` | Refresh account credentials. |
+| `provider.keepAlive` | Run the OpenCode/Magpie expiry-window refresh decision for this account. Normal model, usage and fetch calls also refresh expired OAuth tokens before running their hook. |
+| `provider.checkin` | Run a package's optional OpenCode/Magpie account check-in hook. |
 | `provider.models` | Return a model list or `{ "models": [...] }`. |
 | `provider.usage` | Return quota or usage data. To show it in the plugin panel, return the shared `SubscriptionQuota` shape with `credentialStatus`, `success`, `tiers`, `extraUsage`, `error`, and `queriedAt`. |
 | `provider.fetch` | Send a Provider request. The gateway uses the streaming RPC form for requests routed through the plugin. |
 
-The plugin receives only the account settings and plugin settings approved by the user, along with provider and request metadata. The account settings are isolated by Provider card id, so users can create several cards for one plugin. Each method must return the shape expected by that operation. Model items require a non-empty `id`.
+Package accounts and OAuth tokens are kept in a private plugin-owned store, separated by OpenCode Provider ID and CC Switch card ID. Runtime methods receive the selected Provider/card context, and the plugin host gives auth methods access only to that account namespace. Credentials are never returned to the UI. Custom stdio plugins follow the legacy plugin-account grant and card settings contract.
 
 Plugin model catalogs are saved as `pluginModels` on the Provider card and included in the model picker used by routing rules. Standard quota results are stored as `pluginQuota` and rendered with the existing quota view in the Provider plugin panel.
 
@@ -70,6 +75,6 @@ The plugin should pause a stream when its credit window is empty, add the receiv
 
 ## Permission boundary
 
-Runtime execution runs with the desktop user's operating-system permissions. `processExecution` is a distinct install grant. It does not confine filesystem or network access to the manifest's listed origins. Those exact-origin checks apply to QuickJS hooks, while an approved runtime process can use any access available to that user. The UI displays the executable path before the grant is accepted. Runtime plugins should be installed only from sources the user trusts.
+Runtime execution runs with the desktop user's operating-system permissions. `processExecution` is a distinct install grant. It does not confine filesystem or network access to the manifest's listed origins. Those exact-origin checks apply to QuickJS hooks, while an approved runtime process can use any access available to that user. The UI displays the package source and selected engine before the grant is accepted. Runtime packages should be installed only from sources the user trusts.
 
-The current RPC interface provides plugin-owned authorization, model, usage, and streaming request calls. Login can start `provider.authorize` and finish `provider.callback` by pasting the callback code. Account and quota results are still stored through the existing Provider-card settings path, and are not yet presented as the shared Auth Center account list or quota dashboard. Refreshed plugin models are stored on the card but are not yet added to every client's shared model selector.
+The plugin panel discovers Provider IDs and auth method prompts, supports API-key and OAuth code/auto login, cancellation, import, logout, refresh, check-in, and keep-alive. Models appear in route-rule model pickers. Standard quota results render in the Provider card with the shared quota view. The OpenCode-specific Auth Center account list, automatic scheduled check-ins, UI slots, tools, and arbitrary Magpie plugin hooks are outside this package adapter.
