@@ -616,7 +616,7 @@ pub async fn invoke_provider_plugin_hook(
         && selected_provider.is_some()
     {
         let (app_type, mut provider) = selected_provider.expect("checked selected package account");
-        match operation {
+        match operation.as_str() {
             "callback" | "apiKey" | "import" | "refresh" => {
                 provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(true)
             }

@@ -315,6 +315,7 @@ describe("Provider plugin lifecycle UI", () => {
         "card-1",
         "example-provider",
         "example",
+        "card-1",
       ),
     );
   });

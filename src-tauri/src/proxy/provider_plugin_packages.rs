@@ -431,10 +431,11 @@ pub async fn prepare_runtime(
             .join("provider-plugins")
             .join(plugin_id)
             .join("data");
+        let env = isolated_runtime_env(&data, &program);
         return Ok(ProviderPluginLaunchSpec {
             program,
             args: vec![host.into_os_string()],
-            env: isolated_runtime_env(&data, &program),
+            env,
             init,
             fingerprint: plugin.content_sha256.clone(),
         });
