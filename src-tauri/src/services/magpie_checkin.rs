@@ -159,11 +159,12 @@ pub fn start_worker(app: tauri::AppHandle) {
 }
 
 async fn run_once(app: &tauri::AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
+    let db = {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        state.db.clone()
     };
-    let db = state.db.clone();
-    drop(state);
     let Ok(registry) = db.get_provider_plugin_registry() else {
         return;
     };

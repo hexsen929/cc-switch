@@ -823,7 +823,7 @@ impl SkillService {
             };
             let manual = contents
                 .trim_start_matches('\u{feff}')
-                .splitn(3, "---")
+                .split("---")
                 .nth(1)
                 .and_then(|front_matter| {
                     serde_yaml::from_str::<serde_yaml::Value>(front_matter).ok()
