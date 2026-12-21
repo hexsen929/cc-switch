@@ -256,6 +256,7 @@
       "extraArgsHint": "起動コマンドの後ろに付け、今回開くターミナルだけで使います。スペースで区切り、スペースを含む値は引用符で囲んでください。",
       "agySwitchTitle": "agy のログインを切り替えます",
       "agySwitchBody": "開く前に agy のログインを {{account}} に切り替えます。以降に起動する agy はこのアカウントを使います。",
+      "isolationBodyAgy": "このターミナルでは「{{name}}」を使い続けます。現在のプロバイダーは変わりません。agy はこのカードの許可ルールを個別に保存するため、他で許可した操作でも再度確認を求めることがあります。",
       "isolationBodyCopilot": "このターミナルの copilot は --model で「{{name}}」の先頭モデルを選んで起動し、このセッションにのみ有効です。エンドポイントとキーは Copilot の providers.json から読むので、ほかのターミナルでも /model で選べます。",
       "agyBindingMissing": "このカードに紐付けられた Antigravity アカウントがこの端末にありません。「アカウント」で追加するか、今回の起動には agy の現在のログインを使用してください。",
       "agyUseCurrentLogin": "今回の起動には agy の現在のログインを使用する"
@@ -1752,6 +1753,7 @@
     "mcodeDeleteHint": "MiniMax Code で削除してください",
     "codebuddyDeleteHint": "このセッションは CodeBuddy で管理してください。バックグラウンドジョブ、チームメンバー、ファイル履歴がその記録を参照しています",
     "zcodeDeleteHint": "履歴と使用量の記録の整合性を保つため、このセッションは ZCode で削除してください",
+    "openclawDeleteHint": "データベースとアーカイブの整合性を保つため、このセッションは OpenClaw で削除してください",
     "groupMeta": "{{count}} 件 · {{time}}",
     "bucketToday": "今日",
     "bucketYesterday": "昨日",
@@ -1896,6 +1898,7 @@
         "slashCommand": "{{command}} を実行",
         "subAgent": "サブエージェント {{name}}",
         "goal": "目標 · {{status}}",
+        "coldStorage": "内容は OpenClaw によりアーカイブ済みです。OpenClaw で確認してください",
         "goalPlain": "目標",
         "goalStatus": {
           "active": "進行中",
