@@ -688,6 +688,29 @@ async function waitCredit(record) {
   assertActive(record.controller.signal);
 }
 
+function resolveFetchUrl(rawValue, loaderBase, defaultBase) {
+  const raw = String(rawValue ?? "");
+  // Existing/custom runtime callers may pass a complete URL. Keep it intact.
+  if (URL.canParse(raw)) return new URL(raw).href;
+  const baseValue = typeof loaderBase === "string" && loaderBase.trim()
+    ? loaderBase.trim()
+    : typeof defaultBase === "string" ? defaultBase.trim() : "";
+  if (!baseValue || !URL.canParse(baseValue)) throw new Error("Provider plugin fetch URL is relative and no valid baseURL is available");
+  const base = new URL(baseValue);
+  if (!["https:", "http:"].includes(base.protocol)) throw new Error("Provider plugin baseURL requires HTTP or HTTPS");
+  const markerOrigin = "http://cc-switch-plugin-route.invalid";
+  const route = new URL(raw, markerOrigin);
+  if (route.origin !== markerOrigin || route.username || route.password) throw new Error("Provider plugin route must be relative");
+  // URL(path, base) discards a base pathname when path starts with `/`.
+  // Join route suffixes explicitly so /v1 on a manifest/loader base remains.
+  const prefix = base.pathname.replace(/\/+$/, "");
+  const suffix = route.pathname.replace(/^\/+/, "");
+  base.pathname = suffix ? `${prefix}/${suffix}` : (prefix || "/");
+  if (route.search) base.search = route.search;
+  if (route.hash) base.hash = route.hash;
+  return base.href;
+}
+
 async function fetchProvider(id, params, record) {
   const context = contextFor(params);
   const signal = record.controller.signal;
@@ -717,8 +740,7 @@ async function fetchProvider(id, params, record) {
       for (const [key, value] of Object.entries(output.headers ?? {})) headers.set(key, String(value));
     }
     assertActive(signal);
-    let url = String(params.url ?? "");
-    if (!URL.canParse(url) && options.baseURL) url = new URL(url, `${options.baseURL.replace(/\/$/, "")}/`).href;
+    const url = resolveFetchUrl(params.url, options.baseURL, params.defaultBaseURL);
     const parsed = new URL(url);
     if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("Provider plugin fetch requires HTTP or HTTPS");
     const method = String(params.method ?? "POST").toUpperCase();

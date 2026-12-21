@@ -72,6 +72,9 @@ export default async function fixture(input, options) {
               const uploaded = Buffer.from(init.body ?? "");
               return new Response(`${uploaded.length}:${uploaded.subarray(0, 8).toString("utf8")}`, { status: 200 });
             }
+            if (location.pathname.endsWith("/relative")) {
+              return new Response(`${location.origin}${location.pathname}${location.search}`, { status: 200 });
+            }
             if (location.pathname.endsWith("/hold")) {
               return new Response(new ReadableStream({
                 start(controller) { controller.enqueue(new TextEncoder().encode("first")); },
@@ -408,4 +411,27 @@ test("uploads large request bodies in bounded frames before plugin fetch", async
   client.credit(id, 1024);
   await request.result;
   assert.equal(Buffer.concat(request.chunks).toString(), `${body.length}:aaaaaaaa`);
+});
+
+test("resolves relative Provider routes against loader baseURL with manifest fallback", async (t) => {
+  const { launch } = await fixture(t);
+  const { client } = await launch();
+  await client.call("provider.apiKey", { account: "base-account", method: 1, key: "base-key" });
+  const request = client.request("provider.fetch", {
+    provider: "fixture",
+    account: "base-account",
+    defaultBaseURL: "https://manifest.example.invalid/manifest/v2",
+    url: "/relative?source=loader",
+    method: "GET",
+    headers: {},
+  });
+  const head = await request.headers;
+  assert.equal(head.status, 200);
+  client.credit(request.id, 1024);
+  await request.result;
+  assert.equal(
+    Buffer.concat(request.chunks).toString(),
+    "https://example.invalid/v1/relative?source=loader",
+    "loader baseURL overrides manifest fallback and its path prefix is preserved",
+  );
 });
