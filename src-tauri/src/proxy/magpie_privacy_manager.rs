@@ -845,8 +845,13 @@ mod tests {
 
     #[test]
     fn validates_magpie_privacy_model_versions_and_defaults_threshold() {
+        let absolute_weights = if cfg!(windows) {
+            r"C:\models\pii.gguf"
+        } else {
+            "/models/pii.gguf"
+        };
         let valid = serde_json::json!({
-            "models": [{"id":"local-v1","name":"Local model","path":"/models/pii.gguf"}]
+            "models": [{"id":"local-v1","name":"Local model","path":absolute_weights}]
         });
         assert!(validate_privacy_model_options(&valid).is_ok());
 
