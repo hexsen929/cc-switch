@@ -257,7 +257,26 @@ function PackageFrame({
         globalThis.document.documentElement.classList.contains("dark") ||
         globalThis.document.documentElement.dataset.theme === "dark",
       lang: globalThis.document.documentElement.lang || "en",
-      tokens: {},
+      tokens: (() => {
+        const computed = getComputedStyle(globalThis.document.documentElement);
+        const variables = {
+          bg: "--bg-app",
+          card: "--bg-card",
+          line: "--border-strong",
+          fg: "--text-1",
+          muted: "--text-2",
+          accent: "--action-text",
+          "accent-soft": "--action-soft",
+        };
+        return Object.fromEntries(
+          Object.entries(variables)
+            .map(([name, cssName]) => [
+              name,
+              computed.getPropertyValue(cssName).trim(),
+            ])
+            .filter(([, value]) => !!value),
+        );
+      })(),
       wall: false,
     });
     const reportTheme = () => {
@@ -274,31 +293,32 @@ function PackageFrame({
         "*",
       );
     };
+    let intersects = true;
+    const reportCombinedVisibility = () => {
+      reportVisible(
+        globalThis.document.visibilityState !== "hidden" && intersects,
+      );
+    };
     const intersection =
       typeof IntersectionObserver === "function"
         ? new IntersectionObserver((entries) => {
-            reportVisible(
-              globalThis.document.visibilityState !== "hidden" &&
-                entries.some((entry) => entry.isIntersecting),
-            );
+            intersects = entries.some((entry) => entry.isIntersecting);
+            reportCombinedVisibility();
           })
         : null;
     if (intersection && frame) intersection.observe(frame);
-    const reportDocumentVisibility = () => {
-      reportVisible(globalThis.document.visibilityState !== "hidden");
-    };
     globalThis.document.addEventListener(
       "visibilitychange",
-      reportDocumentVisibility,
+      reportCombinedVisibility,
     );
     reportTheme();
-    reportDocumentVisibility();
+    reportCombinedVisibility();
     return () => {
       themeObserver.disconnect();
       intersection?.disconnect();
       globalThis.document.removeEventListener(
         "visibilitychange",
-        reportDocumentVisibility,
+        reportCombinedVisibility,
       );
     };
   }, [document, pluginId, item.relative]);
