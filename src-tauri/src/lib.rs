@@ -2018,6 +2018,7 @@ pub fn run() {
             commands::get_provider_plugin_runtime_info,
             commands::refresh_provider_plugin_models,
             commands::refresh_provider_plugin_quota,
+            commands::set_plugin_tools_mcp_for_app,
             // Fork 意图路由（intent routing）
             commands::get_intent_routing_config,
             commands::set_intent_routing_config,

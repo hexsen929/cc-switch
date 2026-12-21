@@ -399,7 +399,9 @@ async function initialize(params, signal) {
         host.providers.set(hooks.provider.id, old);
       }
     }
-    if (!host.providers.size) throw new Error("Provider plugin exports no Provider hooks");
+    if (!host.providers.size && !pluginToolDefinitions().size) {
+      throw new Error("Provider package exports no Provider or Tool hooks");
+    }
     if (!host.defaultProvider && host.providers.size === 1) host.defaultProvider = host.providers.keys().next().value;
     if (host.defaultProvider && !host.providers.has(host.defaultProvider)) throw new Error("The configured provider id is not exported by this plugin");
     initialized = true;
@@ -435,6 +437,108 @@ function methodSchema(method) {
       ...(typeof prompt.validate === "function" ? { validates: true } : {}),
     })),
   };
+}
+
+function zodSchema(value, depth = 0) {
+  if (!object(value) || depth > 12) return {};
+  if (!value._zod && !value._def && typeof value.type === "string") {
+    return clone(value);
+  }
+  const v4 = value._zod?.def;
+  const v3 = value._def;
+  if (!v4 && !v3) return {};
+  const def = v4 ?? v3;
+  const kind = String(v4 ? def.type : def.typeName ?? "")
+    .replace(/^Zod/, "")
+    .toLowerCase();
+  const inner = (schema) => zodSchema(schema, depth + 1);
+  if (kind === "object") {
+    const shape = typeof def.shape === "function" ? def.shape() : def.shape ?? {};
+    const properties = {};
+    const required = [];
+    for (const [key, schema] of Object.entries(shape)) {
+      properties[key] = inner(schema);
+      const schemaType = schema?._zod?.def?.type ?? schema?._def?.typeName;
+      if (schemaType !== "optional" && schemaType !== "default") required.push(key);
+    }
+    return { type: "object", properties, required, additionalProperties: false };
+  }
+  if (kind === "string") return { type: "string" };
+  if (kind === "number" || kind === "int" || kind === "bigint") {
+    return { type: kind === "int" || kind === "bigint" ? "integer" : "number" };
+  }
+  if (kind === "boolean") return { type: "boolean" };
+  if (kind === "array") return { type: "array", items: inner(v4 ? def.element : def.type) };
+  if (kind === "enum") return { type: "string", enum: v4 ? Object.values(def.entries ?? {}) : [...(def.values ?? [])] };
+  if (kind === "literal") {
+    const values = v4 ? def.values ?? [] : [def.value];
+    return values.length === 1 ? { const: values[0] } : { enum: values };
+  }
+  if (["optional", "nullable", "default", "readonly", "catch"].includes(kind)) {
+    return inner(def.innerType);
+  }
+  if (kind === "union") return { anyOf: (def.options ?? []).map(inner) };
+  if (kind === "record") return { type: "object", additionalProperties: inner(def.valueType) };
+  return {};
+}
+
+function pluginToolDefinitions() {
+  const definitions = new Map();
+  for (const hooks of host?.hooks ?? []) {
+    if (!object(hooks.tool)) continue;
+    for (const [name, definition] of Object.entries(hooks.tool)) {
+      if (!/^[A-Za-z0-9_-]{1,48}$/.test(name) || !object(definition) || typeof definition.execute !== "function") continue;
+      const args = definition.args ?? definition.parameters;
+      const inputSchema = zodSchema(args);
+      if (inputSchema.type !== "object" || !object(inputSchema.properties)) continue;
+      definitions.set(name, {
+        name,
+        description: text(definition.description, 2048),
+        inputSchema,
+        definition,
+      });
+    }
+  }
+  return definitions;
+}
+
+function pluginToolList() {
+  return [...pluginToolDefinitions().values()].map(({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema,
+  }));
+}
+
+async function callPluginTool(params, signal) {
+  const name = text(params.name, 48);
+  const tool = pluginToolDefinitions().get(name);
+  if (!tool) throw new Error("Provider package does not expose this tool");
+  if (!object(params.arguments)) throw new Error("Plugin tool arguments must be an object");
+  assertActive(signal);
+  let args = clone(params.arguments);
+  if (typeof tool.definition.args?.parse === "function") {
+    args = tool.definition.args.parse(args);
+  } else if (typeof tool.definition.parameters?.parse === "function") {
+    args = tool.definition.parameters.parse(args);
+  }
+  const context = {
+    abort: signal,
+    signal,
+    agent: text(params.context?.agent, 128),
+    sessionID: text(params.context?.sessionId, 256),
+    messageID: text(params.context?.messageId, 256),
+    callID: text(params.context?.callId, 256),
+    directory: host.storageDir,
+    worktree: host.storageDir,
+    metadata: object(params.context?.metadata) ? clone(params.context.metadata) : {},
+  };
+  const result = await bounded(Promise.resolve().then(() => tool.definition.execute(args, context)), signal);
+  const output = result === undefined ? null : result;
+  if (Buffer.byteLength(JSON.stringify(output)) > MAX_RESPONSE_BYTES) {
+    throw new Error("Plugin tool result exceeded its size limit");
+  }
+  return output;
 }
 
 function optionSchema(option) {
@@ -474,6 +578,7 @@ function info() {
   return {
     protocolVersion: 1,
     runtime: { name: globalThis.Bun ? "bun" : "node", version: globalThis.Bun?.version ?? process.versions.node },
+    tools: pluginToolList(),
     providers: [...host.providers].map(([id, entry]) => {
       const data = providerData(id);
       return {
@@ -907,6 +1012,8 @@ async function fetchProvider(id, params, record) {
 const handlers = {
   "provider.init": initialize,
   "provider.providers": async () => info(),
+  "plugin.tools.list": async () => ({ tools: pluginToolList() }),
+  "plugin.tools.call": callPluginTool,
   "provider.authorize": authorize,
   "provider.callback": callback,
   "provider.cancel": cancelSignIn,

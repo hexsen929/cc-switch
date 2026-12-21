@@ -139,6 +139,21 @@ export default async function fixture(input, options) {
         };
       },
     },
+    tool: {
+      echo: {
+        description: "Return the supplied text",
+        args: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        execute: async ({ text }, context) => ({
+          text,
+          agent: context.agent,
+        }),
+      },
+    },
   };
 }
 `;
@@ -313,6 +328,28 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   ]);
   assert.ok(schema.capabilities.includes("keepAlive"));
   assert.ok(schema.capabilities.includes("checkin"));
+  assert.deepEqual(await client.call("plugin.tools.list"), {
+    tools: [
+      {
+        name: "echo",
+        description: "Return the supplied text",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+          additionalProperties: false,
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    await client.call("plugin.tools.call", {
+      name: "echo",
+      arguments: { text: "hello" },
+      context: { agent: "claude" },
+    }),
+    { text: "hello", agent: "claude" },
+  );
   const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A", inputs: { label: "Account A" } });
   assert.equal(accountA.authenticated, true);
   assert.equal(Object.hasOwn(accountA, "accountCredentials"), false);

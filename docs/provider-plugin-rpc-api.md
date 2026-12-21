@@ -56,6 +56,10 @@ Package accounts and OAuth tokens are kept in a private plugin-owned store, sepa
 
 Plugin model catalogs are saved as `pluginModels` on the Provider card and included in the model picker used by routing rules. Standard quota results are stored as `pluginQuota` and rendered with the existing quota view in the Provider plugin panel.
 
+## Plugin tools over MCP
+
+OpenCode `tool` hooks are listed and called through the local authenticated MCP gateway at `/mcp/cc-switch/plugin-tools`. From the Provider plugin panel, choose a client and add the plugin tools MCP server. Names are namespaced as `plugin-id::tool-name` so packages cannot shadow each other. Only enabled runtime packages with the `tools` capability appear. Remote calls require LAN sharing and a gateway key whose application, plugin, and model scopes permit the call. Tool code runs with the approved runtime process permissions.
+
 ## Streaming transport
 
 For `provider.fetch`, the plugin sends one response head, any number of data chunks, and a terminal result. Chunk data is base64 encoded.

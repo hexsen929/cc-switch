@@ -32,6 +32,8 @@ pub enum ProviderPluginCapability {
     Models,
     Transport,
     Quota,
+    /// OpenCode `tool` hooks exposed to clients through CC Switch's plugin MCP endpoint.
+    Tools,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -284,6 +286,7 @@ pub(crate) fn run_hook_with_permissions(
         ProviderPluginCapability::Models => bundle.hooks.models.as_deref(),
         ProviderPluginCapability::Transport => bundle.hooks.transport.as_deref(),
         ProviderPluginCapability::Quota => bundle.hooks.quota.as_deref(),
+        ProviderPluginCapability::Tools => None,
     }
     .ok_or(ProviderPluginError::HookNotFound)?
     .to_owned();
@@ -558,6 +561,18 @@ impl ProviderPluginManifest {
 impl ProviderPluginBundle {
     pub fn validate(&self) -> Result<(), ProviderPluginError> {
         self.manifest.validate()?;
+        if self
+            .manifest
+            .capabilities
+            .contains(&ProviderPluginCapability::Tools)
+            && !self
+                .manifest
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.package.is_some())
+        {
+            return Err(ProviderPluginError::HookCapabilityMismatch);
+        }
         for (capability, hook) in [
             (ProviderPluginCapability::Login, &self.hooks.login),
             (ProviderPluginCapability::Models, &self.hooks.models),

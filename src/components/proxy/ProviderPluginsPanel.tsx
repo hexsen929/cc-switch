@@ -236,7 +236,7 @@ export function ProviderPluginsPanel() {
               : {}),
           },
         },
-        capabilities: ["login", "models", "transport", "quota"],
+        capabilities: ["login", "models", "transport", "quota", "tools"],
         permissions: {
           processExecution: true,
           requestDataAccess: true,
@@ -280,7 +280,9 @@ export function ProviderPluginsPanel() {
         )
       : declaredCapabilities;
   const manualCapabilities = selectedPlugin?.bundle.manifest.runtime?.package
-    ? availableCapabilities.filter((item) => item !== "transport")
+    ? availableCapabilities.filter(
+        (item) => item !== "transport" && item !== "tools",
+      )
     : availableCapabilities;
   const activeCapability = manualCapabilities.includes(capability)
     ? capability
@@ -930,6 +932,20 @@ export function ProviderPluginsPanel() {
       setBusy(false);
     }
   };
+  const exposeToolsToClient = async () => {
+    if (operationBusy) return;
+    setBusy(true);
+    try {
+      await providerPluginsApi.setToolsMcpForApp(app, true);
+      toast.success(
+        t("providerPlugins.toolsMcpAdded", { client: APP_DISPLAY_NAME[app] }),
+      );
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -1175,6 +1191,46 @@ export function ProviderPluginsPanel() {
             </div>
           </div>
         ))}
+        {installed.some((item) =>
+          item.bundle.manifest.capabilities.includes("tools"),
+        ) && (
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-xs text-fg-2">
+              {t("providerPlugins.toolsMcpNotice")}
+            </p>
+            <Button
+              variant="neutral"
+              disabled={operationBusy}
+              onClick={() => void exposeToolsToClient()}
+            >
+              {t("providerPlugins.toolsMcpAdd", {
+                client: APP_DISPLAY_NAME[app],
+              })}
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={operationBusy}
+              onClick={() => {
+                setBusy(true);
+                void providerPluginsApi
+                  .setToolsMcpForApp(app, false)
+                  .then(() =>
+                    toast.success(
+                      t("providerPlugins.toolsMcpDisabled", {
+                        client: APP_DISPLAY_NAME[app],
+                      }),
+                    ),
+                  )
+                  .catch((error) => toast.error(String(error)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {t("providerPlugins.toolsMcpDisable", {
+                client: APP_DISPLAY_NAME[app],
+              })}
+            </Button>
+          </div>
+        )}
       </section>
       <section className="space-y-3">
         <div className="grid gap-2 sm:grid-cols-3">

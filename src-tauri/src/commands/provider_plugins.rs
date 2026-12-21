@@ -1,5 +1,5 @@
 use crate::{
-    app_config::AppType,
+    app_config::{AppType, McpApps, McpServer},
     provider::Provider,
     proxy::provider_plugins::{
         ProviderPluginBundle, ProviderPluginCapability, ProviderPluginError, ProviderPluginRegistry,
@@ -8,6 +8,87 @@ use crate::{
     store::AppState,
 };
 use std::str::FromStr;
+
+/// Expose enabled Magpie/OpenCode package tools to one client through the authenticated local MCP gateway.
+#[tauri::command]
+pub async fn set_plugin_tools_mcp_for_app(
+    state: tauri::State<'_, AppState>,
+    app: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
+    if matches!(app_type, AppType::ClaudeDesktop | AppType::OpenClaw) {
+        return Err("This client does not support managed MCP servers".into());
+    }
+    let existing = crate::services::mcp::McpService::get_all_servers(state.inner())
+        .map_err(|error| error.to_string())?
+        .get("cc-switch-magpie-plugin-tools")
+        .cloned();
+    if enabled {
+        let registry = state
+            .db
+            .get_provider_plugin_registry()
+            .map_err(|error| error.to_string())?;
+        if !registry.plugins.values().any(|plugin| {
+            plugin.enabled
+                && plugin.granted_permissions.process_execution
+                && plugin
+                    .bundle
+                    .manifest
+                    .capabilities
+                    .contains(&ProviderPluginCapability::Tools)
+                && plugin
+                    .bundle
+                    .manifest
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.package.is_some())
+        }) {
+            return Err(
+                "Install and enable a Magpie/OpenCode package that provides tools first".into(),
+            );
+        }
+    } else if existing.is_none() {
+        return Ok(());
+    }
+    let status = state.proxy_service.get_status().await?;
+    let (address, port) = if status.running {
+        (status.address, status.port)
+    } else if enabled {
+        let started = state.proxy_service.start().await?;
+        (started.address, started.port)
+    } else {
+        return Ok(());
+    };
+    let host = match address.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_string(),
+        Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+        Ok(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+        _ => address,
+    };
+    let mut apps = existing
+        .as_ref()
+        .map(|server| server.apps.clone())
+        .unwrap_or_default();
+    apps.set_enabled_for(&app_type, enabled);
+    crate::services::mcp::McpService::upsert_server(
+        state.inner(),
+        McpServer {
+            id: "cc-switch-magpie-plugin-tools".into(),
+            name: "CC Switch Magpie Plugin Tools".into(),
+            server: serde_json::json!({
+                "type": "http",
+                "url": format!("http://{host}:{port}/mcp/cc-switch/plugin-tools")
+            }),
+            apps,
+            description: Some("Tools exported by enabled Magpie/OpenCode plugins".into()),
+            homepage: None,
+            docs: Some("https://github.com/hexsen929/cc-switch/blob/feat/magpie-inspired/docs/provider-plugin-rpc-api.md".into()),
+            tags: vec!["plugin-tools".into(), "magpie".into()],
+        },
+    )
+    .map_err(|error| error.to_string())
+}
 
 #[tauri::command]
 pub async fn bind_provider_to_gateway_plugin(
@@ -683,6 +764,9 @@ async fn invoke_plugin_lifecycle(
             ProviderPluginCapability::Models => "provider.models",
             ProviderPluginCapability::Transport => "provider.fetch",
             ProviderPluginCapability::Quota => "provider.usage",
+            ProviderPluginCapability::Tools => {
+                return Err("Provider tools are exposed through the plugin MCP server".into())
+            }
         };
         let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
             .host_for(&plugin.bundle.manifest.id, &plugin)

@@ -5,7 +5,8 @@ export type ProviderPluginCapability =
   | "login"
   | "models"
   | "transport"
-  | "quota";
+  | "quota"
+  | "tools";
 export interface ProviderPluginBundle {
   manifest: {
     id: string;
@@ -223,4 +224,6 @@ export const providerPluginsApi = {
       providerId,
       pluginId,
     }),
+  setToolsMcpForApp: (app: AppId, enabled: boolean) =>
+    invoke<void>("set_plugin_tools_mcp_for_app", { app, enabled }),
 };

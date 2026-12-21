@@ -33,6 +33,7 @@ pub mod media_sanitizer;
 pub mod model_mapper;
 pub mod opaque_state_rectifier;
 pub mod pii_redaction;
+pub mod plugin_tools_mcp;
 pub mod privacy_filter;
 pub mod provider_plugin_packages;
 pub mod provider_plugin_rpc;
