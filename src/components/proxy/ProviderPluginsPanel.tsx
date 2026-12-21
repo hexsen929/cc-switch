@@ -427,7 +427,7 @@ export function ProviderPluginsPanel() {
             ? saved[option.key]
             : option.default,
         ]),
-      ),
+      ) as Record<string, boolean>,
     );
   }, [providers, providerId, runtimeInfo, runtimeProviderId]);
   useEffect(() => {

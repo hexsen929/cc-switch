@@ -17,17 +17,10 @@
     },
     {
       "type": "new",
-      "zh": "预设换上 GLM-5.4、Step 5、Qwen4 Max 等新模型",
-      "zh-TW": "預設換上 GLM-5.4、Step 5、Qwen4 Max 等新模型",
-      "en": "Presets move to GLM-5.4, Step 5, Qwen4 Max and other new models",
-      "ja": "プリセットを GLM-5.4、Step 5、Qwen4 Max などの新モデルに更新"
-    },
-    {
-      "type": "new",
-      "zh": "Magpie Provider 插件可按账号卡配置选项，兼容范围见插件说明",
-      "zh-TW": "Magpie Provider 外掛可依帳號卡設定選項，支援範圍請見外掛說明",
-      "en": "Configure compatible Magpie Provider options per account card; see plugin docs for scope",
-      "ja": "互換 Magpie Provider のオプションをカードごとに設定。対応範囲はプラグイン説明を参照"
+      "zh": "预设换上 GLM-5.4、Step 5、Qwen4 Max 等模型；Magpie Provider 选项按账号卡保存",
+      "zh-TW": "預設換上 GLM-5.4、Step 5、Qwen4 Max 等模型；Magpie Provider 選項依帳號卡保存",
+      "en": "Presets move to GLM-5.4, Step 5 and Qwen4 Max; compatible Magpie Provider options save per card",
+      "ja": "プリセットに GLM-5.4、Step 5、Qwen4 Max を追加。互換 Magpie Provider の設定はカードごとに保存"
     },
     {
       "type": "fix",

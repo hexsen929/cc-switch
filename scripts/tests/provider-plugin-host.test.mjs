@@ -110,9 +110,9 @@ export default async function fixture(input, options) {
         await wait(60);
         return { access: "refreshed-" + refreshes, refresh: auth.refresh, expires: Date.now() + 3600000 };
       },
-      checkin: async (getAuth, provider) => {
+      checkin: async (getAuth) => {
         if (!(await getAuth())) throw new Error("fixture account is missing");
-        if (provider.account === "action-account") {
+        if (input.magpie.account("fixture") === "action-account") {
           return { outcome: "action_required", message: "Finish setup in the vendor portal" };
         }
         return { outcome: "claimed", credit: 5, streak: 3, message: "checked in", until: Date.now() + 86400000 };
