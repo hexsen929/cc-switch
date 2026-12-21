@@ -231,6 +231,9 @@ fn page_service_port(
     extensions: &PackageExtensions,
     options: &Value,
 ) -> Result<Option<u16>, String> {
+    if !extensions.has_host_entry {
+        return Ok(None);
+    }
     let Some(service) = extensions
         .page
         .as_ref()
@@ -317,14 +320,8 @@ async fn proxy_page_service_request(
     let method = reqwest::Method::from_bytes(method_text.as_bytes())
         .map_err(|_| "Magpie page service method is invalid".to_owned())?;
     if !matches!(
-        &method,
-        reqwest::Method::GET
-            | reqwest::Method::POST
-            | reqwest::Method::PUT
-            | reqwest::Method::PATCH
-            | reqwest::Method::DELETE
-            | reqwest::Method::HEAD
-            | reqwest::Method::OPTIONS
+        method.as_str(),
+        "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
     ) {
         return Err("Magpie page service method is not allowed".into());
     }

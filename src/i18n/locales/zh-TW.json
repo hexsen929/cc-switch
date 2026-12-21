@@ -6982,7 +6982,7 @@
     "providerCard": "Provider 卡片",
     "plugin": "Provider 外掛",
     "installMethod": "安裝方式",
-    "packageInstall": "安裝 OpenCode v1 / Magpie Provider 套件",
+    "packageInstall": "安裝 OpenCode v1 / Magpie / Pi Provider 套件",
     "advancedBundle": "進階 JSON 外掛套件",
     "packageSource": "npm 套件或本機目錄/檔案",
     "packageId": "外掛 ID（選填）",

@@ -110,6 +110,9 @@ export const handlers = [
       actions: [],
     }),
   ),
+  http.post(`${TAURI_ENDPOINT}/list_prepared_magpie_page_plugins`, () =>
+    success([]),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_search_mcp_config`, () =>
     success({
       config: {

@@ -164,6 +164,9 @@ function isolatedDocument(
     const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
     const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
     if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
+    addEventListener("message",event=>{
+      if(event.source===parent&&event.data?.magpie===1&&event.data?.event==="measure")reportSize();
+    });
     const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
     const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
     if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
@@ -206,6 +209,7 @@ function PackageFrame({
   const pendingRequestListener = useRef<((event: MessageEvent) => void) | null>(
     null,
   );
+  const pendingBridgeRequests = useRef(new Set<string>());
 
   useEffect(() => {
     let current = true;
@@ -318,6 +322,10 @@ function PackageFrame({
       referrerPolicy="no-referrer"
       onLoad={(event) => {
         const frame = event.currentTarget;
+        if (pendingRequestListener.current) {
+          window.removeEventListener("message", pendingRequestListener.current);
+          pendingRequestListener.current = null;
+        }
         const receiveRequest = async (message: MessageEvent<unknown>) => {
           if (
             message.source !== frame.contentWindow ||
@@ -362,7 +370,10 @@ function PackageFrame({
             typeof request.method !== "string"
           )
             return;
-          const post = (result?: unknown, error?: unknown) =>
+          if (pendingBridgeRequests.current.has(request.id)) return;
+          pendingBridgeRequests.current.add(request.id);
+          const post = (result?: unknown, error?: unknown) => {
+            pendingBridgeRequests.current.delete(request.id as string);
             frame.contentWindow?.postMessage(
               {
                 magpie: 1,
@@ -372,31 +383,38 @@ function PackageFrame({
               },
               "*",
             );
+          };
           if (request.method === "hello") {
             const readyContext = action
               ? "provider" in action
                 ? { provider: action.provider }
                 : { agent: action.agent }
               : context;
-            post({
-              context: readyContext ?? {},
-              service: await magpiePackageHtmlApi
-                .call(pluginId, "hello", {})
-                .then((value) =>
-                  value && typeof value === "object" && "service" in value
-                    ? String(value.service ?? "")
+            try {
+              const hello = await magpiePackageHtmlApi.call(
+                pluginId,
+                "hello",
+                {},
+              );
+              post({
+                context: readyContext ?? {},
+                service:
+                  hello && typeof hello === "object" && "service" in hello
+                    ? String(hello.service ?? "")
                     : "",
-                ),
-              visible: true,
-              theme: {
-                dark: globalThis.document.documentElement.classList.contains(
-                  "dark",
-                ),
-                lang: globalThis.document.documentElement.lang || "en",
-                tokens: {},
-                wall: false,
-              },
-            });
+                visible: true,
+                theme: {
+                  dark: globalThis.document.documentElement.classList.contains(
+                    "dark",
+                  ),
+                  lang: globalThis.document.documentElement.lang || "en",
+                  tokens: {},
+                  wall: false,
+                },
+              });
+            } catch (reason) {
+              post(undefined, reason);
+            }
             return;
           }
           const params =
@@ -410,6 +428,7 @@ function PackageFrame({
         };
         window.addEventListener("message", receiveRequest);
         pendingRequestListener.current = receiveRequest;
+        frame.contentWindow?.postMessage({ magpie: 1, event: "measure" }, "*");
         if (!action) return;
         const receiveResult = (message: MessageEvent<unknown>) => {
           if (

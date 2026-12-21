@@ -6982,7 +6982,7 @@
     "providerCard": "Provider 카드",
     "plugin": "Provider 플러그인",
     "installMethod": "설치 방법",
-    "packageInstall": "OpenCode v1 / Magpie Provider 패키지 설치",
+    "packageInstall": "OpenCode v1 / Magpie / Pi Provider 패키지 설치",
     "advancedBundle": "고급 JSON 번들",
     "packageSource": "npm 패키지 또는 로컬 경로",
     "packageId": "플러그인 ID(선택 사항)",

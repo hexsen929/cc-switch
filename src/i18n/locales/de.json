@@ -6982,7 +6982,7 @@
     "providerCard": "Provider-Karte",
     "plugin": "Provider-Plugin",
     "installMethod": "Installationsmethode",
-    "packageInstall": "OpenCode-v1- / Magpie-Provider-Paket installieren",
+    "packageInstall": "OpenCode-v1-/Magpie-/Pi-Provider-Paket installieren",
     "advancedBundle": "Erweitertes JSON-Paket",
     "packageSource": "npm-Paket oder lokaler Pfad",
     "packageId": "Plugin-ID (optional)",

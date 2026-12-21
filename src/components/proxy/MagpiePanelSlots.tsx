@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import {
   magpiePackageHtmlApi,
   type MagpiePreparedPagePlugin,
@@ -21,17 +21,28 @@ export function MagpiePanelSlots({
   context,
   className,
 }: MagpiePanelSlotsProps) {
-  const { data: entries = [] } = useQuery({
-    queryKey: ["magpie-panel-slot", slot],
-    staleTime: 30_000,
-    queryFn: async () => {
-      const prepared: MagpiePreparedPagePlugin[] =
-        await magpiePackageHtmlApi.preparedPagePlugins();
-      return prepared.filter((entry) =>
-        entry.extensions.panels.some((panel) => panel.slot === slot),
-      );
-    },
-  });
+  const [entries, setEntries] = useState<MagpiePreparedPagePlugin[]>([]);
+
+  useEffect(() => {
+    let current = true;
+    setEntries([]);
+    void magpiePackageHtmlApi
+      .preparedPagePlugins()
+      .then((prepared) => {
+        if (!current) return;
+        setEntries(
+          prepared.filter((entry) =>
+            entry.extensions.panels.some((panel) => panel.slot === slot),
+          ),
+        );
+      })
+      .catch(() => {
+        if (current) setEntries([]);
+      });
+    return () => {
+      current = false;
+    };
+  }, [slot]);
 
   if (!entries.length) return null;
   return (

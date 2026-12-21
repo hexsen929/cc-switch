@@ -389,7 +389,11 @@ async function fixture(t) {
       },
     },
     onUsage(row, options) {
-      if (!row?.status || options?.value !== "from-options") {
+      if (
+        !row?.status ||
+        options?.value !== "from-options" ||
+        options?.magpiePageOptions !== undefined
+      ) {
         throw new Error("sanitized usage row or module options missing");
       }
     }
@@ -423,6 +427,9 @@ async function fixture(t) {
       pluginId: "fixture-provider",
       gatewayHooksGranted: true,
       options: { value: "from-options" },
+      pluginSettings: {
+        magpiePageOptions: { value: "from-options" },
+      },
     });
     return { client, initialized };
   };

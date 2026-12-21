@@ -6982,7 +6982,7 @@
     "providerCard": "Provider kartı",
     "plugin": "Provider eklentisi",
     "installMethod": "Kurulum yöntemi",
-    "packageInstall": "OpenCode v1 / Magpie Provider paketini yükle",
+    "packageInstall": "OpenCode v1 / Magpie / Pi Provider paketini yükle",
     "advancedBundle": "Gelişmiş JSON paketi",
     "packageSource": "npm paketi veya yerel yol",
     "packageId": "Eklenti kimliği (isteğe bağlı)",

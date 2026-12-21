@@ -531,9 +531,17 @@ async function initialize(params, signal) {
         checkinActionRequired: true,
       },
     };
+    const pluginSettings = object(params.pluginSettings)
+      ? clone(params.pluginSettings)
+      : {};
+    const pageOptions = object(pluginSettings.magpiePageOptions)
+      ? clone(pluginSettings.magpiePageOptions)
+      : {};
+    delete pluginSettings.magpiePageOptions;
     host.options = {
       ...(object(params.options) ? clone(params.options) : {}),
-      ...(object(params.pluginSettings) ? clone(params.pluginSettings) : {}),
+      ...pluginSettings,
+      ...pageOptions,
     };
     let packageRoot = params.target;
     try {

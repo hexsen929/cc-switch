@@ -10,7 +10,7 @@ use std::{
 
 use base64::Engine;
 use serde_json::{json, Value};
-use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 
 const MAX_PNG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PNG_SIDE: u32 = 8192;

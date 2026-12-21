@@ -6980,7 +6980,7 @@
     "providerCard": "Карточка Provider",
     "plugin": "Плагин Provider",
     "installMethod": "Способ установки",
-    "packageInstall": "Установить пакет OpenCode v1 / Magpie Provider",
+    "packageInstall": "Установить пакет OpenCode v1 / Magpie / Pi Provider",
     "advancedBundle": "Расширенный JSON-пакет",
     "packageSource": "npm-пакет или локальный путь",
     "packageId": "ID плагина (необязательно)",

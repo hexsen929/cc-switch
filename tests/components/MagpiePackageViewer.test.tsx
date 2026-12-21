@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { MagpiePackageExtensions } from "@/lib/api/providerPlugins";
 
-const api = vi.hoisted(() => ({ load: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), call: vi.fn() }));
 
 vi.mock("@/lib/api/magpiePackageHtml", () => ({
   magpiePackageHtmlApi: api,
@@ -34,6 +34,7 @@ describe("Magpie package menu actions", () => {
       html: "<html><head></head><body></body></html>",
       assetDirectory: "/plugin/page",
     });
+    api.call.mockResolvedValue({ saved: true });
     const onActionResult = vi.fn();
     render(
       <MagpiePackageViewer
@@ -50,13 +51,50 @@ describe("Magpie package menu actions", () => {
     const frame = (await screen.findByTitle("Page")) as HTMLIFrameElement;
     const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
     fireEvent.load(frame);
-    await waitFor(() => expect(postMessage).toHaveBeenCalledOnce());
-    const request = postMessage.mock.calls[0][0] as {
-      magpie: number;
-      event: string;
-      requestId: string;
-      data: unknown;
+    await waitFor(() =>
+      expect(
+        postMessage.mock.calls.some(
+          ([message]) =>
+            !!message &&
+            typeof message === "object" &&
+            (message as { event?: unknown }).event === "action",
+        ),
+      ).toBe(true),
+    );
+    const optionsRequest = {
+      magpie: 1,
+      event: "request",
+      id: "options-set-1",
+      method: "options.set",
+      params: { options: { port: 3478 } },
     };
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: optionsRequest,
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.contentWindow,
+        data: optionsRequest,
+      }),
+    );
+    await waitFor(() => expect(api.call).toHaveBeenCalledTimes(1));
+    expect(api.call).toHaveBeenCalledWith("example", "options.set", {
+      options: { port: 3478 },
+    });
+    const request = postMessage.mock.calls
+      .map(
+        ([message]) =>
+          message as {
+            magpie: number;
+            event: string;
+            requestId: string;
+            data: unknown;
+          },
+      )
+      .find((message) => message?.event === "action")!;
     expect(request).toMatchObject({
       magpie: 1,
       event: "action",
