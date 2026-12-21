@@ -166,6 +166,7 @@ fn scan_sqlite(conn: &Connection, db_path: &Path) -> rusqlite::Result<Vec<Sessio
             source_path: Some(source_path),
             resume_command: None, // OpenClaw sessions are gateway-managed, no CLI resume
             session_id,
+            ..SessionMeta::default()
         });
     }
     Ok(sessions)
