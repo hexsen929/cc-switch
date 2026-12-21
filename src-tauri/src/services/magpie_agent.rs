@@ -2105,7 +2105,7 @@ mod agent_launch_tests {
                     .to_string_lossy()
                     .as_ref(),
                 "--model",
-                "openai/gpt-test",
+                "magpie/openai/gpt-test",
             ]
         );
         assert_eq!(
