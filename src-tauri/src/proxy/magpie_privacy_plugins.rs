@@ -727,6 +727,7 @@ mod tests {
     #[test]
     fn appends_weights_only_for_privacy_models() {
         let root = tempfile::tempdir().unwrap();
+        let package_root = root.path().canonicalize().unwrap();
         let bin = root.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let executable = bin.join("privacy");
@@ -740,10 +741,10 @@ mod tests {
             args: vec!["--stdio".into()],
         };
         let weights = root.path().join("model.gguf");
-        let models = resolve_launcher(root.path(), &launcher, Some(weights.clone())).unwrap();
+        let models = resolve_launcher(&package_root, &launcher, Some(weights.clone())).unwrap();
         assert_eq!(models.args, ["--stdio", weights.to_string_lossy().as_ref()]);
         assert_eq!(models.weights, Some(weights));
-        let rules = resolve_launcher(root.path(), &launcher, None).unwrap();
+        let rules = resolve_launcher(&package_root, &launcher, None).unwrap();
         assert_eq!(rules.args, ["--stdio"]);
         assert_eq!(rules.weights, None);
     }
