@@ -85,6 +85,31 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/set_request_diagnostics_config`, () =>
     success(null),
   ),
+  http.post(`${TAURI_ENDPOINT}/get_provider_plugin_registry`, () =>
+    success({ plugins: {} }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/list_magpie_routing_strategies`, () =>
+    success([]),
+  ),
+  http.post(`${TAURI_ENDPOINT}/discover_magpie_provider_actions`, () =>
+    success({
+      pluginId: "",
+      packageName: null,
+      packageVersion: null,
+      extensions: {
+        packageName: null,
+        packageVersion: null,
+        hasHostEntry: false,
+        page: null,
+        panels: [],
+        actions: [],
+        agent: null,
+        privacyModels: null,
+        privacyRules: null,
+      },
+      actions: [],
+    }),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_search_mcp_config`, () =>
     success({
       config: {

@@ -110,6 +110,7 @@ struct RunningPrivacyHelper {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     _stderr_drain: JoinHandle<()>,
+    #[allow(dead_code)] // Exposed by hello() when Privacy Models are wired.
     hello: MagpiePrivacyHello,
     stopped: bool,
 }
@@ -117,6 +118,7 @@ struct RunningPrivacyHelper {
 /// A single serialized privacy helper process. Magpie's binary protocol is
 /// one request/response at a time, so `find` holds this mutex for one turn.
 pub struct MagpiePrivacyModelProcess {
+    #[allow(dead_code)] // Used by launch_info() for model lifecycle/status UI.
     launch: MagpiePrivacyLaunchInfo,
     child: Mutex<RunningPrivacyHelper>,
 }
@@ -229,10 +231,12 @@ impl MagpiePrivacyModelProcess {
         }))
     }
 
+    #[allow(dead_code)]
     pub fn launch_info(&self) -> &MagpiePrivacyLaunchInfo {
         &self.launch
     }
 
+    #[allow(dead_code)]
     pub async fn hello(&self) -> MagpiePrivacyHello {
         self.child.lock().await.hello.clone()
     }
@@ -727,6 +731,7 @@ mod tests {
 
 /// Utility for launcher descriptor callers who hold separate `privacyModels`
 /// and `privacyRules` descriptors. Rules never append model weights.
+#[allow(dead_code)] // privacyModels launch exists, but no model-selection UI is wired yet.
 pub async fn start_privacy_models(
     package_root: impl AsRef<Path>,
     descriptor: &PrivacyModelsDescriptor,

@@ -193,7 +193,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn apply_magpie_order(providers: &mut Vec<Provider>, order: &[serde_json::Value]) -> bool {
+fn apply_magpie_order(providers: &mut [Provider], order: &[serde_json::Value]) -> bool {
     if order.len() != providers.len() {
         return false;
     }

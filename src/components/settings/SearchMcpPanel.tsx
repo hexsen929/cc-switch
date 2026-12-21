@@ -123,9 +123,11 @@ export function SearchMcpPanel() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     void providerPluginsApi
       .getRegistry()
-      .then((registry) =>
+      .then((registry) => {
+        if (!active) return;
         setSearchPlugins(
           Object.values(registry.plugins).filter(
             (plugin) =>
@@ -134,9 +136,14 @@ export function SearchMcpPanel() {
               plugin.grantedPermissions.search &&
               plugin.bundle.manifest.capabilities.includes("search"),
           ),
-        ),
-      )
-      .catch(() => setSearchPlugins([]));
+        );
+      })
+      .catch(() => {
+        if (active) setSearchPlugins([]);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const update = (patch: Partial<SearchMcpConfig>) => {

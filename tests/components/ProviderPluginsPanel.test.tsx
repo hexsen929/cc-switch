@@ -225,7 +225,7 @@ describe("Provider plugin lifecycle UI", () => {
       screen.getByRole("combobox", { name: "JavaScript runtime" }),
     ).toHaveValue("node");
     expect(screen.getByText(/registry\.npmjs\.org/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getAllByRole("checkbox").at(-1)!);
     fireEvent.click(screen.getByRole("button", { name: "Install disabled" }));
     await waitFor(() => expect(mocks.install).toHaveBeenCalledTimes(1));
     const [bundle] = mocks.install.mock.calls[0] as [
@@ -265,7 +265,7 @@ describe("Provider plugin lifecycle UI", () => {
         target: { value: "example-provider" },
       },
     );
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getAllByRole("checkbox").at(-1)!);
     fireEvent.click(
       screen.getByRole("button", {
         name: "Apply binding to selected Provider",
@@ -388,7 +388,7 @@ describe("Provider plugin lifecycle UI", () => {
         name: "npm package or local directory/file",
       }),
     ).toHaveValue("@example/opencode-provider-example@1.0.1");
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getAllByRole("checkbox").at(-1)!);
     fireEvent.click(screen.getByRole("button", { name: "Update plugin" }));
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
     const [bundle] = mocks.update.mock.calls[0] as [

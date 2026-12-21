@@ -82,6 +82,7 @@ interface ProviderCardActionsProps {
   providerId?: string;
   providerName: string;
   magpiePluginId?: string;
+  magpiePageEnabled?: boolean;
   presentation: CardPresentation;
   onEdit: () => void;
   onDelete: () => void;
@@ -106,6 +107,7 @@ export function ProviderCardActions({
   providerId,
   providerName,
   magpiePluginId,
+  magpiePageEnabled = false,
   presentation,
   onEdit,
   onDelete,
@@ -127,7 +129,7 @@ export function ProviderCardActions({
   useEffect(() => {
     let active = true;
     setMagpieActions(null);
-    if (!magpiePluginId)
+    if (!magpiePluginId || !magpiePageEnabled)
       return () => {
         active = false;
       };
@@ -142,7 +144,7 @@ export function ProviderCardActions({
     return () => {
       active = false;
     };
-  }, [magpiePluginId]);
+  }, [magpiePluginId, magpiePageEnabled]);
   const titleForAction = (action: MagpieProviderActions["actions"][number]) => {
     const language = i18n.resolvedLanguage ?? i18n.language;
     const baseLanguage = language.split("-")[0];

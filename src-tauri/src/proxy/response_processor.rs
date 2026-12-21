@@ -546,13 +546,10 @@ fn finish_magpie_runs_after_stream(
                     while let Some((end, next)) = sse_frame_boundary(&pending) {
                         let frame = pending.drain(..end).collect::<Vec<_>>();
                         let _separator = pending.drain(..next - end).collect::<Vec<_>>();
-                        match magpie_event_frame(frame, &runs, &context).await {
-                            Some(frame) => {
-                                let mut output = frame;
-                                output.extend_from_slice(b"\n\n");
-                                yield Ok::<Bytes, std::io::Error>(Bytes::from(output));
-                            }
-                            None => {}
+                        if let Some(frame) = magpie_event_frame(frame, &runs, &context).await {
+                            let mut output = frame;
+                            output.extend_from_slice(b"\n\n");
+                            yield Ok::<Bytes, std::io::Error>(Bytes::from(output));
                         }
                     }
                     if pending.len() > 64 * 1024 {

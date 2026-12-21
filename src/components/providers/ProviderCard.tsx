@@ -773,6 +773,10 @@ export function ProviderCard({
             providerId={provider.id}
             providerName={provider.name}
             magpiePluginId={provider.meta?.gatewayPluginId}
+            magpiePageEnabled={
+              Array.isArray(provider.settingsConfig.pluginCapabilities) &&
+              provider.settingsConfig.pluginCapabilities.includes("page")
+            }
             presentation={presentation}
             onEdit={() => onEdit(provider)}
             onDelete={() => onDelete(provider)}
