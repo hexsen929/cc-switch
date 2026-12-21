@@ -598,11 +598,11 @@ impl ProviderPluginBundle {
             .manifest
             .capabilities
             .contains(&ProviderPluginCapability::GatewayHooks)
-            && (!self
+            && (self
                 .manifest
                 .runtime
                 .as_ref()
-                .is_some_and(|runtime| runtime.package.is_some())
+                .is_none_or(|runtime| runtime.package.is_none())
                 || !self.manifest.permissions.gateway_hooks)
         {
             return Err(ProviderPluginError::HookCapabilityMismatch);

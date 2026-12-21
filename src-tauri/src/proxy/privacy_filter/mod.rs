@@ -207,14 +207,18 @@ impl Filter {
                 )
             })
             .collect();
-        replacements.extend(plugin_spans.iter().filter_map(|span| {
-            (span.start < span.end
-                && span.end <= text.len()
-                && text.is_char_boundary(span.start)
-                && text.is_char_boundary(span.end)
-                && !span.placeholder.is_empty())
-            .then(|| (span.start, span.end, span.placeholder.clone(), true))
-        }));
+        replacements.extend(
+            plugin_spans
+                .iter()
+                .filter(|span| {
+                    span.start < span.end
+                        && span.end <= text.len()
+                        && text.is_char_boundary(span.start)
+                        && text.is_char_boundary(span.end)
+                        && !span.placeholder.is_empty()
+                })
+                .map(|span| (span.start, span.end, span.placeholder.clone(), true)),
+        );
         replacements.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
 
         // merged 已按起点升序且互不重叠，单遍重建。替换结果和原文一样的命中（例如第二遍过滤时
@@ -334,14 +338,18 @@ impl ReversibleMask {
                 )
             })
             .collect();
-        spans.extend(plugin_spans.iter().filter_map(|span| {
-            (span.start < span.end
-                && span.end <= text.len()
-                && text.is_char_boundary(span.start)
-                && text.is_char_boundary(span.end)
-                && !span.placeholder.is_empty())
-            .then(|| (span.start, span.end, span.placeholder.clone(), true))
-        }));
+        spans.extend(
+            plugin_spans
+                .iter()
+                .filter(|span| {
+                    span.start < span.end
+                        && span.end <= text.len()
+                        && text.is_char_boundary(span.start)
+                        && text.is_char_boundary(span.end)
+                        && !span.placeholder.is_empty()
+                })
+                .map(|span| (span.start, span.end, span.placeholder.clone(), true)),
+        );
         spans.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
         if spans.is_empty() {
             return Ok((text.to_owned(), 0));
