@@ -259,12 +259,12 @@ pub async fn bind_provider_plugin_account(
         .get(&plugin_id)
         .filter(|plugin| plugin.enabled)
         .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
-    if !plugin
+    if plugin
         .bundle
         .manifest
         .runtime
         .as_ref()
-        .is_some_and(|runtime| runtime.package.is_some())
+        .is_none_or(|runtime| runtime.package.is_none())
     {
         return Err("OpenCode Provider account selection requires a package runtime".into());
     }
@@ -592,12 +592,12 @@ pub async fn invoke_provider_plugin_hook(
         (None, None) => None,
         _ => return Err("Provider app and card must be supplied together".into()),
     };
-    if !plugin
+    if plugin
         .bundle
         .manifest
         .runtime
         .as_ref()
-        .is_some_and(|runtime| runtime.package.is_some())
+        .is_none_or(|runtime| runtime.package.is_none())
         && plugin
             .granted_permissions
             .secret_scopes
@@ -611,24 +611,23 @@ pub async fn invoke_provider_plugin_hook(
         .unwrap_or("")
         .to_owned();
     let result = invoke_plugin_lifecycle(plugin.clone(), capability, input).await?;
-    if package_runtime
-        && capability == ProviderPluginCapability::Login
-        && selected_provider.is_some()
-    {
-        let (app_type, mut provider) = selected_provider.expect("checked selected package account");
-        match operation.as_str() {
-            "callback" | "apiKey" | "import" | "refresh" => {
-                provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(true)
+    if package_runtime && capability == ProviderPluginCapability::Login {
+        if let Some((app_type, mut provider)) = selected_provider {
+            match operation.as_str() {
+                "callback" | "apiKey" | "import" | "refresh" => {
+                    provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(true)
+                }
+                "logout" => {
+                    provider.settings_config["pluginAccountManaged"] =
+                        serde_json::Value::Bool(false)
+                }
+                _ => return Ok(result),
             }
-            "logout" => {
-                provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(false)
-            }
-            _ => return Ok(result),
+            state
+                .db
+                .save_provider(&app_type, &provider)
+                .map_err(|error| error.to_string())?;
         }
-        state
-            .db
-            .save_provider(&app_type, &provider)
-            .map_err(|error| error.to_string())?;
     }
     Ok(result)
 }
@@ -771,12 +770,12 @@ fn plugin_hook_input(
         .meta
         .as_ref()
         .map(|meta| &meta.gateway_plugin_secret_scopes);
-    if !plugin
+    if plugin
         .bundle
         .manifest
         .runtime
         .as_ref()
-        .is_some_and(|runtime| runtime.package.is_some())
+        .is_none_or(|runtime| runtime.package.is_none())
         && plugin
             .granted_permissions
             .secret_scopes
