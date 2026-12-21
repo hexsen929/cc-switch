@@ -491,10 +491,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
       </SettingsBlock>
 
       <SettingsBlock
-        title="Magpie Agent 连接"
+        title={t("proxy.magpieAgent.sectionTitle")}
         help={{
-          title: "Magpie Agent 连接",
-          body: "读取本机 Magpie 已安装的 magpie.agent 包，预览其 connect() 输出后再应用到 Agent 的 JSON 配置。",
+          title: t("proxy.magpieAgent.sectionTitle"),
+          body: t("proxy.magpieAgent.sectionDescription"),
         }}
       >
         <div className="rounded-panel border border-border bg-surface p-5">

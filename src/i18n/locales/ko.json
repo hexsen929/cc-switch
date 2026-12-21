@@ -1424,7 +1424,10 @@
       "pendingEnabled": "The enable setting has unsaved changes. Save to apply.",
       "orderedKeys": "Use keys in order (off for rotation)",
       "instanceUrl": "SearXNG instance URL (required)",
-      "gatewayHint": "Search MCP shares the local proxy with model routing. A running proxy does not mean search is enabled; disabling search keeps model routing running. Saving with search enabled starts the proxy. LAN access needs a gateway key permitting web-search; page fetching excludes private networks."
+      "gatewayHint": "Search MCP shares the local proxy with model routing. A running proxy does not mean search is enabled; disabling search keeps model routing running. Saving with search enabled starts the proxy. LAN access needs a gateway key permitting web-search; page fetching excludes private networks.",
+      "pluginAuthNoAccounts": "This API needs a signed-in Provider account from the same plugin.",
+      "pluginAuthAccount": "Plugin sign-in account",
+      "pluginAuthChooseAccount": "Choose a signed-in account"
     }
   },
   "apps": {
@@ -4621,7 +4624,8 @@
       "saved": "Routing strategy saved",
       "saveFailed": "Failed to save routing strategy",
       "hint": "When auto failover is on and the queue has multiple providers, this decides the primary route and failover order. No effect with a single provider.",
-      "title": "Routing strategy"
+      "title": "Routing strategy",
+      "magpiePluginHint": "This installed Magpie middleware chooses provider order for this request. If it fails or returns an invalid order, the saved provider order is used."
     },
     "mode": {
       "global": "Global failover mode",
@@ -4663,6 +4667,50 @@
       "modelQueueTitle": "Model fallback queue",
       "modelQueueDescription": "Try providers from top to bottom. An empty model queue uses global fallbacks.",
       "queueDisabledHint": "Model routing is disabled. Enable Claude model routing in the provider list first."
+    },
+    "magpieAgent": {
+      "notSelected": "Select an installed Agent plugin first.",
+      "modelsInvalid": "Models must be a JSON array of at most 512 objects with an id and optional name.",
+      "modelsParseFailed": "The model list JSON is invalid: {{error}}",
+      "rollbackDone": "Restored the configuration from before Apply.",
+      "description": "Discovers installed Magpie {{extension}} packages. Preview and Apply support plain JSON configuration files under your home directory. Apply checks that the preview is still current and creates a byte-for-byte backup. A custom directory is used only to find installed Magpie packages. Arbitrary npm packages are not installed.",
+      "pluginsRootPlaceholder": "Magpie plugins/node_modules (leave empty to use the default)",
+      "pluginsRootLabel": "Magpie plugin directory",
+      "rediscover": "Discover again",
+      "packagePreparationConsent": "I confirm preparing installed and process-approved CC Switch Provider packages. An uncached npm package may run install lifecycle scripts with my user permissions.",
+      "discoverProviderPackages": "Discover Agents in CC Switch Provider packages",
+      "noAgents": "No Agent packages found",
+      "sourceProvider": "CC Switch Provider",
+      "sourceBoth": "Magpie + CC Switch",
+      "sourceMagpie": "Magpie",
+      "configPath": "Agent config file",
+      "gatewayUrlPlaceholder": "Gateway address, for example http://127.0.0.1:3425",
+      "gatewayUrl": "Gateway address",
+      "gatewayV1Placeholder": "/v1 address (defaults to gateway address + /v1)",
+      "gatewayV1": "OpenAI v1 address",
+      "gatewayKey": "Gateway key",
+      "startupModelOptional": "Startup model (optional, field {{field}})",
+      "agentSelectsModel": "This Agent selects its model from its own model list",
+      "startupModel": "Startup model",
+      "modelListLabel": "Model list JSON passed to connect() (context, output, images and efforts are supported)",
+      "descriptorPath": "Descriptor {{path}}",
+      "preview": "Preview configuration",
+      "apply": "Apply safely",
+      "rollback": "Roll back this Apply",
+      "appliedBackup": "Applied. Backup: {{path}}",
+      "newFileRollback": "the original file did not exist, rollback removes the new file",
+      "configUnchanged": "The configuration is already in the expected state.",
+      "beforeUnset": "(unset)",
+      "afterDeleted": "(deleted)",
+      "ownModels": "Agent-owned models (own)",
+      "pluginPage": "Magpie plugin page",
+      "panelTitle": "Magpie {{slot}} panel",
+      "pagePreview": "Plugin page preview",
+      "pageOrPanel": "Magpie page or panel",
+      "previewLimit": "Preview runs in an isolated iframe. Magpie page APIs and network access are unavailable.",
+      "pageLoading": "Loading plugin page…",
+      "sectionTitle": "Magpie Agent connection",
+      "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config."
     }
   },
   "streamCheck": {

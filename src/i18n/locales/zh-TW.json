@@ -1424,7 +1424,10 @@
       "addPluginSearch": "Add",
       "pluginBaseUrlOptional": "Plugin API URL (optional)",
       "pluginReadsPage": "This API can also be used for web_fetch",
-      "pluginSearchOnly": "Used for web_search only"
+      "pluginSearchOnly": "Used for web_search only",
+      "pluginAuthNoAccounts": "This API needs a signed-in Provider account from the same plugin.",
+      "pluginAuthAccount": "Plugin sign-in account",
+      "pluginAuthChooseAccount": "Choose a signed-in account"
     }
   },
   "apps": {
@@ -4409,7 +4412,8 @@
         "usage": "最少使用優先：優先選擇本次執行中被選中次數最少的供應商。",
         "smart": "額度感知·智慧：在仍有額度的供應商裡優先用「最快重置」的那家，讓即將重置的額度盡量用滿、少浪費。讀取最近一次用量快照，拿不到額度時自動按順序回落。",
         "pace": "額度感知·配速：優先用「距重置前每小時可用額度最多」的那家，把週期額度攤勻、避免早早用完。讀取最近一次用量快照，拿不到額度時自動按順序回落。"
-      }
+      },
+      "magpiePluginHint": "This installed Magpie middleware chooses provider order for this request. If it fails or returns an invalid order, the saved provider order is used."
     },
     "routingSticky": {
       "title": "會話黏性",
@@ -4663,6 +4667,50 @@
       "modelQueueTitle": "模型备用队列",
       "modelQueueDescription": "从上到下依次尝试；若该模型未配置备用列表，则回退全局备用队列。",
       "queueDisabledHint": "模型路由当前未启用。请先回到供应商列表，启用“Claude 模型路由（模型->供应商）”。"
+    },
+    "magpieAgent": {
+      "notSelected": "Select an installed Agent plugin first.",
+      "modelsInvalid": "Models must be a JSON array of at most 512 objects with an id and optional name.",
+      "modelsParseFailed": "The model list JSON is invalid: {{error}}",
+      "rollbackDone": "Restored the configuration from before Apply.",
+      "description": "Discovers installed Magpie {{extension}} packages. Preview and Apply support plain JSON configuration files under your home directory. Apply checks that the preview is still current and creates a byte-for-byte backup. A custom directory is used only to find installed Magpie packages. Arbitrary npm packages are not installed.",
+      "pluginsRootPlaceholder": "Magpie plugins/node_modules (leave empty to use the default)",
+      "pluginsRootLabel": "Magpie plugin directory",
+      "rediscover": "Discover again",
+      "packagePreparationConsent": "I confirm preparing installed and process-approved CC Switch Provider packages. An uncached npm package may run install lifecycle scripts with my user permissions.",
+      "discoverProviderPackages": "Discover Agents in CC Switch Provider packages",
+      "noAgents": "No Agent packages found",
+      "sourceProvider": "CC Switch Provider",
+      "sourceBoth": "Magpie + CC Switch",
+      "sourceMagpie": "Magpie",
+      "configPath": "Agent config file",
+      "gatewayUrlPlaceholder": "Gateway address, for example http://127.0.0.1:3425",
+      "gatewayUrl": "Gateway address",
+      "gatewayV1Placeholder": "/v1 address (defaults to gateway address + /v1)",
+      "gatewayV1": "OpenAI v1 address",
+      "gatewayKey": "Gateway key",
+      "startupModelOptional": "Startup model (optional, field {{field}})",
+      "agentSelectsModel": "This Agent selects its model from its own model list",
+      "startupModel": "Startup model",
+      "modelListLabel": "Model list JSON passed to connect() (context, output, images and efforts are supported)",
+      "descriptorPath": "Descriptor {{path}}",
+      "preview": "Preview configuration",
+      "apply": "Apply safely",
+      "rollback": "Roll back this Apply",
+      "appliedBackup": "Applied. Backup: {{path}}",
+      "newFileRollback": "the original file did not exist, rollback removes the new file",
+      "configUnchanged": "The configuration is already in the expected state.",
+      "beforeUnset": "(unset)",
+      "afterDeleted": "(deleted)",
+      "ownModels": "Agent-owned models (own)",
+      "pluginPage": "Magpie plugin page",
+      "panelTitle": "Magpie {{slot}} panel",
+      "pagePreview": "Plugin page preview",
+      "pageOrPanel": "Magpie page or panel",
+      "previewLimit": "Preview runs in an isolated iframe. Magpie page APIs and network access are unavailable.",
+      "pageLoading": "Loading plugin page…",
+      "sectionTitle": "Magpie Agent connection",
+      "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config."
     }
   },
   "streamCheck": {

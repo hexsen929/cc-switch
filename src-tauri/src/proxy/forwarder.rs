@@ -1562,6 +1562,7 @@ impl RequestForwarder {
         provider: &Provider,
         adapter: &dyn ProviderAdapter,
         pinned_copilot_account: Option<&str>,
+        request_model: &str,
     ) -> Result<Option<PreparedManagedAccount>, ProxyError> {
         let magpie_can_skip_account = !self.magpie_gateway_runs.is_empty();
         if !self.subscription_account_failover && !magpie_can_skip_account {
@@ -1643,7 +1644,7 @@ impl RequestForwarder {
                     provider,
                     auth_provider,
                     &candidate,
-                    &self.request_model,
+                    request_model,
                 )
                 .await
             {
@@ -2636,8 +2637,18 @@ impl RequestForwarder {
                 "Codex 原生官方登录路由不支持 LAN 网关，请选择可代理的供应商".to_string(),
             ));
         }
+        let request_model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let prepared_account = self
-            .prepare_managed_account(app_type, provider, adapter, retry_auto.pinned_account())
+            .prepare_managed_account(
+                app_type,
+                provider,
+                adapter,
+                retry_auto.pinned_account(),
+                request_model,
+            )
             .await?;
         let provider = prepared_account
             .as_ref()

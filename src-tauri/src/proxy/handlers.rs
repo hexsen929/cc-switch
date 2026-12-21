@@ -723,6 +723,7 @@ async fn handle_messages_for_app(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
 
     ctx.track_route(&extensions, &headers, &body);
     let raw_endpoint = uri
@@ -1751,7 +1752,7 @@ pub async fn handle_chat_completions(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let mut body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
+    let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let mut body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
@@ -1793,6 +1794,7 @@ pub async fn handle_chat_completions(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, "/chat/completions");
 
@@ -1917,7 +1919,7 @@ async fn handle_responses_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let mut body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
+    let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let mut body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
@@ -1963,6 +1965,7 @@ async fn handle_responses_for_app(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, responses_endpoint.path());
 
@@ -2293,6 +2296,7 @@ async fn handle_codex_standalone_passthrough(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, canonical_endpoint);
 
@@ -4046,6 +4050,7 @@ pub async fn handle_gemini(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
     if uri.path().ends_with(":generateContent") || uri.path().ends_with(":streamGenerateContent") {
         ctx.track_route(&extensions, &headers, &body);
     }
@@ -4217,6 +4222,7 @@ pub async fn handle_agy(
     )
     .await?;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
+    ctx.capture_magpie_gateway_request(&body);
     if user_chat {
         ctx.track_route(&extensions, &headers, &body);
     }

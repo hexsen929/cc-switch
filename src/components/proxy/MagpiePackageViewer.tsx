@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { MagpiePackageExtensions } from "@/lib/api/providerPlugins";
 import {
@@ -67,6 +68,7 @@ function PackageFrame({
   item: ViewItem;
   action?: { id: string; provider: { id: string; name: string } };
 }) {
+  const { t } = useTranslation();
   const [document, setDocument] = useState<MagpiePluginHtmlDocument | null>(
     null,
   );
@@ -93,7 +95,11 @@ function PackageFrame({
     return <p className="p-3 text-xs text-danger">{error}</p>;
   }
   if (!document) {
-    return <p className="p-3 text-xs text-fg-2">正在载入插件页面…</p>;
+    return (
+      <p className="p-3 text-xs text-fg-2">
+        {t("proxy.magpieAgent.pageLoading")}
+      </p>
+    );
   }
   return (
     <iframe
@@ -129,12 +135,13 @@ export function MagpiePackageViewer({
   extensions,
   action,
 }: MagpiePackageViewerProps) {
+  const { t } = useTranslation();
   const items: ViewItem[] = [
     ...(extensions.page
       ? [
           {
             key: "page",
-            title: extensions.page.title || "Magpie 插件页面",
+            title: extensions.page.title || t("proxy.magpieAgent.pluginPage"),
             slot: "page",
             relative: extensions.page.file.relative,
           },
@@ -142,7 +149,8 @@ export function MagpiePackageViewer({
       : []),
     ...extensions.panels.map((panel, index) => ({
       key: `panel-${index}-${panel.slot}`,
-      title: panel.title || `Magpie ${panel.slot} 面板`,
+      title:
+        panel.title || t("proxy.magpieAgent.panelTitle", { slot: panel.slot }),
       slot: panel.slot,
       relative: panel.file.relative,
     })),
@@ -163,10 +171,12 @@ export function MagpiePackageViewer({
   return (
     <section className="space-y-2 rounded-panel border border-border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium">插件页面预览</span>
+        <span className="text-xs font-medium">
+          {t("proxy.magpieAgent.pagePreview")}
+        </span>
         <select
           className="h-8 min-w-0 flex-1 rounded-control border border-border bg-surface px-2 text-xs text-fg-1"
-          aria-label="Magpie 页面或面板"
+          aria-label={t("proxy.magpieAgent.pageOrPanel")}
           value={selected.key}
           onChange={(event) => setSelectedKey(event.target.value)}
         >
@@ -184,8 +194,7 @@ export function MagpiePackageViewer({
         action={action}
       />
       <p className="text-[11px] text-fg-3">
-        预览在隔离 iframe 中运行。当前不提供 Magpie 页面
-        API、网络连接或插件菜单动作。
+        {t("proxy.magpieAgent.previewLimit")}
       </p>
     </section>
   );

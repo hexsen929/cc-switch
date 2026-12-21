@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
   magpieAgentApi,
@@ -15,6 +16,7 @@ const textAreaClassName =
   "w-full rounded-control border border-border bg-surface px-3 py-2 font-mono text-xs text-fg-1";
 
 export function MagpieAgentPanel() {
+  const { t } = useTranslation();
   const [pluginsRoot, setPluginsRoot] = useState("");
   const [packages, setPackages] = useState<MagpieAgentPackage[]>([]);
   const [notices, setNotices] = useState<string[]>([]);
@@ -99,7 +101,7 @@ export function MagpieAgentPanel() {
   }, []);
 
   const buildInput = (): MagpieAgentConnectInput => {
-    if (!selected) throw new Error("请先选择已安装的 Agent 插件");
+    if (!selected) throw new Error(t("proxy.magpieAgent.notSelected"));
     let models: Array<{ id: string; name: string; [key: string]: unknown }>;
     try {
       const parsed: unknown = JSON.parse(modelsText);
@@ -117,7 +119,7 @@ export function MagpieAgentPanel() {
               typeof (item as { name?: unknown }).name !== "string"),
         )
       ) {
-        throw new Error("模型必须是最多 512 项的 [{id, name?}] 数组");
+        throw new Error(t("proxy.magpieAgent.modelsInvalid"));
       }
       models = parsed.map((item) => {
         const model = item as Record<string, unknown> & {
@@ -131,7 +133,9 @@ export function MagpieAgentPanel() {
         };
       });
     } catch (cause) {
-      throw new Error(`模型列表 JSON 无效：${String(cause)}`);
+      throw new Error(
+        t("proxy.magpieAgent.modelsParseFailed", { error: String(cause) }),
+      );
     }
     return {
       agentId: selected.agent.id,
@@ -186,7 +190,7 @@ export function MagpieAgentPanel() {
     try {
       await magpieAgentApi.rollback(receipt);
       setReceipt(null);
-      setError("已恢复到 Apply 前的配置。");
+      setError(t("proxy.magpieAgent.rollbackDone"));
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -197,25 +201,22 @@ export function MagpieAgentPanel() {
   return (
     <div className="space-y-3">
       <p className="text-xs text-fg-2">
-        发现 Magpie 已安装的 <code>magpie.agent</code> 包。预览和 Apply
-        只处理当前用户 home 内的纯 JSON 配置；Apply
-        前会检查预览是否过期并创建原文件备份。自定义目录仅用于 Magpie
-        已安装插件；不会安装任意 npm 包。
+        {t("proxy.magpieAgent.description", { extension: "magpie.agent" })}
       </p>
       <div className="grid gap-2 md:grid-cols-[1fr_auto]">
         <input
           className={fieldClassName}
           value={pluginsRoot}
           onChange={(event) => setPluginsRoot(event.target.value)}
-          placeholder="Magpie plugins/node_modules（可留空使用默认路径）"
-          aria-label="Magpie 插件目录"
+          placeholder={t("proxy.magpieAgent.pluginsRootPlaceholder")}
+          aria-label={t("proxy.magpieAgent.pluginsRootLabel")}
         />
         <Button
           variant="neutral"
           disabled={busy}
           onClick={() => void discover()}
         >
-          重新发现
+          {t("proxy.magpieAgent.rediscover")}
         </Button>
       </div>
       <label className="flex items-start gap-2 rounded-control border border-warning/40 bg-warning/5 p-2 text-xs text-fg-2">
@@ -226,17 +227,14 @@ export function MagpieAgentPanel() {
             setPackagePreparationConfirmed(event.target.checked)
           }
         />
-        <span>
-          我确认准备 CC Switch 已安装且已授权进程执行的 Provider 包。尚未缓存的
-          npm 包可能运行其安装生命周期脚本，脚本以当前用户权限执行。
-        </span>
+        <span>{t("proxy.magpieAgent.packagePreparationConsent")}</span>
       </label>
       <Button
         variant="neutral"
         disabled={busy || !packagePreparationConfirmed}
         onClick={() => void discoverProviderPackages()}
       >
-        发现 CC Switch Provider 包中的 Agent
+        {t("proxy.magpieAgent.discoverProviderPackages")}
       </Button>
       {notices.length > 0 && (
         <ul className="list-inside list-disc space-y-1 text-xs text-fg-2">
@@ -254,19 +252,21 @@ export function MagpieAgentPanel() {
             setPreview(null);
             setReceipt(null);
           }}
-          aria-label="Magpie Agent"
+          aria-label={t("proxy.magpieAgent.selectAgent")}
         >
-          {packages.length === 0 && <option value="">没有发现 Agent 包</option>}
+          {packages.length === 0 && (
+            <option value="">{t("proxy.magpieAgent.noAgents")}</option>
+          )}
           {packages.map((item) => {
             const key = `${item.packageName}:${item.agent.id}`;
             return (
               <option key={key} value={key}>
                 {item.agent.name} · {item.packageName}@{item.packageVersion}
                 {item.sourceKind === "ccSwitchProviderPlugin"
-                  ? " · CC Switch Provider"
+                  ? ` · ${t("proxy.magpieAgent.sourceProvider")}`
                   : item.sourceKind === "both"
-                    ? " · Magpie + CC Switch"
-                    : " · Magpie"}
+                    ? ` · ${t("proxy.magpieAgent.sourceBoth")}`
+                    : ` · ${t("proxy.magpieAgent.sourceMagpie")}`}
               </option>
             );
           })}
@@ -276,7 +276,7 @@ export function MagpieAgentPanel() {
             className={fieldClassName}
             readOnly
             value={selected.agent.config}
-            aria-label="Agent 配置文件"
+            aria-label={t("proxy.magpieAgent.configPath")}
           />
         )}
       </div>
@@ -285,15 +285,15 @@ export function MagpieAgentPanel() {
           className={fieldClassName}
           value={gatewayUrl}
           onChange={(event) => setGatewayUrl(event.target.value)}
-          placeholder="网关地址，例如 http://127.0.0.1:3425"
-          aria-label="网关地址"
+          placeholder={t("proxy.magpieAgent.gatewayUrlPlaceholder")}
+          aria-label={t("proxy.magpieAgent.gatewayUrl")}
         />
         <input
           className={fieldClassName}
           value={gatewayV1}
           onChange={(event) => setGatewayV1(event.target.value)}
-          placeholder="/v1 地址（留空则由网关地址加 /v1）"
-          aria-label="OpenAI v1 地址"
+          placeholder={t("proxy.magpieAgent.gatewayV1Placeholder")}
+          aria-label={t("proxy.magpieAgent.gatewayV1")}
         />
       </div>
       <div className="grid gap-2 md:grid-cols-2">
@@ -303,8 +303,8 @@ export function MagpieAgentPanel() {
           autoComplete="off"
           value={gatewayKey}
           onChange={(event) => setGatewayKey(event.target.value)}
-          placeholder="网关 Key"
-          aria-label="网关 Key"
+          placeholder={t("proxy.magpieAgent.gatewayKey")}
+          aria-label={t("proxy.magpieAgent.gatewayKey")}
         />
         <input
           className={fieldClassName}
@@ -312,17 +312,16 @@ export function MagpieAgentPanel() {
           onChange={(event) => setModel(event.target.value)}
           placeholder={
             selected?.agent.model
-              ? `启动模型（可选；字段 ${selected.agent.model}）`
-              : "此 Agent 在自身的模型列表里选模型"
+              ? t("proxy.magpieAgent.startupModelOptional", {
+                  field: selected.agent.model,
+                })
+              : t("proxy.magpieAgent.agentSelectsModel")
           }
-          aria-label="启动模型"
+          aria-label={t("proxy.magpieAgent.startupModel")}
         />
       </div>
       <label className="block space-y-1 text-xs text-fg-2">
-        <span>
-          传给 connect() 的模型列表 JSON（可带 context、output、images、efforts
-          等字段）
-        </span>
+        <span>{t("proxy.magpieAgent.modelListLabel")}</span>
         <textarea
           className={textAreaClassName}
           rows={3}
@@ -336,7 +335,9 @@ export function MagpieAgentPanel() {
       )}
       {selected && (
         <p className="break-all text-[11px] text-fg-3">
-          Descriptor: {selected.descriptorPath}
+          {t("proxy.magpieAgent.descriptorPath", {
+            path: selected.descriptorPath,
+          })}
         </p>
       )}
       <div className="flex flex-wrap gap-2">
@@ -345,13 +346,13 @@ export function MagpieAgentPanel() {
           disabled={busy || !selected}
           onClick={() => void previewConfig()}
         >
-          预览配置
+          {t("proxy.magpieAgent.preview")}
         </Button>
         <Button
           disabled={busy || !preview || preview.changes.length === 0}
           onClick={() => void applyConfig()}
         >
-          安全应用
+          {t("proxy.magpieAgent.apply")}
         </Button>
         {receipt && (
           <Button
@@ -359,14 +360,16 @@ export function MagpieAgentPanel() {
             disabled={busy}
             onClick={() => void rollback()}
           >
-            回滚本次应用
+            {t("proxy.magpieAgent.rollback")}
           </Button>
         )}
       </div>
       {error && <p className="break-words text-xs text-fg-2">{error}</p>}
       {receipt && (
         <p className="break-all text-xs text-fg-2">
-          已应用。备份：{receipt.backupPath ?? "原文件不存在；回滚会删除新文件"}
+          {t("proxy.magpieAgent.appliedBackup", {
+            path: receipt.backupPath ?? t("proxy.magpieAgent.newFileRollback"),
+          })}
         </p>
       )}
       {preview && (
@@ -376,7 +379,9 @@ export function MagpieAgentPanel() {
           </div>
           <p className="text-xs text-fg-2">{preview.note}</p>
           {preview.changes.length === 0 ? (
-            <p className="text-xs text-fg-2">配置已经是预期状态，无需写入。</p>
+            <p className="text-xs text-fg-2">
+              {t("proxy.magpieAgent.configUnchanged")}
+            </p>
           ) : (
             <div className="max-h-56 space-y-1 overflow-y-auto">
               {preview.changes.map((change, index) => (
@@ -386,10 +391,10 @@ export function MagpieAgentPanel() {
                 >
                   <code className="break-all">{change.path}</code>
                   <span className="break-all text-fg-3">
-                    {change.before ?? "(未设置)"}
+                    {change.before ?? t("proxy.magpieAgent.beforeUnset")}
                   </span>
                   <span className="break-all text-fg-1">
-                    {change.after ?? "(删除)"}
+                    {change.after ?? t("proxy.magpieAgent.afterDeleted")}
                   </span>
                 </div>
               ))}
@@ -397,7 +402,7 @@ export function MagpieAgentPanel() {
           )}
           {preview.ownModels.length > 0 && (
             <details className="text-xs">
-              <summary>Agent 自有模型（own）</summary>
+              <summary>{t("proxy.magpieAgent.ownModels")}</summary>
               <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap rounded bg-surface p-2">
                 {JSON.stringify(preview.ownModels, null, 2)}
               </pre>

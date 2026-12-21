@@ -330,7 +330,7 @@ pub async fn handle_non_streaming(
         match read_decoded_body(response, ctx.tag, body_timeout).await {
             Ok(decoded) => decoded,
             Err(error) => {
-                run_magpie_response_hooks(ctx, StatusCode::BAD_GATEWAY, None, true).await;
+                run_magpie_response_hooks(ctx, http::StatusCode::BAD_GATEWAY, None, true).await;
                 return Err(error);
             }
         };

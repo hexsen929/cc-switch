@@ -659,6 +659,7 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   assert.equal(usage.success, true);
   assert.deepEqual(usage.actions, [
     { id: "claim", label: "Claim reward", confirm: "Claim now?" },
+    { id: "extra", label: "Too many" },
   ]);
   assert.deepEqual(
     await client.call("provider.action", {
@@ -745,7 +746,6 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
             stateSeen: "gateway-onRequest",
           },
         },
-        null,
       ],
     },
   );
@@ -790,7 +790,7 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   );
   assert.deepEqual(
     await client.call("plugin.gateway.onSignIn", {
-      payload: { provider: "fixture", account: "card-A", state: "signed_in" },
+      event: { provider: "fixture", account: "card-A", state: "signed_in" },
     }),
     {
       results: [
@@ -803,7 +803,6 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
             signInHookSeen: true,
           },
         },
-        null,
       ],
     },
   );

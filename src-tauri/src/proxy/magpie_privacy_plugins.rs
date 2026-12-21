@@ -605,8 +605,7 @@ mod tests {
         MAX_HELLO_LINE_BYTES,
     };
     use crate::proxy::magpie_extensions::{PackageFile, PluginLauncher};
-    use std::path::{Path, PathBuf};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 
     #[test]
     fn encodes_magpie_request_as_little_endian_byte_lengths() {
@@ -623,7 +622,8 @@ mod tests {
 
     #[tokio::test]
     async fn reads_bounded_json_greeting_line_without_consuming_binary_tail() {
-        let (mut writer, mut reader) = tokio::io::duplex(256);
+        let (mut writer, reader) = tokio::io::duplex(256);
+        let mut reader = BufReader::new(reader);
         writer
             .write_all(b"{\"device\":\"CPU\"}\n\x01\x02")
             .await
@@ -639,7 +639,8 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_an_oversized_greeting_before_unbounded_reading() {
-        let (mut writer, mut reader) = tokio::io::duplex(128);
+        let (mut writer, reader) = tokio::io::duplex(128);
+        let mut reader = BufReader::new(reader);
         writer.write_all(b"123456789\n").await.unwrap();
         assert!(read_bounded_line(&mut reader, 8).await.is_err());
     }

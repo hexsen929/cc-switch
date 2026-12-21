@@ -1424,7 +1424,10 @@
       "addPluginSearch": "添加",
       "pluginBaseUrlOptional": "插件 API 地址（选填）",
       "pluginReadsPage": "此 API 也可用于 web_fetch",
-      "pluginSearchOnly": "仅用于 web_search"
+      "pluginSearchOnly": "仅用于 web_search",
+      "pluginAuthNoAccounts": "此 API 需要使用同一插件中已登录的 Provider 账号。",
+      "pluginAuthAccount": "插件登录账号",
+      "pluginAuthChooseAccount": "选择已登录账号"
     }
   },
   "apps": {
@@ -4409,7 +4412,8 @@
         "usage": "最少使用优先：优先选择本次运行中被选中次数最少的供应商。",
         "smart": "额度感知·智能：在仍有额度的供应商里优先用「最快重置」的那家，让即将重置的额度尽量用满、少浪费。读取最近一次用量快照，拿不到额度时自动按顺序回落。",
         "pace": "额度感知·配速：优先用「距重置前每小时可用额度最多」的那家，把周期额度摊匀、避免早早用完。读取最近一次用量快照，拿不到额度时自动按顺序回落。"
-      }
+      },
+      "magpiePluginHint": "此 Magpie 中间件会为当前请求选择供应商顺序。调用失败或顺序无效时会沿用已保存的顺序。"
     },
     "routingSticky": {
       "title": "会话粘性",
@@ -4663,6 +4667,50 @@
       "modelQueueTitle": "模型备用队列",
       "modelQueueDescription": "从上到下依次尝试；若该模型未配置备用列表，则回退全局备用队列。",
       "queueDisabledHint": "模型路由当前未启用。请先回到供应商列表，启用“Claude 模型路由（模型->供应商）”。"
+    },
+    "magpieAgent": {
+      "notSelected": "请先选择已安装的 Agent 插件。",
+      "modelsInvalid": "模型列表必须是最多 512 项的 JSON 数组，每项包含 id 和可选 name。",
+      "modelsParseFailed": "模型列表 JSON 无效：{{error}}",
+      "rollbackDone": "已恢复到应用前的配置。",
+      "description": "发现已安装的 Magpie {{extension}} 包。预览和应用仅支持用户主目录内的纯 JSON 配置。应用前会检查预览是否仍然有效，并创建原文件的逐字节备份。自定义目录仅用于查找已安装的 Magpie 包，不会安装任意 npm 包。",
+      "pluginsRootPlaceholder": "Magpie plugins/node_modules（留空使用默认路径）",
+      "pluginsRootLabel": "Magpie 插件目录",
+      "rediscover": "重新发现",
+      "packagePreparationConsent": "我确认准备已安装且已授权进程执行的 CC Switch Provider 包。未缓存的 npm 包可能以当前用户权限运行安装生命周期脚本。",
+      "discoverProviderPackages": "发现 CC Switch Provider 包中的 Agent",
+      "noAgents": "没有发现 Agent 包",
+      "sourceProvider": "CC Switch Provider",
+      "sourceBoth": "Magpie + CC Switch",
+      "sourceMagpie": "Magpie",
+      "configPath": "Agent 配置文件",
+      "gatewayUrlPlaceholder": "网关地址，例如 http://127.0.0.1:3425",
+      "gatewayUrl": "网关地址",
+      "gatewayV1Placeholder": "/v1 地址（留空时使用网关地址加 /v1）",
+      "gatewayV1": "OpenAI v1 地址",
+      "gatewayKey": "网关 Key",
+      "startupModelOptional": "启动模型（可选，字段 {{field}}）",
+      "agentSelectsModel": "此 Agent 在自己的模型列表中选择模型",
+      "startupModel": "启动模型",
+      "modelListLabel": "传给 connect() 的模型列表 JSON（可包含 context、output、images、efforts）",
+      "descriptorPath": "描述文件 {{path}}",
+      "preview": "预览配置",
+      "apply": "安全应用",
+      "rollback": "回滚本次应用",
+      "appliedBackup": "已应用。备份：{{path}}",
+      "newFileRollback": "原文件不存在，回滚时会删除新文件",
+      "configUnchanged": "配置已经符合预期，无需写入。",
+      "beforeUnset": "（未设置）",
+      "afterDeleted": "（删除）",
+      "ownModels": "Agent 自有模型（own）",
+      "pluginPage": "Magpie 插件页面",
+      "panelTitle": "Magpie {{slot}} 面板",
+      "pagePreview": "插件页面预览",
+      "pageOrPanel": "Magpie 页面或面板",
+      "previewLimit": "预览在隔离 iframe 中运行，不提供 Magpie 页面 API 或网络访问。",
+      "pageLoading": "正在载入插件页面…",
+      "sectionTitle": "Magpie Agent 连接",
+      "sectionDescription": "读取已安装的 magpie.agent 包，预览 connect() 输出后再应用到 Agent JSON 配置。"
     }
   },
   "streamCheck": {

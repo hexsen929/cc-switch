@@ -974,15 +974,11 @@ fn connect_json(
                     model.name.clone()
                 }),
             );
+            entry.entry("context").or_insert_with(|| Value::from(0));
+            entry.entry("output").or_insert_with(|| Value::from(0));
+            entry.entry("images").or_insert(Value::Bool(false));
             entry
-                .entry("context".into())
-                .or_insert_with(|| Value::from(0));
-            entry
-                .entry("output".into())
-                .or_insert_with(|| Value::from(0));
-            entry.entry("images".into()).or_insert(Value::Bool(false));
-            entry
-                .entry("efforts".into())
+                .entry("efforts")
                 .or_insert_with(|| Value::Array(Vec::new()));
             Value::Object(entry)
         })
@@ -1016,15 +1012,11 @@ fn connect_json(
                         model.name.clone()
                     }),
                 );
+                entry.entry("context").or_insert_with(|| Value::from(0));
+                entry.entry("output").or_insert_with(|| Value::from(0));
+                entry.entry("images").or_insert(Value::Bool(false));
                 entry
-                    .entry("context".into())
-                    .or_insert_with(|| Value::from(0));
-                entry
-                    .entry("output".into())
-                    .or_insert_with(|| Value::from(0));
-                entry.entry("images".into()).or_insert(Value::Bool(false));
-                entry
-                    .entry("efforts".into())
+                    .entry("efforts")
                     .or_insert_with(|| Value::Array(Vec::new()));
                 Value::Object(entry)
             })
@@ -1195,7 +1187,7 @@ fn set_dotted(root: &mut Value, path: &str, value: Value) -> Result<(), String> 
             cursor
                 .as_object_mut()
                 .expect("object created above")
-                .insert((*part).to_owned(), value);
+                .insert((*part).to_owned(), value.clone());
         } else {
             if !cursor.is_object() {
                 *cursor = Value::Object(Map::new());

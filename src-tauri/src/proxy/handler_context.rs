@@ -167,6 +167,8 @@ pub struct RequestContext {
     /// Gateway package runs opened by the shared Magpie request hook. These
     /// request-local IDs carry hook state through response/event callbacks.
     pub(crate) magpie_gateway_runs: Vec<MagpieGatewayRun>,
+    /// Bounded request snapshot available to Magpie onResponse callbacks.
+    pub(crate) magpie_gateway_request: Option<serde_json::Value>,
     /// 用量记录用这个 ID，不按响应现算。Antigravity 的 genai 请求由 `labels` 拼出
     /// `agy:<会话>:<步骤>`，和会话日志导入的 ID 一样，两边才不会各记一份。
     pub usage_request_id: Option<String>,
@@ -737,6 +739,7 @@ impl RequestContext {
             is_stack,
             gateway_key_id: authed.map(|ak| ak.id.clone()),
             magpie_gateway_runs: Vec::new(),
+            magpie_gateway_request: None,
             usage_request_id: None,
         };
         if let Some(cfg) = smart {
@@ -795,6 +798,17 @@ impl RequestContext {
     /// 配置生效规则：
     /// - 故障转移开启：超时配置正常生效（0 表示禁用超时）
     /// - 故障转移关闭：超时配置不生效（全部传入 0）
+    pub(crate) fn capture_magpie_gateway_request(&mut self, body: &serde_json::Value) {
+        if self.magpie_gateway_runs.is_empty() {
+            self.magpie_gateway_request = None;
+            return;
+        }
+        self.magpie_gateway_request = serde_json::to_vec(body)
+            .ok()
+            .filter(|bytes| bytes.len() <= 1024 * 1024)
+            .map(|_| body.clone());
+    }
+
     pub fn create_forwarder(&self, state: &ProxyState) -> RequestForwarder {
         let (non_streaming_timeout, first_byte_timeout, idle_timeout) =
             if self.app_config.auto_failover_enabled {

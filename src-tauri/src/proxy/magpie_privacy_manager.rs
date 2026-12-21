@@ -69,7 +69,7 @@ mod tests {
                 },
             ],
         };
-        let overrides = BTreeMap::new();
+        let overrides: BTreeMap<String, bool> = BTreeMap::new();
         let default_labels: BTreeMap<String, (String, bool)> = rules
             .categories
             .iter()
@@ -245,7 +245,7 @@ pub async fn find_plugin_rule_spans(
             if let Some(stale) = processes.remove(plugin_id) {
                 stale.process.stop().await;
             }
-            let process = MagpiePrivacyModelProcess::start_privacy_rules(&root, rules)
+            let process = super::magpie_privacy_plugins::start_privacy_rules(&root, rules)
                 .await
                 .map_err(|error| {
                     format!("Could not start selected Magpie privacy rules: {error}")
