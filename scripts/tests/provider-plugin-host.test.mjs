@@ -353,16 +353,29 @@ async function fixture(t) {
       return undefined;
     },
     onProvider(body, ctx) {
-      return { ...body, providerHookSeen: ctx.provider };
+      return {
+        ...body,
+        providerHookSeen: ctx.provider,
+        accountHookSeen: ctx.account?.ref,
+      };
     },
     onAccount(account) {
       return account?.skipMe ? { skip: true } : undefined;
     },
     onEvent(event, ctx) {
-      return { ...event, gatewayEvent: ctx.event };
+      return {
+        ...event,
+        gatewayEvent: ctx.event,
+        accountHookSeen: ctx.account?.ref,
+      };
     },
     onResponse(reply, ctx) {
-      return { ...reply, responseHookSeen: ctx.success, stateSeen: ctx.state.called };
+      return {
+        ...reply,
+        responseHookSeen: ctx.success,
+        stateSeen: ctx.state.called,
+        accountHookSeen: ctx.account?.ref,
+      };
     },
     onSignIn(event) {
       return { ...event, signInHookSeen: true };
@@ -731,25 +744,11 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
     context: { model: "ordinary", protocol: "claude" },
   });
   assert.equal(typeof started.requestId, "string");
-  assert.deepEqual(
-    await client.call("plugin.gateway.onResponse", {
-      requestId: started.requestId,
-      payload: { ok: true },
-      context: { success: true },
-    }),
-    {
-      results: [
-        {
-          defined: true,
-          value: {
-            ok: true,
-            responseHookSeen: true,
-            stateSeen: "gateway-onRequest",
-          },
-        },
-      ],
-    },
-  );
+  await client.call("plugin.gateway.onAccount", {
+    requestId: started.requestId,
+    payload: { ref: "opaque-selected-account" },
+    context: { protocol: "claude", account: "claude" },
+  });
   assert.deepEqual(
     await client.call("plugin.gateway.onProvider", {
       requestId: started.requestId,
@@ -760,7 +759,32 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
       results: [
         {
           defined: true,
-          value: { model: "ordinary", providerHookSeen: { id: "upstream" } },
+          value: {
+            model: "ordinary",
+            providerHookSeen: { id: "upstream" },
+            accountHookSeen: "opaque-selected-account",
+          },
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onResponse", {
+      requestId: started.requestId,
+      payload: { ok: true },
+      context: { success: true },
+    }),
+    {
+      results: [
+        {
+          kind: "gateway",
+          defined: true,
+          value: {
+            ok: true,
+            responseHookSeen: true,
+            stateSeen: "gateway-onRequest",
+            accountHookSeen: "opaque-selected-account",
+          },
         },
       ],
     },
@@ -780,7 +804,14 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
     }),
     {
       results: [
-        { defined: true, value: { message: "hello", gatewayEvent: "message" } },
+        {
+          defined: true,
+          value: {
+            message: "hello",
+            gatewayEvent: "message",
+            accountHookSeen: "opaque-selected-account",
+          },
+        },
         {
           defined: true,
           value: { message: "hello", middlewareEvent: "message" },

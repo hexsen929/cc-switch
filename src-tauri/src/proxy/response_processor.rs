@@ -602,6 +602,7 @@ fn finish_magpie_runs_after_stream(
         let mut incoming = body.into_data_stream();
         let mut pending = Vec::<u8>::new();
         let mut context = base_context;
+        let mut completed_reply = MagpieStreamReply::default();
         context["status"] = serde_json::json!(status.as_u16());
         context["success"] = serde_json::json!(status.is_success());
         while let Some(item) = incoming.next().await {
@@ -612,6 +613,7 @@ fn finish_magpie_runs_after_stream(
                         let frame = pending.drain(..end).collect::<Vec<_>>();
                         let _separator = pending.drain(..next - end).collect::<Vec<_>>();
                         if let Some(frame) = magpie_event_frame(frame, &runs, &context).await {
+                            completed_reply.observe(&frame);
                             let mut output = frame;
                             output.extend_from_slice(b"\n\n");
                             yield Ok::<Bytes, std::io::Error>(Bytes::from(output));
@@ -620,24 +622,30 @@ fn finish_magpie_runs_after_stream(
                     if pending.len() > 64 * 1024 {
                         // An oversized/undelimited event is passed through rather
                         // than buffered without bound or handed to a plugin.
+                        completed_reply.truncated = true;
                         yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
                     }
                 },
-                Err(error) => yield Err(std::io::Error::other(error.to_string())),
+                Err(error) => {
+                    context["success"] = serde_json::Value::Bool(false);
+                    yield Err(std::io::Error::other(error.to_string()));
+                },
             }
         }
         if !pending.is_empty() {
+            completed_reply.truncated = true;
             yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
         }
+        let reply = completed_reply.into_value();
         for run in runs {
             let _ = tokio::time::timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(31),
                 run.host.call(
                     "plugin.gateway.onResponse",
                     serde_json::json!({
                         "requestId":run.request_id,
-                        "payload":null,
-                        "context":context,
+                        "payload":reply.clone(),
+                        "context":context.clone(),
                     }),
                 ),
             )
@@ -646,6 +654,87 @@ fn finish_magpie_runs_after_stream(
         }
     };
     Response::from_parts(parts, axum::body::Body::from_stream(stream))
+}
+
+const MAX_MAGPIE_STREAM_REPLY_BYTES: usize = 512 * 1024;
+const MAX_MAGPIE_STREAM_REPLY_EVENTS: usize = 128;
+
+/// Bounded completion data for Magpie's asynchronous `onResponse` hook.
+/// OpenAI Responses streams expose the exact completed response object. Other
+/// SSE dialects receive the parsed client-facing event sequence, capped by
+/// both bytes and event count.
+#[derive(Default)]
+struct MagpieStreamReply {
+    events: Vec<Value>,
+    bytes: usize,
+    completed: Option<Value>,
+    truncated: bool,
+}
+
+impl MagpieStreamReply {
+    fn observe(&mut self, frame: &[u8]) {
+        let Ok(text) = std::str::from_utf8(frame) else {
+            self.truncated = true;
+            return;
+        };
+        let data = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|line| line.strip_prefix(' ').unwrap_or(line))
+            .collect::<Vec<_>>();
+        if data.is_empty() {
+            return;
+        }
+        let joined = data.join("\n");
+        if joined.trim() == "[DONE]" {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&joined) else {
+            self.truncated = true;
+            return;
+        };
+        if !value.is_object() {
+            self.truncated = true;
+            return;
+        }
+        let serialized = match serde_json::to_vec(&value) {
+            Ok(serialized) => serialized,
+            Err(_) => {
+                self.truncated = true;
+                return;
+            }
+        };
+        if value.get("type").and_then(Value::as_str) == Some("response.completed") {
+            if let Some(response) = value.get("response").filter(|value| value.is_object()) {
+                if serde_json::to_vec(response)
+                    .is_ok_and(|bytes| bytes.len() <= MAX_MAGPIE_STREAM_REPLY_BYTES)
+                {
+                    self.completed = Some(response.clone());
+                } else {
+                    self.truncated = true;
+                }
+            }
+        }
+        if self.events.len() >= MAX_MAGPIE_STREAM_REPLY_EVENTS
+            || self.bytes.saturating_add(serialized.len()) > MAX_MAGPIE_STREAM_REPLY_BYTES
+        {
+            self.truncated = true;
+            return;
+        }
+        self.bytes += serialized.len();
+        self.events.push(value);
+    }
+
+    fn into_value(self) -> Value {
+        if let Some(completed) = self.completed {
+            return completed;
+        }
+        serde_json::json!({
+            "type": "magpie.stream",
+            "events": self.events,
+            "truncated": self.truncated,
+        })
+    }
 }
 
 fn sse_frame_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
@@ -2207,6 +2296,38 @@ mod tests {
     use rust_decimal::Decimal;
     use std::str::FromStr;
     use std::sync::Arc;
+
+    #[test]
+    fn magpie_stream_reply_uses_response_completed_object() {
+        let mut reply = MagpieStreamReply::default();
+        reply.observe(
+            b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}",
+        );
+        reply.observe(
+            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"text\":\"hi\"}]}}",
+        );
+        assert_eq!(
+            reply.into_value(),
+            serde_json::json!({"id":"r1","output":[{"text":"hi"}]})
+        );
+    }
+
+    #[test]
+    fn magpie_stream_reply_bounds_generic_event_collection() {
+        let mut reply = MagpieStreamReply::default();
+        for index in 0..=MAX_MAGPIE_STREAM_REPLY_EVENTS {
+            let event = serde_json::json!({"type":"message.delta","index":index});
+            let frame = format!("data: {event}");
+            reply.observe(frame.as_bytes());
+        }
+        let reply = reply.into_value();
+        assert_eq!(reply["type"], "magpie.stream");
+        assert_eq!(
+            reply["events"].as_array().unwrap().len(),
+            MAX_MAGPIE_STREAM_REPLY_EVENTS
+        );
+        assert_eq!(reply["truncated"], true);
+    }
 
     #[test]
     fn magpie_middleware_response_results_rewrite_in_order_and_ignore_gateway_hooks() {

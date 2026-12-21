@@ -1265,7 +1265,7 @@ async function magpieGatewayOnRequest(params, signal) {
         throw new Error("gateway hook rejected the request");
       },
     };
-    const pluginRun = { hook, context, out: false };
+    const pluginRun = { hook, context, out: false, account: undefined };
     run.plugins.push(pluginRun);
     if (typeof hook.hooks.onRequest !== "function") continue;
     const hookSignal =
@@ -1344,6 +1344,7 @@ async function magpieGatewayHook(params, signal, hookName) {
           .map((hook) => ({
             hook,
             out: false,
+            account: undefined,
             context: {
               ...clone(context),
               options: clone(hook.options),
@@ -1398,7 +1399,15 @@ async function magpieGatewayHook(params, signal, hookName) {
       AbortSignal.timeout(timeout),
     ]);
     Object.assign(sharedContext, context, { signal: hookSignal });
-    if (hookName === "onAccount") sharedContext.account = clone(payload);
+    if (hookName === "onAccount") {
+      pluginRun.account = clone(payload);
+      sharedContext.account = clone(payload);
+    } else if (pluginRun.account !== undefined) {
+      // The per-attempt `context` includes the client's Agent/account kind.
+      // Keep Magpie's selected subscription account across callbacks in this
+      // run instead of allowing that generic context field to overwrite it.
+      sharedContext.account = clone(pluginRun.account);
+    }
     if (hookName === "onProvider")
       sharedContext.provider = clone(context.provider);
     try {
@@ -1415,7 +1424,7 @@ async function magpieGatewayHook(params, signal, hookName) {
         result === undefined
           ? { defined: false }
           : { defined: true, value: clone(result) };
-      if (hookName === "onResponse" && module.kind === "middleware") {
+      if (hookName === "onResponse") {
         resultEntry.kind = module.kind;
       }
       results.push(resultEntry);
