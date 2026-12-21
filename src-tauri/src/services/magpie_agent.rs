@@ -2099,9 +2099,8 @@ mod agent_launch_tests {
             plan.args,
             vec![
                 "--settings",
-                config_dir
-                    .path()
-                    .join("agent.json")
+                std::fs::canonicalize(config_dir.path().join("agent.json"))
+                    .unwrap()
                     .to_string_lossy()
                     .as_ref(),
                 "--model",
