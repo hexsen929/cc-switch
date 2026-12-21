@@ -6982,7 +6982,7 @@
     "discover": "Read plugin Providers and login methods",
     "magpieDiscover": "Discover Magpie extensions",
     "magpieExtensionsTitle": "Magpie extension discovery",
-    "magpieDiscoveryOnly": "This confirms manifest declarations and package resources. Approved Agent packages can use the separate JSON-only connector. Page and panel files have an isolated visual preview, without Magpie APIs or service access. Menu actions are listed but not wired into provider or agent menus. Privacy helpers are not connected to request masking yet. If process execution was already approved, discovery may prepare the package with npm/Bun, which can run package-manager scripts.",
+    "magpieDiscoveryOnly": "This confirms manifest declarations and package resources. Approved Agent packages have a separate JSON-only connector. Page and panel files can be previewed in an isolated iframe without Magpie APIs or service access. Provider menu actions send only the action id and Provider id/name. Magpie privacyRules are connected to request masking and fail closed on helper errors. Magpie privacyModels are discovered, but their model/weight lifecycle is not integrated. Discovery may prepare a package via npm/Bun when process execution is already approved. This may run package-manager scripts.",
     "magpieResourceNoTitle": "No title declared",
     "magpieReplaces": "replaces the {{page}} page",
     "magpieServicePort": "local service port {{port}}",

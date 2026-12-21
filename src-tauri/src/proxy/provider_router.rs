@@ -359,7 +359,7 @@ impl ProviderRouter {
         &self,
         app_type: &AppType,
         selector: &str,
-        providers: &mut Vec<Provider>,
+        providers: &mut [Provider],
     ) -> bool {
         let Some(selector) = selector.strip_prefix("plugin:") else {
             return false;

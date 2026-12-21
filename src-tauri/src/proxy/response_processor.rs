@@ -1044,7 +1044,8 @@ pub(crate) fn create_usage_collector(
     status_code: u16,
     parser_config: &UsageParserConfig,
 ) -> Option<SseUsageCollector> {
-    if !usage_collection_enabled(state, ctx.gateway_key_id.as_deref()) {
+    let collect_usage = usage_collection_enabled(state, ctx.gateway_key_id.as_deref());
+    if !collect_usage && ctx.magpie_gateway_runs.is_empty() {
         return None;
     }
 
@@ -1073,13 +1074,59 @@ pub(crate) fn create_usage_collector(
     let gateway_key_id = ctx.gateway_key_id.clone();
     let diagnostics = ctx.diagnostics.clone();
     let usage_request_id = ctx.usage_request_id.clone();
+    let magpie_runs = ctx.magpie_gateway_runs.clone();
+    let safe_account_kind = ctx
+        .provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.auth_binding.as_ref())
+        .and_then(|binding| binding.auth_provider.clone());
 
     Some(SseUsageCollector::new(
         start_time,
         parser_config.stream_event_filter,
         move |events, first_token_ms| {
             let fast = super::usage::codex_pricing::stream_fast(&events, requested_fast);
-            if let Some(usage) = stream_parser(&events) {
+            let usage = stream_parser(&events);
+            let model = model_extractor(&events, &fallback_model);
+            let latency_ms = start_time.elapsed().as_millis() as u64;
+            let safe_usage_row = serde_json::json!({
+                "time": chrono::Utc::now().timestamp(),
+                "operation": "chat",
+                "agent": app_type_str,
+                "provider": provider_id.clone(),
+                "account": safe_account_kind.clone(),
+                "model": model.clone(),
+                "requested": request_model.clone(),
+                "served": model.clone(),
+                "tokens": {
+                    "input": usage.as_ref().map_or(0, |usage| usage.input_tokens),
+                    "output": usage.as_ref().map_or(0, |usage| usage.output_tokens),
+                    "cacheRead": usage.as_ref().map_or(0, |usage| usage.cache_read_tokens),
+                    "cacheCreation": usage.as_ref().map_or(0, |usage| usage.cache_creation_tokens),
+                },
+                "ms": latency_ms,
+                "status": status_code,
+                "kind": "stream",
+                "rejected": !(200..300).contains(&status_code),
+                "tries": 1,
+            });
+            if !magpie_runs.is_empty() {
+                let runs = magpie_runs.clone();
+                tokio::spawn(async move {
+                    for run in runs {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            run.host.call(
+                                "plugin.gateway.usage",
+                                serde_json::json!({"row": safe_usage_row}),
+                            ),
+                        )
+                        .await;
+                    }
+                });
+            }
+            if let Some(usage) = usage {
                 let model = model_extractor(&events, &fallback_model);
                 let latency_ms = start_time.elapsed().as_millis() as u64;
 

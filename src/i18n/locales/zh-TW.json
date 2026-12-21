@@ -6982,7 +6982,7 @@
     "discover": "讀取外掛 Provider 與登入方式",
     "magpieDiscover": "探索 Magpie 擴充功能",
     "magpieExtensionsTitle": "Magpie 擴充功能探索結果",
-    "magpieDiscoveryOnly": "这里只確認 manifest 宣告與套件資源。已授權 Agent 套件可使用獨立的 JSON 設定連接器。頁面和面板僅能在隔離 iframe 中預覽，暫不提供 Magpie API 或服務存取。選單動作會顯示但尚未接入供應商和 Agent 選單。隱私輔助程式尚未接入請求脫敏流程。若已核准程序執行，探索時可能透過 npm/Bun 準備套件，套件管理器腳本也可能執行。",
+    "magpieDiscoveryOnly": "这里只確認清單宣告和套件資源。已授權的 Agent 套件可使用獨立 JSON 設定連接器。頁面和面板可在隔離 iframe 預覽，但暫不提供 Magpie API 或服務存取。Provider 選單動作只傳遞動作 ID 與供應商 ID/名稱。Magpie privacyRules 已接入請求脫敏，輔助程式失敗時會阻止請求。privacyModels 目前只能探索，尚未整合模型與權重生命週期。若已有程序執行授權，探索時可能透過 npm/Bun 準備套件並執行套件管理器指令。",
     "magpieResourceNoTitle": "未指定標題",
     "magpieReplaces": "取代 {{page}} 頁面",
     "magpieServicePort": "本機服務埠 {{port}}",

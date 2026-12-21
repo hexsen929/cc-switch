@@ -6982,7 +6982,7 @@
     "discover": "读取插件 Provider 与登录方式",
     "magpieDiscover": "发现 Magpie 扩展",
     "magpieExtensionsTitle": "Magpie 扩展发现结果",
-    "magpieDiscoveryOnly": "这里只确认清单声明和包内资源。获准的 Agent 包可使用独立的 JSON 配置连接器。页面和面板仅能在隔离 iframe 中预览，暂不提供 Magpie API 或服务访问。菜单动作会显示但尚未接入供应商和 Agent 菜单。隐私辅助程序还没有接入请求脱敏链路。若已有进程执行授权，发现时可能通过 npm/Bun 准备包，包管理器脚本也可能运行。",
+    "magpieDiscoveryOnly": "这里只确认清单声明和包内资源。获准的 Agent 包可使用独立的 JSON 配置连接器。页面和面板可在隔离 iframe 中预览，但暂不提供 Magpie API 或服务访问。Provider 菜单动作只传递动作 ID 和供应商 ID/名称。Magpie privacyRules 已接入请求脱敏，辅助程序出错时会阻止请求。privacyModels 目前仅可发现，尚未接入模型和权重生命周期。若已有进程执行授权，发现时可能通过 npm/Bun 准备包并运行包管理器脚本。",
     "magpieResourceNoTitle": "未填写标题",
     "magpieReplaces": "替代 {{page}} 页面",
     "magpieServicePort": "本地服务端口 {{port}}",

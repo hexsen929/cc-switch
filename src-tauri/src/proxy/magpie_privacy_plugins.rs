@@ -602,6 +602,28 @@ async fn drain_stderr(stderr: Option<ChildStderr>) {
     }
 }
 
+/// Utility for launcher descriptor callers who hold separate `privacyModels`
+/// and `privacyRules` descriptors. Rules never append model weights.
+#[allow(dead_code)] // privacyModels launch exists, but no model-selection UI is wired yet.
+pub async fn start_privacy_models(
+    package_root: impl AsRef<Path>,
+    descriptor: &PrivacyModelsDescriptor,
+    weights: PathBuf,
+) -> Result<Arc<MagpiePrivacyModelProcess>, String> {
+    let root = canonical_package_root(package_root.as_ref())?;
+    let launch = resolve_launcher(&root, &descriptor.launcher, Some(weights))?;
+    MagpiePrivacyModelProcess::start_resolved(launch).await
+}
+
+pub async fn start_privacy_rules(
+    package_root: impl AsRef<Path>,
+    descriptor: &PrivacyRulesDescriptor,
+) -> Result<Arc<MagpiePrivacyModelProcess>, String> {
+    let root = canonical_package_root(package_root.as_ref())?;
+    let launch = resolve_launcher(&root, &descriptor.launcher, None)?;
+    MagpiePrivacyModelProcess::start_resolved(launch).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -727,26 +749,4 @@ mod tests {
         assert_eq!(rules.args, ["--stdio"]);
         assert_eq!(rules.weights, None);
     }
-}
-
-/// Utility for launcher descriptor callers who hold separate `privacyModels`
-/// and `privacyRules` descriptors. Rules never append model weights.
-#[allow(dead_code)] // privacyModels launch exists, but no model-selection UI is wired yet.
-pub async fn start_privacy_models(
-    package_root: impl AsRef<Path>,
-    descriptor: &PrivacyModelsDescriptor,
-    weights: PathBuf,
-) -> Result<Arc<MagpiePrivacyModelProcess>, String> {
-    let root = canonical_package_root(package_root.as_ref())?;
-    let launch = resolve_launcher(&root, &descriptor.launcher, Some(weights))?;
-    MagpiePrivacyModelProcess::start_resolved(launch).await
-}
-
-pub async fn start_privacy_rules(
-    package_root: impl AsRef<Path>,
-    descriptor: &PrivacyRulesDescriptor,
-) -> Result<Arc<MagpiePrivacyModelProcess>, String> {
-    let root = canonical_package_root(package_root.as_ref())?;
-    let launch = resolve_launcher(&root, &descriptor.launcher, None)?;
-    MagpiePrivacyModelProcess::start_resolved(launch).await
 }

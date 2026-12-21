@@ -6982,7 +6982,7 @@
     "discover": "Eklentinin Provider ve oturum açma yöntemlerini oku",
     "magpieDiscover": "Magpie uzantılarını bul",
     "magpieExtensionsTitle": "Magpie uzantı keşfi",
-    "magpieDiscoveryOnly": "Bu işlem manifest bildirimlerini ve paket kaynaklarını doğrular. Onaylı Agent paketleri ayrı JSON yapılandırma bağdaştırıcısını kullanabilir. Page ve Panel yalnızca Magpie API veya hizmet erişimi olmayan yalıtılmış iframe içinde görsel olarak önizlenir. Menü Action bildirimleri bulunur ancak Provider/Agent menülerine bağlanmamıştır. Privacy yardımcıları istek maskelemesine bağlanmamıştır. Süreç izni varsa npm/Bun hazırlığı paket betiklerini çalıştırabilir.",
+    "magpieDiscoveryOnly": "Manifest bildirimleri ve paket kaynakları doğrulanır. Onaylı Agent paketleri ayrı JSON yapılandırma bağdaştırıcısını kullanabilir. Page ve Panel, Magpie API veya hizmet erişimi olmadan yalıtılmış iframe içinde önizlenebilir. Provider menü Action yalnızca action id ve Provider id/name değerlerini iletir. Magpie privacyRules istek maskelemesine bağlıdır; yardımcı başarısız olursa istek reddedilir. privacyModels algılanır ancak model/ağırlık yaşam döngüsü bağlanmamıştır. Süreç izni varsa npm/Bun hazırlığı paket betiklerini çalıştırabilir.",
     "magpieResourceNoTitle": "Başlık belirtilmedi",
     "magpieReplaces": "{{page}} sayfasının yerini alır",
     "magpieServicePort": "yerel hizmet bağlantı noktası {{port}}",

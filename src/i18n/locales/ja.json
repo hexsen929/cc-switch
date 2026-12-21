@@ -6982,7 +6982,7 @@
     "discover": "プラグインの Provider とログイン方法を読み込む",
     "magpieDiscover": "Magpie 拡張を検出",
     "magpieExtensionsTitle": "Magpie 拡張の検出結果",
-    "magpieDiscoveryOnly": "ここではマニフェスト宣言とパッケージ内リソースを確認します。許可済み Agent パッケージは、別の JSON 設定コネクタを使用できます。Page と Panel は隔離 iframe での表示プレビューのみで、Magpie API やサービス接続はありません。メニュー Action は検出されますが、Provider/Agent メニューには未接続です。Privacy helper はリクエストのマスキングに未接続です。プロセス実行が許可済みの場合、npm/Bun による準備でパッケージスクリプトが実行される可能性があります。",
+    "magpieDiscoveryOnly": "ここではマニフェスト宣言とパッケージ内リソースを確認します。許可済み Agent パッケージは別の JSON 設定コネクタを使用できます。Page と Panel は隔離 iframe でプレビューできますが、Magpie API やサービスには接続しません。Provider メニュー Action は action id と Provider id/name のみを渡します。Magpie privacyRules はリクエストマスキングに接続され、ヘルパー失敗時はリクエストを拒否します。privacyModels は検出のみで、モデル/重みのライフサイクルは未統合です。実行許可済みの場合、npm/Bun による準備でパッケージスクリプトが実行される場合があります。",
     "magpieResourceNoTitle": "タイトル未指定",
     "magpieReplaces": "{{page}} ページを置き換え",
     "magpieServicePort": "ローカルサービスのポート {{port}}",

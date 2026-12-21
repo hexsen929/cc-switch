@@ -6982,7 +6982,7 @@
     "discover": "Provider und Anmeldemethoden des Plugins lesen",
     "magpieDiscover": "Magpie-Erweiterungen entdecken",
     "magpieExtensionsTitle": "Erkennung von Magpie-Erweiterungen",
-    "magpieDiscoveryOnly": "Dies bestätigt Manifestdeklarationen und Paketressourcen. Genehmigte Agent-Pakete können den separaten JSON-Konfigurationsadapter verwenden. Pages und Panels sind nur isolierte visuelle Vorschauen ohne Magpie-API oder Dienstzugriff. Menüaktionen werden erkannt, sind aber noch nicht in Provider- oder Agent-Menüs eingebunden. Privacy-Helfer sind noch nicht mit der Anfragefilterung verbunden. Bei genehmigter Prozessausführung kann npm/Bun das Paket samt Paketskripten vorbereiten.",
+    "magpieDiscoveryOnly": "Dies bestätigt Manifestdeklarationen und Paketressourcen. Genehmigte Agent-Pakete haben einen separaten JSON-Konfigurationsadapter. Pages und Panels können in isolierten iframes ohne Magpie-API oder Dienstzugriff angezeigt werden. Provider-Menüaktionen übermitteln nur Action-ID und Provider-ID/-Name. Magpie privacyRules sind mit der Anfragefilterung verbunden; bei Fehlern des Helfers wird die Anfrage abgelehnt. privacyModels werden erkannt, aber Modell-/Gewicht-Lifecycle ist nicht integriert. Bei genehmigter Prozessausführung kann npm/Bun das Paket samt Paketskripten vorbereiten.",
     "magpieResourceNoTitle": "Kein Titel angegeben",
     "magpieReplaces": "ersetzt die Seite {{page}}",
     "magpieServicePort": "lokaler Dienstport {{port}}",

@@ -311,6 +311,7 @@ impl ReversibleMask {
     /// Repeated appearances of the same original value reuse its token.
     /// Capacity is checked before mutating the mapping so callers can fail
     /// closed without sending an unmasked body upstream.
+    #[allow(dead_code)] // Convenience API retained for built-in-only callers.
     pub fn redact_text(
         &self,
         text: &str,
@@ -468,18 +469,31 @@ impl ReversibleMask {
         Ok(output)
     }
 
+    #[allow(dead_code)] // Convenience API retained for built-in-only callers.
     pub fn redact_request_body(
         &self,
         body: &mut Value,
         placeholders: &Placeholders,
         tool_results: bool,
     ) -> Result<usize, ReversibleMaskError> {
-        self.redact_request_body_with_plugin_spans(
-            body,
+        let redactor = Redactor {
+            filter: global(),
             placeholders,
             tool_results,
-            &HashMap::new(),
-        )
+            reversible: Some(self),
+            plugin_spans: &HashMap::new(),
+            failure: Mutex::new(None),
+        };
+        let count = redact_body(&redactor, body);
+        if let Some(error) = redactor
+            .failure
+            .lock()
+            .map_err(|_| ReversibleMaskError::Unavailable)?
+            .take()
+        {
+            return Err(error);
+        }
+        Ok(count)
     }
 
     pub fn redact_request_body_with_plugin_spans(
@@ -1016,7 +1030,12 @@ fn redact_string(r: &Redactor, v: &mut Value) -> usize {
         return 0;
     }
     if let Some(reversible) = r.reversible {
-        match reversible.redact_text_with_plugin_spans(s, r.placeholders, plugin_spans) {
+        let result = if plugin_spans.is_empty() {
+            reversible.redact_text(s, r.placeholders)
+        } else {
+            reversible.redact_text_with_plugin_spans(s, r.placeholders, plugin_spans)
+        };
+        match result {
             Ok((redacted, count)) => {
                 *s = redacted;
                 count

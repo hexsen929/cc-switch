@@ -37,114 +37,6 @@ struct CachedRuleProcess {
     categories: BTreeMap<String, (String, bool)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::proxy::magpie_extensions::PrivacyRulesDescriptor;
-
-    #[test]
-    fn maps_only_enabled_declared_labels_and_keeps_category_ids() {
-        let rules = PrivacyRulesDescriptor {
-            launcher: super::super::magpie_extensions::PluginLauncher {
-                command: "rules".into(),
-                package_file: None,
-                args: Vec::new(),
-            },
-            name: Default::default(),
-            summary: Default::default(),
-            categories: vec![
-                super::super::magpie_extensions::PrivacyCategoryDescriptor {
-                    id: "tax_id".into(),
-                    name: Default::default(),
-                    summary: Default::default(),
-                    label: "TAXID".into(),
-                    enabled_by_default: true,
-                },
-                super::super::magpie_extensions::PrivacyCategoryDescriptor {
-                    id: "passport".into(),
-                    name: Default::default(),
-                    summary: Default::default(),
-                    label: "PASSPORT".into(),
-                    enabled_by_default: false,
-                },
-            ],
-        };
-        let overrides: BTreeMap<String, bool> = BTreeMap::new();
-        let default_labels: BTreeMap<String, (String, bool)> = rules
-            .categories
-            .iter()
-            .map(|category| {
-                (
-                    category.label.clone(),
-                    (
-                        category.id.clone(),
-                        overrides
-                            .get(&category.id)
-                            .copied()
-                            .unwrap_or(category.enabled_by_default),
-                    ),
-                )
-            })
-            .collect();
-        assert_eq!(default_labels["TAXID"], ("tax_id".into(), true));
-        assert_eq!(default_labels["PASSPORT"], ("passport".into(), false));
-        let override_on = BTreeMap::from([("passport".to_owned(), true)]);
-        let category = rules
-            .categories
-            .iter()
-            .find(|category| category.id == "passport")
-            .unwrap();
-        assert!(override_on
-            .get(&category.id)
-            .copied()
-            .unwrap_or(category.enabled_by_default));
-    }
-
-    #[test]
-    fn validates_category_spans_at_utf8_boundaries() {
-        let text = "AéB";
-        let good = MagpiePrivacySpan {
-            start: 1,
-            end: 3,
-            score: 0.9,
-            label: "PERSON".into(),
-        };
-        assert!(validate_span(text, &good).is_ok());
-        let bad = MagpiePrivacySpan {
-            start: 1,
-            end: 2,
-            ..good
-        };
-        assert!(validate_span(text, &bad).is_err());
-    }
-
-    #[test]
-    fn disabled_declared_labels_are_ignored_and_unknown_labels_fail_closed() {
-        let labels = BTreeMap::from([
-            ("TAXID".to_owned(), ("tax_id".to_owned(), true)),
-            ("PASSPORT".to_owned(), ("passport".to_owned(), false)),
-        ]);
-        let text = "A";
-        let span = |label: &str| MagpiePrivacySpan {
-            start: 0,
-            end: 1,
-            score: 0.9,
-            label: label.to_owned(),
-        };
-        assert!(map_plugin_span(text, &span("PASSPORT"), &labels)
-            .unwrap()
-            .is_none());
-        assert_eq!(
-            map_plugin_span(text, &span("TAXID"), &labels)
-                .unwrap()
-                .unwrap()
-                .placeholder,
-            "[tax_id]"
-        );
-        assert!(map_plugin_span(text, &span("UNREGISTERED"), &labels).is_err());
-    }
-}
-
 static RULE_PROCESSES: LazyLock<tokio::sync::Mutex<HashMap<String, CachedRuleProcess>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
 
@@ -437,4 +329,112 @@ fn map_plugin_span(
         end: span.end,
         placeholder: format!("[{}]", category_id),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::magpie_extensions::PrivacyRulesDescriptor;
+
+    #[test]
+    fn maps_only_enabled_declared_labels_and_keeps_category_ids() {
+        let rules = PrivacyRulesDescriptor {
+            launcher: super::super::magpie_extensions::PluginLauncher {
+                command: "rules".into(),
+                package_file: None,
+                args: Vec::new(),
+            },
+            name: Default::default(),
+            summary: Default::default(),
+            categories: vec![
+                super::super::magpie_extensions::PrivacyCategoryDescriptor {
+                    id: "tax_id".into(),
+                    name: Default::default(),
+                    summary: Default::default(),
+                    label: "TAXID".into(),
+                    enabled_by_default: true,
+                },
+                super::super::magpie_extensions::PrivacyCategoryDescriptor {
+                    id: "passport".into(),
+                    name: Default::default(),
+                    summary: Default::default(),
+                    label: "PASSPORT".into(),
+                    enabled_by_default: false,
+                },
+            ],
+        };
+        let overrides: BTreeMap<String, bool> = BTreeMap::new();
+        let default_labels: BTreeMap<String, (String, bool)> = rules
+            .categories
+            .iter()
+            .map(|category| {
+                (
+                    category.label.clone(),
+                    (
+                        category.id.clone(),
+                        overrides
+                            .get(&category.id)
+                            .copied()
+                            .unwrap_or(category.enabled_by_default),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(default_labels["TAXID"], ("tax_id".into(), true));
+        assert_eq!(default_labels["PASSPORT"], ("passport".into(), false));
+        let override_on = BTreeMap::from([("passport".to_owned(), true)]);
+        let category = rules
+            .categories
+            .iter()
+            .find(|category| category.id == "passport")
+            .unwrap();
+        assert!(override_on
+            .get(&category.id)
+            .copied()
+            .unwrap_or(category.enabled_by_default));
+    }
+
+    #[test]
+    fn validates_category_spans_at_utf8_boundaries() {
+        let text = "AéB";
+        let good = MagpiePrivacySpan {
+            start: 1,
+            end: 3,
+            score: 0.9,
+            label: "PERSON".into(),
+        };
+        assert!(validate_span(text, &good).is_ok());
+        let bad = MagpiePrivacySpan {
+            start: 1,
+            end: 2,
+            ..good
+        };
+        assert!(validate_span(text, &bad).is_err());
+    }
+
+    #[test]
+    fn disabled_declared_labels_are_ignored_and_unknown_labels_fail_closed() {
+        let labels = BTreeMap::from([
+            ("TAXID".to_owned(), ("tax_id".to_owned(), true)),
+            ("PASSPORT".to_owned(), ("passport".to_owned(), false)),
+        ]);
+        let text = "A";
+        let span = |label: &str| MagpiePrivacySpan {
+            start: 0,
+            end: 1,
+            score: 0.9,
+            label: label.to_owned(),
+        };
+        assert!(map_plugin_span(text, &span("PASSPORT"), &labels)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            map_plugin_span(text, &span("TAXID"), &labels)
+                .unwrap()
+                .unwrap()
+                .placeholder,
+            "[tax_id]"
+        );
+        assert!(map_plugin_span(text, &span("UNREGISTERED"), &labels).is_err());
+    }
 }

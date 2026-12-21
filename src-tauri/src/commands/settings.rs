@@ -960,16 +960,15 @@ pub async fn set_privacy_filter_config(
         .get_privacy_filter_config()
         .map_err(|error| error.to_string())?;
     state.db.set_privacy_filter_config(&config)?;
-    if !config.enabled
+    if (!config.enabled
         || previous.magpie_rule_plugin_id != config.magpie_rule_plugin_id
-        || config.magpie_rule_plugin_id.trim().is_empty()
+        || config.magpie_rule_plugin_id.trim().is_empty())
+        && !previous.magpie_rule_plugin_id.trim().is_empty()
     {
-        if !previous.magpie_rule_plugin_id.trim().is_empty() {
-            crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(
-                &previous.magpie_rule_plugin_id,
-            )
-            .await;
-        }
+        crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(
+            &previous.magpie_rule_plugin_id,
+        )
+        .await;
     }
     if config.enabled {
         // 规则编译有一次性耗时，开关打开时在后台预热，不压到第一个请求上

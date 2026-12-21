@@ -35,12 +35,12 @@ pub async fn list_magpie_routing_strategies(
                 .manifest
                 .capabilities
                 .contains(&crate::proxy::provider_plugins::ProviderPluginCapability::GatewayHooks)
-            || !plugin
+            || plugin
                 .bundle
                 .manifest
                 .runtime
                 .as_ref()
-                .is_some_and(|runtime| runtime.package.is_some())
+                .is_none_or(|runtime| runtime.package.is_none())
         {
             continue;
         }

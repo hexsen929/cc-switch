@@ -6982,7 +6982,7 @@
     "discover": "플러그인 Provider 및 로그인 방법 읽기",
     "magpieDiscover": "Magpie 확장 검색",
     "magpieExtensionsTitle": "Magpie 확장 검색 결과",
-    "magpieDiscoveryOnly": "매니페스트 선언과 패키지 리소스를 확인합니다. 승인된 Agent 패키지는 별도의 JSON 설정 연결기를 사용할 수 있습니다. Page와 Panel은 Magpie API나 서비스 연결 없이 격리된 iframe에서 시각적으로 미리보기만 합니다. 메뉴 Action은 검색되지만 Provider/Agent 메뉴에는 아직 연결되지 않았습니다. Privacy 도우미는 요청 마스킹에 연결되지 않았습니다. 프로세스 실행이 승인된 경우 npm/Bun 준비 과정에서 패키지 스크립트가 실행될 수 있습니다.",
+    "magpieDiscoveryOnly": "매니페스트 선언과 패키지 리소스를 확인합니다. 승인된 Agent 패키지는 별도의 JSON 설정 연결기를 사용할 수 있습니다. Page와 Panel은 Magpie API나 서비스 접근 없이 격리된 iframe에서 미리보기할 수 있습니다. Provider 메뉴 Action은 action id와 Provider id/name만 전달합니다. Magpie privacyRules는 요청 마스킹에 연결되며 도우미 오류 시 요청이 거부됩니다. privacyModels는 검색되지만 모델/가중치 수명 주기는 통합되지 않았습니다. 프로세스 실행이 승인된 경우 npm/Bun 준비 중 패키지 스크립트가 실행될 수 있습니다.",
     "magpieResourceNoTitle": "제목 없음",
     "magpieReplaces": "{{page}} 페이지 대체",
     "magpieServicePort": "로컬 서비스 포트 {{port}}",
