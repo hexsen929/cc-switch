@@ -17,10 +17,10 @@
     },
     {
       "type": "new",
-      "zh": "预设换上 GLM-5.4、Step 5、Qwen4 Max 等模型；Magpie Provider 选项按账号卡保存",
-      "zh-TW": "預設換上 GLM-5.4、Step 5、Qwen4 Max 等模型；Magpie Provider 選項依帳號卡保存",
+      "zh": "预设更新；Magpie Provider 选项分账号卡保存",
+      "zh-TW": "預設更新；Magpie Provider 選項依帳號卡保存",
       "en": "Presets move to GLM-5.4, Step 5 and Qwen4 Max; compatible Magpie Provider options save per card",
-      "ja": "プリセットに GLM-5.4、Step 5、Qwen4 Max を追加。互換 Magpie Provider の設定はカードごとに保存"
+      "ja": "プリセット更新。Magpie Provider の設定はカードごとに保存"
     },
     {
       "type": "fix",
