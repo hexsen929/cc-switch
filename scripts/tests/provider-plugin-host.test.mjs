@@ -32,6 +32,11 @@ export default async function fixture(input, options) {
   return {
     auth: {
       provider: "fixture",
+        options: [
+          { key: "freeOnly", label: "Free models only", labels: { zh: "仅免费模型" }, default: false, filtersModels: true },
+          { key: "fast", label: "Use fast path", default: true },
+          { key: "bad key", label: "Discard invalid option" },
+        ],
       methods: [
         {
           type: "oauth", label: "Paste code",
@@ -105,8 +110,11 @@ export default async function fixture(input, options) {
         await wait(60);
         return { access: "refreshed-" + refreshes, refresh: auth.refresh, expires: Date.now() + 3600000 };
       },
-      checkin: async (getAuth) => {
+      checkin: async (getAuth, provider) => {
         if (!(await getAuth())) throw new Error("fixture account is missing");
+        if (provider.account === "action-account") {
+          return { outcome: "action_required", message: "Finish setup in the vendor portal" };
+        }
         return { outcome: "claimed", credit: 5, streak: 3, message: "checked in", until: Date.now() + 86400000 };
       },
       usage: async (getAuth) => {
@@ -120,6 +128,12 @@ export default async function fixture(input, options) {
         if (!auth) throw new Error("fixture account is missing");
         return {
           ["model-" + (auth.key ?? auth.access)]: { id: "model-" + (auth.key ?? auth.access), name: "Fixture model" },
+          ...(input.magpie.option("fixture", "freeOnly")
+            ? { "model-free-only": { id: "model-free-only", name: "Free model" } }
+            : {}),
+          ...(input.magpie.options("fixture").fast
+            ? { "model-fast": { id: "model-fast", name: "Fast model" } }
+            : {}),
           ["refresh-count-" + refreshes]: { id: "refresh-count-" + refreshes },
           ["cancelled-bodies-" + cancelledBodies]: { id: "cancelled-bodies-" + cancelledBodies },
         };
@@ -293,6 +307,10 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   assert.ok(initialized.providers.some((provider) => provider.id === "fixture"));
   const schema = initialized.providers.find((provider) => provider.id === "fixture");
   assert.equal(schema.methods[1].prompts[0].label, "Account label");
+  assert.deepEqual(schema.options, [
+    { key: "freeOnly", label: "Free models only", labels: { zh: "仅免费模型" }, default: false, filtersModels: true },
+    { key: "fast", label: "Use fast path", default: true },
+  ]);
   assert.ok(schema.capabilities.includes("keepAlive"));
   assert.ok(schema.capabilities.includes("checkin"));
   const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A", inputs: { label: "Account A" } });
@@ -300,6 +318,20 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   assert.equal(Object.hasOwn(accountA, "accountCredentials"), false);
   await client.call("provider.apiKey", { account: "card-B", method: 1, key: "key-B" });
   assert.ok(modelIds(await client.call("provider.models", { providerId: "card-A" })).includes("model-key-A"));
+  const filtered = await client.call("provider.models", {
+    provider: "fixture",
+    account: "card-A",
+    providerOptions: { freeOnly: true, fast: false, ignored: true },
+  });
+  assert.ok(modelIds(filtered).includes("model-free-only"));
+  assert.ok(!modelIds(filtered).includes("model-fast"));
+  const unfiltered = await client.call("provider.models", {
+    provider: "fixture",
+    account: "card-B",
+    providerOptions: { freeOnly: false },
+  });
+  assert.ok(!modelIds(unfiltered).includes("model-free-only"));
+  assert.ok(modelIds(unfiltered).includes("model-fast"));
   assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));
   const usage = await client.call("provider.usage", { account: "card-A" });
   assert.equal(usage.success, true);
@@ -309,6 +341,10 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   const checkin = await client.call("provider.checkin", { account: "card-A" });
   assert.equal(checkin.outcome, "claimed");
   assert.equal(checkin.credit, 5);
+  await client.call("provider.apiKey", { account: "action-account", method: 1, key: "action-key" });
+  const actionRequired = await client.call("provider.checkin", { account: "action-account" });
+  assert.equal(actionRequired.outcome, "action_required");
+  assert.equal(actionRequired.message, "Finish setup in the vendor portal");
   await client.call("provider.logout", { account: "card-A" });
   await assert.rejects(client.call("provider.models", { account: "card-A" }));
   assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));

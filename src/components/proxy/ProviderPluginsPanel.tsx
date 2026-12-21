@@ -9,6 +9,7 @@ import {
   type ProviderPluginCapability,
   type ProviderPluginRegistry,
   type ProviderPluginRuntimeInfo,
+  type ProviderPluginRuntimeOption,
 } from "@/lib/api/providerPlugins";
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
@@ -137,7 +138,13 @@ function nextPatch(version: string): string {
 }
 
 export function ProviderPluginsPanel() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const baseLanguage = language.split("-")[0];
+  const optionText = (
+    localized: Record<string, string> | undefined,
+    fallback: string | undefined,
+  ) => localized?.[language] ?? localized?.[baseLanguage] ?? fallback;
   const quotaDisplay = useQuotaDisplay();
   const [registry, setRegistry] = useState<Registry>({ plugins: {} });
   const [app, setApp] = useState<AppId>("claude");
@@ -164,6 +171,9 @@ export function ProviderPluginsPanel() {
     useState<ProviderPluginRuntimeInfo | null>(null);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeAccountId, setRuntimeAccountId] = useState("");
+  const [runtimeOptionValues, setRuntimeOptionValues] = useState<
+    Record<string, boolean>
+  >({});
   const [authMethod, setAuthMethod] = useState(0);
   const [authInputs, setAuthInputs] = useState<Record<string, string>>({});
   const [apiKey, setApiKey] = useState("");
@@ -285,6 +295,15 @@ export function ProviderPluginsPanel() {
     (selectedCard?.settingsConfig.pluginProviderId === runtimeProviderId &&
       (selectedCard?.settingsConfig.pluginAccountId ?? providerId) ===
         effectiveRuntimeAccountId);
+  const storedRuntimeOptions = record(
+    record(selectedCard?.settingsConfig.pluginOptions)[runtimeProviderId],
+  );
+  const runtimeOptionsSaved = (runtimeProvider?.options ?? []).every(
+    (option) =>
+      (typeof storedRuntimeOptions[option.key] === "boolean"
+        ? storedRuntimeOptions[option.key]
+        : option.default) === runtimeOptionValues[option.key],
+  );
   const authMethods = runtimeProvider?.methods ?? [];
   const selectedAuthMethod = authMethods[authMethod];
   const isApiKeyMethod = selectedAuthMethod?.type
@@ -391,6 +410,26 @@ export function ProviderPluginsPanel() {
       (typeof saved === "string" && saved ? saved : providerId) || "",
     );
   }, [providerId, providers]);
+  useEffect(() => {
+    const saved = record(
+      record(providers[providerId]?.settingsConfig?.pluginOptions)[
+        runtimeProviderId
+      ],
+    );
+    const options = runtimeInfo?.providers.find(
+      (item) => item.id === runtimeProviderId,
+    )?.options;
+    setRuntimeOptionValues(
+      Object.fromEntries(
+        (options ?? []).map((option) => [
+          option.key,
+          typeof saved[option.key] === "boolean"
+            ? saved[option.key]
+            : option.default,
+        ]),
+      ),
+    );
+  }, [providers, providerId, runtimeInfo, runtimeProviderId]);
   useEffect(() => {
     setAuthMethod(0);
     setAuthInputs({});
@@ -521,6 +560,9 @@ export function ProviderPluginsPanel() {
           ...(runtimeProvider?.capabilities
             ? { pluginCapabilities: runtimeProvider.capabilities }
             : {}),
+          ...(runtimeProviderId && runtimeProvider?.options?.length
+            ? { pluginOptions: { [runtimeProviderId]: runtimeOptionValues } }
+            : {}),
         },
         bindingPermissionsConfirmed,
       );
@@ -542,6 +584,13 @@ export function ProviderPluginsPanel() {
       operationBusy
     )
       return;
+    const modelOptionsChanged = (runtimeProvider?.options ?? []).some(
+      (option) =>
+        option.filtersModels &&
+        (typeof storedRuntimeOptions[option.key] === "boolean"
+          ? storedRuntimeOptions[option.key]
+          : option.default) !== runtimeOptionValues[option.key],
+    );
     setBusy(true);
     try {
       await providerPluginsApi.bindAccountProvider(
@@ -550,9 +599,19 @@ export function ProviderPluginsPanel() {
         pluginId,
         runtimeProviderId,
         effectiveRuntimeAccountId,
+        runtimeOptionValues,
       );
+      if (modelOptionsChanged) {
+        await providerPluginsApi.refreshModels(app, providerId, pluginId);
+      }
       setProviders(await providersApi.getAll(app));
-      toast.success(t("providerPlugins.providerSelectionSaved"));
+      toast.success(
+        t(
+          modelOptionsChanged
+            ? "providerPlugins.modelsRefreshed"
+            : "providerPlugins.providerSelectionSaved",
+        ),
+      );
     } catch (error) {
       toast.error(String(error));
     } finally {
@@ -632,6 +691,7 @@ export function ProviderPluginsPanel() {
       {
         provider: runtimeProviderId || undefined,
         account: providerId,
+        providerOptions: runtimeOptionValues,
         method: authMethod,
         inputs: authInputs,
         ...params,
@@ -754,7 +814,8 @@ export function ProviderPluginsPanel() {
       !providerId ||
       !bindingPermissionsConfirmed ||
       !boundToPlugin ||
-      !runtimeSelectionSaved
+      !runtimeSelectionSaved ||
+      !runtimeOptionsSaved
     )
       return;
     const generation = selectionGeneration.current;
@@ -1021,7 +1082,8 @@ export function ProviderPluginsPanel() {
                       operationBusy ||
                       !boundToPlugin ||
                       !bindingPermissionsConfirmed ||
-                      !runtimeSelectionSaved
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
                     }
                     onClick={() => void accountAction("checkin")}
                   >
@@ -1036,7 +1098,8 @@ export function ProviderPluginsPanel() {
                       operationBusy ||
                       !boundToPlugin ||
                       !bindingPermissionsConfirmed ||
-                      !runtimeSelectionSaved
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
                     }
                     onClick={() => void accountAction("keepAlive")}
                   >
@@ -1228,6 +1291,71 @@ export function ProviderPluginsPanel() {
                 ))}
               </select>
             </label>
+            {(runtimeProvider?.options?.length ?? 0) > 0 && (
+              <fieldset className="space-y-2 pt-2">
+                <legend className="text-xs font-medium">
+                  {t("providerPlugins.runtimeOptions")}
+                </legend>
+                {runtimeProvider?.options?.map(
+                  (option: ProviderPluginRuntimeOption) => {
+                    const checked =
+                      runtimeOptionValues[option.key] ?? option.default;
+                    const label =
+                      optionText(option.labels, option.label) ?? option.key;
+                    const description = optionText(
+                      option.descriptions,
+                      option.description,
+                    );
+                    const confirm = optionText(option.confirms, option.confirm);
+                    return (
+                      <label
+                        key={option.key}
+                        className="flex items-start gap-2 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={operationBusy}
+                          onChange={(event) => {
+                            const enabled = event.target.checked;
+                            if (
+                              enabled &&
+                              confirm &&
+                              !window.confirm(confirm)
+                            ) {
+                              event.target.checked = false;
+                              return;
+                            }
+                            setRuntimeOptionValues((current) => ({
+                              ...current,
+                              [option.key]: enabled,
+                            }));
+                          }}
+                        />
+                        <span className="space-y-0.5">
+                          <span className="block">{label}</span>
+                          {description && (
+                            <span className="block text-fg-2">
+                              {description}
+                            </span>
+                          )}
+                          {checked && confirm && (
+                            <span className="block text-warning">
+                              {confirm}
+                            </span>
+                          )}
+                          {checked && option.filtersModels && (
+                            <span className="block text-fg-2">
+                              {t("providerPlugins.runtimeOptionFiltersModels")}
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  },
+                )}
+              </fieldset>
+            )}
             {runtimeProvider?.accounts?.length ? (
               <label className="space-y-1 text-xs">
                 {t("providerPlugins.runtimeAccount")}
@@ -1266,7 +1394,9 @@ export function ProviderPluginsPanel() {
               <Button
                 variant="neutral"
                 disabled={
-                  operationBusy || !runtimeProviderId || runtimeSelectionSaved
+                  operationBusy ||
+                  !runtimeProviderId ||
+                  (runtimeSelectionSaved && runtimeOptionsSaved)
                 }
                 onClick={() => void saveRuntimeProviderForCard()}
               >
@@ -1376,6 +1506,7 @@ export function ProviderPluginsPanel() {
                 !boundToPlugin ||
                 !bindingPermissionsConfirmed ||
                 !runtimeSelectionSaved ||
+                !runtimeOptionsSaved ||
                 Boolean(
                   selectedPlugin?.bundle.manifest.runtime?.package &&
                     !runtimeProviderId,
@@ -1446,7 +1577,8 @@ export function ProviderPluginsPanel() {
                       operationBusy ||
                       !boundToPlugin ||
                       !bindingPermissionsConfirmed ||
-                      !runtimeSelectionSaved
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
                     }
                     onClick={() => void accountAction("checkin")}
                   >
@@ -1461,7 +1593,8 @@ export function ProviderPluginsPanel() {
                       operationBusy ||
                       !boundToPlugin ||
                       !bindingPermissionsConfirmed ||
-                      !runtimeSelectionSaved
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
                     }
                     onClick={() => void accountAction("keepAlive")}
                   >
@@ -1474,7 +1607,8 @@ export function ProviderPluginsPanel() {
                   operationBusy ||
                   !boundToPlugin ||
                   !bindingPermissionsConfirmed ||
-                  !runtimeSelectionSaved
+                  !runtimeSelectionSaved ||
+                  !runtimeOptionsSaved
                 }
                 onClick={() => void accountAction("refresh")}
               >
@@ -1486,7 +1620,8 @@ export function ProviderPluginsPanel() {
                   operationBusy ||
                   !boundToPlugin ||
                   !bindingPermissionsConfirmed ||
-                  !runtimeSelectionSaved
+                  !runtimeSelectionSaved ||
+                  !runtimeOptionsSaved
                 }
                 onClick={() => void accountAction("logout")}
               >
@@ -1511,7 +1646,8 @@ export function ProviderPluginsPanel() {
                     operationBusy ||
                     !boundToPlugin ||
                     !bindingPermissionsConfirmed ||
-                    !runtimeSelectionSaved
+                    !runtimeSelectionSaved ||
+                    !runtimeOptionsSaved
                   }
                   onClick={() => void accountAction("import")}
                 >
@@ -1528,7 +1664,10 @@ export function ProviderPluginsPanel() {
                 <Button
                   variant="neutral"
                   disabled={
-                    operationBusy || !boundToPlugin || !runtimeSelectionSaved
+                    operationBusy ||
+                    !boundToPlugin ||
+                    !runtimeSelectionSaved ||
+                    !runtimeOptionsSaved
                   }
                   onClick={() => void refreshModels()}
                 >
@@ -1539,7 +1678,10 @@ export function ProviderPluginsPanel() {
                 <Button
                   variant="neutral"
                   disabled={
-                    operationBusy || !boundToPlugin || !runtimeSelectionSaved
+                    operationBusy ||
+                    !boundToPlugin ||
+                    !runtimeSelectionSaved ||
+                    !runtimeOptionsSaved
                   }
                   onClick={() => void refreshQuota()}
                 >

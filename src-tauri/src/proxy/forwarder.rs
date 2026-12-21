@@ -853,6 +853,14 @@ impl RequestForwarder {
                         "Provider plugin {plugin_id} has no selected OpenCode Provider"
                     ))
                 })?;
+            input["providerOptions"] = provider
+                .settings_config
+                .get("pluginOptions")
+                .and_then(Value::as_object)
+                .and_then(|options| options.get(input["provider"].as_str().unwrap_or_default()))
+                .filter(|options| options.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
         } else if account_access_granted {
             input["accountCredentials"] = provider.settings_config.clone();
         }

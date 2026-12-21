@@ -23,6 +23,13 @@
       "ja": "プリセットを GLM-5.4、Step 5、Qwen4 Max などの新モデルに更新"
     },
     {
+      "type": "new",
+      "zh": "Magpie Provider 插件可按账号卡配置选项，兼容范围见插件说明",
+      "zh-TW": "Magpie Provider 外掛可依帳號卡設定選項，支援範圍請見外掛說明",
+      "en": "Configure compatible Magpie Provider options per account card; see plugin docs for scope",
+      "ja": "互換 Magpie Provider のオプションをカードごとに設定。対応範囲はプラグイン説明を参照"
+    },
+    {
       "type": "fix",
       "zh": "修复 Codex 经部分中转压缩上下文一直失败",
       "zh-TW": "修復 Codex 經部分中轉壓縮上下文一直失敗",

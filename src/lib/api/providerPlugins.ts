@@ -75,10 +75,24 @@ export interface ProviderPluginAuthMethod {
   prompts?: ProviderPluginAuthPrompt[];
 }
 
+export interface ProviderPluginRuntimeOption {
+  key: string;
+  label: string;
+  description?: string;
+  default: boolean;
+  confirm?: string;
+  labels?: Record<string, string>;
+  descriptions?: Record<string, string>;
+  confirms?: Record<string, string>;
+  filtersModels?: boolean;
+  placement?: "top";
+}
+
 export interface ProviderPluginRuntimeProvider {
   id: string;
   name?: string;
   methods?: ProviderPluginAuthMethod[];
+  options?: ProviderPluginRuntimeOption[];
   models?: unknown;
   accounts?: {
     id: string;
@@ -135,6 +149,7 @@ export const providerPluginsApi = {
     pluginId: string,
     pluginProviderId: string,
     pluginAccountId?: string,
+    pluginOptions?: Record<string, boolean>,
   ) =>
     invoke<void>("bind_provider_plugin_account", {
       app,
@@ -142,6 +157,7 @@ export const providerPluginsApi = {
       pluginId,
       pluginProviderId,
       pluginAccountId,
+      pluginOptions,
     }),
   bind: (
     app: AppId,

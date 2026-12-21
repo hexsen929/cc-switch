@@ -218,11 +218,32 @@ function contextFor(params = {}) {
   if (!registration) throw new Error(`Provider plugin has no provider ${provider || "(select a provider)"}`);
   const account = text(params.account ?? params.providerId ?? provider);
   if (!account || account.includes("\0")) throw new Error("Provider plugin account id is invalid");
-  return { provider, account, registration, key: storeKey(provider, account) };
+  return {
+    provider,
+    account,
+    registration,
+    providerOptions: object(params.providerOptions) ? clone(params.providerOptions) : {},
+    key: storeKey(provider, account),
+  };
 }
 
 function inAccount(context, signal, fn, extras = {}) {
   return scope.run({ ...context, signal, ...extras }, () => bounded(Promise.resolve().then(fn), signal));
+}
+
+function providerOptionsFor(provider) {
+  const context = scope.getStore();
+  const options = context?.provider === provider ? context.providerOptions : undefined;
+  const declared = host.providers.get(provider)?.auth?.options;
+  const values = {};
+  for (const option of Array.isArray(declared) ? declared : []) {
+    if (!object(option) || typeof option.key !== "string" || !option.key.trim()) continue;
+    const key = option.key.trim();
+    values[key] = object(options) && typeof options[key] === "boolean"
+      ? options[key]
+      : option.default === true;
+  }
+  return values;
 }
 
 function makeClient() {
@@ -328,12 +349,14 @@ async function initialize(params, signal) {
       serverUrl: new URL("http://127.0.0.1"),
       ...(globalThis.Bun?.$ ? { $: globalThis.Bun.$ } : {}),
       magpie: {
-        option: (provider, key) => host.options?.[provider]?.[key],
-        options: (provider) => clone(host.options?.[provider] ?? {}),
+        option: (provider, key) => providerOptionsFor(provider)[key] ?? false,
+        options: (provider) => providerOptionsFor(provider),
         account: (provider) => {
           const c = scope.getStore();
           return c?.provider === provider ? c.account : provider;
         },
+        cardActions: true,
+        checkinActionRequired: true,
       },
     };
     host.options = {
@@ -414,6 +437,39 @@ function methodSchema(method) {
   };
 }
 
+function optionSchema(option) {
+  if (!object(option)) return undefined;
+  const key = text(option.key, 64);
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(key)) return undefined;
+  const localized = (value, max) => {
+    if (!object(value)) return undefined;
+    const out = {};
+    for (const [language, word] of Object.entries(value).slice(0, 16)) {
+      if (/^[A-Za-z0-9_-]{1,16}$/.test(language) && typeof word === "string" && word.trim()) {
+        out[language] = word.trim().slice(0, max);
+      }
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  const label = text(option.label, 60);
+  if (!label) return undefined;
+  const labels = localized(option.labels, 60);
+  const descriptions = localized(option.descriptions, 300);
+  const confirms = localized(option.confirms, 300);
+  return {
+    key,
+    label,
+    ...(typeof option.description === "string" && option.description.trim() ? { description: option.description.trim().slice(0, 300) } : {}),
+    default: option.default === true,
+    ...(typeof option.confirm === "string" && option.confirm.trim() ? { confirm: option.confirm.trim().slice(0, 300) } : {}),
+    ...(labels ? { labels } : {}),
+    ...(descriptions ? { descriptions } : {}),
+    ...(confirms ? { confirms } : {}),
+    ...(option.filtersModels === true ? { filtersModels: true } : {}),
+    ...(option.placement === "top" ? { placement: "top" } : {}),
+  };
+}
+
 function info() {
   return {
     protocolVersion: 1,
@@ -424,6 +480,12 @@ function info() {
         id,
         name: data.name,
         methods: (Array.isArray(entry.auth.methods) ? entry.auth.methods : []).map(methodSchema),
+        options: (Array.isArray(entry.auth.options) ? entry.auth.options : [])
+          .map(optionSchema)
+          .filter((option, index, options) =>
+            option && options.findIndex((candidate) => candidate?.key === option.key) === index,
+          )
+          .slice(0, 16),
         models: normalizeModels(data.models, id),
         accounts: Object.values(host.accounts).filter((account) => account.provider === id).map(({ account, auth }) => ({ id: account, type: auth.type, authenticated: true })),
         capabilities: [
@@ -678,7 +740,7 @@ async function checkin(params, signal) {
   const hook = context.registration.auth.checkin;
   if (typeof hook !== "function") throw new Error("Provider plugin has no checkin hook");
   const result = await inAccount(context, signal, () => hook(async () => authFor(context.provider, context.account), providerData(context.provider)));
-  const outcomes = new Set(["claimed", "done", "ineligible", "inactive", "captcha", "failed"]);
+  const outcomes = new Set(["claimed", "done", "ineligible", "inactive", "captcha", "action_required", "failed"]);
   const outcome = outcomes.has(result?.outcome) ? result.outcome : "failed";
   const untilNumber = typeof result?.until === "number" ? result.until : typeof result?.until === "string" ? Date.parse(result.until) : NaN;
   const until = Number.isFinite(untilNumber) && untilNumber > 0 ? new Date(untilNumber).toISOString() : "";

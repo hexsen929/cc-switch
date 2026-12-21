@@ -158,6 +158,14 @@ beforeEach(() => {
       {
         id: "example",
         name: "Example Provider",
+        options: [
+          {
+            key: "freeOnly",
+            label: "Free models only",
+            default: false,
+            filtersModels: true,
+          },
+        ],
         methods: [
           { type: "oauth", label: "Browser authorization", prompts: [] },
         ],
@@ -174,10 +182,15 @@ beforeEach(() => {
       _pluginId,
       runtimeProviderId,
       runtimeAccountId,
+      pluginOptions,
     ) => {
       card.settingsConfig.pluginProviderId = runtimeProviderId;
       if (runtimeAccountId)
         card.settingsConfig.pluginAccountId = runtimeAccountId;
+      card.settingsConfig.pluginOptions = {
+        ...(card.settingsConfig.pluginOptions ?? {}),
+        [runtimeProviderId]: pluginOptions ?? {},
+      };
     },
   );
   mocks.bind.mockResolvedValue(undefined);
@@ -312,6 +325,7 @@ describe("Provider plugin lifecycle UI", () => {
       }),
     );
     await screen.findByRole("combobox", { name: "Provider in plugin" });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Free models only/ }));
     fireEvent.click(
       screen.getByRole("button", { name: "Save plugin Provider selection" }),
     );
@@ -322,8 +336,19 @@ describe("Provider plugin lifecycle UI", () => {
         "example-provider",
         "example",
         "card-1",
+        { freeOnly: true },
       ),
     );
+    await waitFor(() =>
+      expect(mocks.refreshModels).toHaveBeenCalledWith(
+        "claude",
+        "card-1",
+        "example-provider",
+      ),
+    );
+    expect(card.settingsConfig.pluginOptions).toEqual({
+      example: { freeOnly: true },
+    });
   });
 
   it("pins an npm version during update and offers a rollback to the prior bundle", async () => {

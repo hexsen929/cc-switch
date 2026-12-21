@@ -242,6 +242,7 @@ pub async fn bind_provider_plugin_account(
     plugin_id: String,
     plugin_provider_id: String,
     plugin_account_id: Option<String>,
+    plugin_options: Option<serde_json::Value>,
 ) -> Result<(), String> {
     if plugin_provider_id.trim().is_empty()
         || plugin_provider_id.len() > 128
@@ -307,8 +308,27 @@ pub async fn bind_provider_plugin_account(
     {
         return Err("Selected private account is not available for this OpenCode Provider".into());
     }
-    provider.settings_config["pluginProviderId"] = serde_json::Value::String(plugin_provider_id);
+    let current_options = provider
+        .settings_config
+        .get("pluginOptions")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|options| options.get(&plugin_provider_id))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let selected_options = plugin_options.unwrap_or(current_options);
+    let selected_options =
+        normalize_runtime_provider_options(&runtime_info, &plugin_provider_id, selected_options)?;
+    provider.settings_config["pluginProviderId"] =
+        serde_json::Value::String(plugin_provider_id.clone());
     provider.settings_config["pluginAccountId"] = serde_json::Value::String(account_id);
+    if !provider
+        .settings_config
+        .get("pluginOptions")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        provider.settings_config["pluginOptions"] = serde_json::json!({});
+    }
+    provider.settings_config["pluginOptions"][&plugin_provider_id] = selected_options;
     provider.settings_config["pluginCapabilities"] =
         serde_json::to_value(&plugin.bundle.manifest.capabilities)
             .map_err(|error| error.to_string())?;
@@ -572,6 +592,14 @@ pub async fn invoke_provider_plugin_hook(
                     .cloned()
                     .unwrap_or_else(|| serde_json::Value::String(provider.id.clone()));
                 input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+                input["providerOptions"] = provider
+                    .settings_config
+                    .get("pluginOptions")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|options| options.get(runtime_provider))
+                    .filter(|options| options.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
             } else {
                 let granted_scopes = provider
                     .meta
@@ -764,6 +792,14 @@ fn plugin_hook_input(
             .and_then(serde_json::Value::as_str)
         {
             input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+            input["providerOptions"] = provider
+                .settings_config
+                .get("pluginOptions")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|options| options.get(runtime_provider))
+                .filter(|options| options.is_object())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
         }
     }
     let card_scopes = provider
@@ -796,6 +832,45 @@ fn plugin_hook_input(
         input["pluginSettings"] = plugin.settings_config.clone();
     }
     input
+}
+
+fn normalize_runtime_provider_options(
+    runtime_info: &serde_json::Value,
+    provider_id: &str,
+    options: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let values = options
+        .as_object()
+        .ok_or_else(|| "Magpie Provider options must be a JSON object".to_owned())?;
+    if values.len() > 16 {
+        return Err("Magpie Provider options exceed the supported limit".into());
+    }
+    let provider = runtime_info
+        .get("providers")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|providers| {
+            providers.iter().find(|provider| {
+                provider.get("id").and_then(serde_json::Value::as_str) == Some(provider_id)
+            })
+        })
+        .ok_or_else(|| "OpenCode Provider id was not discovered in this package".to_owned())?;
+    let declared = provider
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut normalized = serde_json::Map::new();
+    for (key, value) in values {
+        if !value.is_boolean()
+            || !declared
+                .iter()
+                .any(|option| option.get("key").and_then(serde_json::Value::as_str) == Some(key))
+        {
+            return Err(format!("Unknown or invalid Magpie Provider option: {key}"));
+        }
+        normalized.insert(key.clone(), value.clone());
+    }
+    Ok(serde_json::Value::Object(normalized))
 }
 
 fn runtime_provider_accounts_include(
@@ -1006,5 +1081,40 @@ mod provider_plugin_quota_tests {
             }),
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod magpie_provider_option_tests {
+    use super::normalize_runtime_provider_options;
+    use serde_json::json;
+
+    #[test]
+    fn validates_and_keeps_declared_boolean_provider_options() {
+        let info = json!({
+            "providers": [{
+                "id": "example",
+                "options": [
+                    { "key": "freeOnly", "default": false },
+                    { "key": "fast", "default": true }
+                ]
+            }]
+        });
+        assert_eq!(
+            normalize_runtime_provider_options(
+                &info,
+                "example",
+                json!({"freeOnly": true, "fast": false})
+            )
+            .unwrap(),
+            json!({"freeOnly": true, "fast": false})
+        );
+        assert!(
+            normalize_runtime_provider_options(&info, "example", json!({"unknown": true})).is_err()
+        );
+        assert!(
+            normalize_runtime_provider_options(&info, "example", json!({"freeOnly": "true"}))
+                .is_err()
+        );
     }
 }
