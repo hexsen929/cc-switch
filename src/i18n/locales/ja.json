@@ -4710,7 +4710,8 @@
       "previewLimit": "Preview runs in an isolated iframe. Magpie page APIs and network access are unavailable.",
       "pageLoading": "Loading plugin page…",
       "sectionTitle": "Magpie Agent connection",
-      "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config."
+      "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config.",
+      "selectAgent": "Magpie Agent を選択"
     }
   },
   "streamCheck": {

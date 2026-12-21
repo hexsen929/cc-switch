@@ -761,7 +761,6 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
           defined: true,
           value: { model: "ordinary", providerHookSeen: { id: "upstream" } },
         },
-        null,
       ],
     },
   );
@@ -770,7 +769,7 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
       payload: { skipMe: true },
       context: { provider: "upstream" },
     }),
-    { results: [{ defined: true, value: { skip: true } }, null] },
+    { results: [{ defined: true, value: { skip: true } }] },
   );
   assert.deepEqual(
     await client.call("plugin.gateway.onEvent", {
