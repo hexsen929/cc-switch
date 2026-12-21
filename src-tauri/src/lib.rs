@@ -2014,6 +2014,7 @@ pub fn run() {
             commands::discover_provider_plugin_magpie_extensions,
             commands::load_magpie_plugin_html,
             commands::discover_magpie_provider_actions,
+            commands::list_prepared_magpie_page_plugins,
             commands::magpie_page_call,
             commands::bind_provider_to_gateway_plugin,
             commands::create_provider_plugin_card,

@@ -1,0 +1,848 @@
+/*
+ * Magpie Pi Provider adapter.
+ *
+ * Pi packages register providers through @earendil-works/pi-coding-agent's
+ * ExtensionAPI.  This module converts those registrations into the small
+ * OpenCode-style auth/provider object consumed by provider_plugin_host.mjs.
+ * It deliberately keeps discovery and transport here so the regular Provider
+ * host does not need to understand Pi's ModelRuntime internals.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const PI_CODING_AGENT = "@earendil-works/pi-coding-agent";
+
+export function isPiManifest(manifest) {
+  if (!manifest || typeof manifest !== "object") return false;
+  if (manifest.pi && typeof manifest.pi === "object") return true;
+  if (
+    Array.isArray(manifest.keywords) &&
+    manifest.keywords.includes("pi-package")
+  )
+    return true;
+  const dependencies = {
+    ...(manifest.dependencies && typeof manifest.dependencies === "object"
+      ? manifest.dependencies
+      : {}),
+    ...(manifest.peerDependencies &&
+    typeof manifest.peerDependencies === "object"
+      ? manifest.peerDependencies
+      : {}),
+  };
+  return Object.keys(dependencies).some(
+    (name) =>
+      name === PI_CODING_AGENT || name === "@mariozechner/pi-coding-agent",
+  );
+}
+
+function packageJSON(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function resolvePackage(name, roots) {
+  for (const root of roots) {
+    let current = root;
+    while (current && current !== path.dirname(current)) {
+      const candidate = path.join(current, "node_modules", name);
+      if (fs.existsSync(candidate)) return candidate;
+      current = path.dirname(current);
+    }
+  }
+  return undefined;
+}
+
+function extensionSources(root, manifest) {
+  const declared = manifest?.pi?.extensions;
+  if (Array.isArray(declared) && declared.length) {
+    return declared
+      .filter((entry) => typeof entry === "string")
+      .map((entry) => resolveExtensionPath(root, entry))
+      .filter(Boolean);
+  }
+  if (typeof declared === "string") {
+    const entry = resolveExtensionPath(root, declared);
+    return entry ? [entry] : [];
+  }
+  const implicitDir = path.join(root, "extensions");
+  if (fs.existsSync(implicitDir))
+    return [resolveExtensionPath(root, "extensions")];
+  for (const candidate of [
+    manifest.main,
+    "index.mjs",
+    "index.js",
+    "index.ts",
+    "index.tsx",
+  ]) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    if (!fs.existsSync(path.resolve(root, candidate))) continue;
+    const entry = resolveExtensionPath(root, candidate);
+    if (entry && fs.statSync(entry).isFile()) return [entry];
+  }
+  return [];
+}
+
+function resolveExtensionPath(root, relative) {
+  const base = fs.realpathSync(root);
+  const target = path.resolve(base, relative);
+  if (!target.startsWith(`${base}${path.sep}`))
+    throw new Error(
+      "Pi extension entry must stay inside the installed package",
+    );
+  const real = fs.realpathSync(target);
+  if (real !== base && !real.startsWith(`${base}${path.sep}`))
+    throw new Error("Pi extension symlink leaves the installed package");
+  return real;
+}
+
+function filesIn(source, packageRoot) {
+  const root = fs.realpathSync(packageRoot);
+  const stat = fs.statSync(source);
+  if (stat.isFile()) {
+    const real = fs.realpathSync(source);
+    if (real !== root && !real.startsWith(`${root}${path.sep}`))
+      throw new Error("Pi extension file leaves the installed package");
+    return [real];
+  }
+  const out = [];
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    const file = path.join(source, entry.name);
+    if (entry.isDirectory()) continue;
+    if (/\.(?:[cm]?js|[cm]?ts|tsx)$/.test(entry.name)) {
+      const real = fs.realpathSync(file);
+      if (real !== root && !real.startsWith(`${root}${path.sep}`))
+        throw new Error("Pi extension file leaves the installed package");
+      out.push(real);
+    }
+  }
+  return out;
+}
+
+function providerList(registrations) {
+  return registrations
+    .map((entry) => ({ id: entry.id, config: entry.config }))
+    .filter(
+      (entry) => entry.id && entry.config && typeof entry.config === "object",
+    );
+}
+
+export function validatePiProviderRegistration(id, config) {
+  if (!id || !config || typeof config !== "object")
+    throw new Error("Pi provider registration is invalid");
+  if (typeof config.streamSimple !== "function")
+    throw new Error(
+      `Pi Provider ${id} does not export streamSimple; native Pi provider transport is not supported yet`,
+    );
+  if (!Array.isArray(config.models) || !config.models.length)
+    throw new Error(
+      `Pi Provider ${id} must register a non-empty static model list; models added by session_start are not supported yet`,
+    );
+  if (config.oauth)
+    throw new Error(
+      `Pi Provider ${id} declares OAuth; Pi OAuth prompts and token refresh are not supported yet`,
+    );
+  if (
+    config.models.some(
+      (model) => !model || typeof model.id !== "string" || !model.id.trim(),
+    )
+  )
+    throw new Error(`Pi Provider ${id} contains a model without a valid id`);
+  if (
+    new Set(config.models.map((model) => model.id)).size !==
+    config.models.length
+  )
+    throw new Error(`Pi Provider ${id} contains duplicate model ids`);
+  return config.models;
+}
+
+function text(value, fallback = "") {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
+function anthropicText(block) {
+  if (typeof block === "string") return block;
+  if (!block || typeof block !== "object") return "";
+  if (block.type === "text" || block.type === "thinking")
+    return block.text ?? block.thinking ?? "";
+  return "";
+}
+
+function imageContent(part) {
+  const source = part?.source ?? {};
+  if (source.type === "base64" && typeof source.data === "string") {
+    return {
+      type: "image",
+      data: source.data,
+      mimeType: source.media_type ?? "image/png",
+    };
+  }
+  if (source.type === "url" && typeof source.url === "string") {
+    const data = /^data:([^;,]+);base64,(.*)$/s.exec(source.url);
+    if (data) return { type: "image", data: data[2], mimeType: data[1] };
+  }
+  return undefined;
+}
+
+const callSignatures = new Map();
+
+function rememberCallSignature(id, signature) {
+  if (!id || !signature) return;
+  callSignatures.delete(id);
+  callSignatures.set(id, signature);
+  if (callSignatures.size > 4000)
+    callSignatures.delete(callSignatures.keys().next().value);
+}
+
+export function piContext(body, model) {
+  const now = Date.now();
+  const names = new Map();
+  const messages = [];
+  for (const message of Array.isArray(body.messages) ? body.messages : []) {
+    const parts = Array.isArray(message.content)
+      ? message.content
+      : [{ type: "text", text: text(message.content) }];
+    if (message.role === "assistant") {
+      const content = [];
+      for (const part of parts) {
+        if (part?.type === "text")
+          content.push({ type: "text", text: text(part.text) });
+        else if (part?.type === "thinking")
+          content.push({
+            type: "thinking",
+            thinking: text(part.thinking),
+            ...(part.signature ? { thinkingSignature: part.signature } : {}),
+          });
+        else if (part?.type === "redacted_thinking")
+          content.push({
+            type: "thinking",
+            thinking: "",
+            thinkingSignature: text(part.data),
+            redacted: true,
+          });
+        else if (part?.type === "tool_use") {
+          names.set(part.id, part.name);
+          content.push({
+            type: "toolCall",
+            id: text(part.id),
+            name: text(part.name),
+            arguments: part.input ?? {},
+            ...(callSignatures.has(part.id)
+              ? { thoughtSignature: callSignatures.get(part.id) }
+              : {}),
+          });
+        }
+      }
+      if (content.length)
+        messages.push({
+          role: "assistant",
+          content,
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              total: 0,
+            },
+          },
+          stopReason: content.some((part) => part.type === "toolCall")
+            ? "toolUse"
+            : "stop",
+          timestamp: now,
+        });
+      continue;
+    }
+    let user = [];
+    const flushUser = () => {
+      if (user.length)
+        messages.push({ role: "user", content: user, timestamp: now });
+      user = [];
+    };
+    for (const part of parts) {
+      if (part?.type === "tool_result") {
+        flushUser();
+        const resultContent = Array.isArray(part.content)
+          ? part.content
+              .map(
+                (entry) =>
+                  imageContent(entry) ?? {
+                    type: "text",
+                    text: anthropicText(entry),
+                  },
+              )
+              .filter((entry) => entry.type === "image" || entry.text)
+          : [{ type: "text", text: anthropicText(part.content) }];
+        messages.push({
+          role: "toolResult",
+          toolCallId: part.tool_use_id,
+          toolName: names.get(part.tool_use_id) ?? "",
+          content: resultContent,
+          isError: part.is_error === true,
+          timestamp: now,
+        });
+      } else if (part?.type === "image") {
+        const image = imageContent(part);
+        if (image) user.push(image);
+      } else if (part?.type === "text") {
+        user.push({ type: "text", text: text(part.text) });
+      }
+    }
+    flushUser();
+  }
+  const system = Array.isArray(body.system)
+    ? body.system.map(anthropicText).filter(Boolean).join("\n\n")
+    : text(body.system);
+  return {
+    ...(system ? { systemPrompt: system } : {}),
+    messages,
+    ...(Array.isArray(body.tools) && body.tools.length
+      ? {
+          tools: body.tools
+            .filter(
+              (tool) =>
+                tool &&
+                tool.name &&
+                (tool.input_schema || !tool.type || tool.type === "custom"),
+            )
+            .map((tool) => ({
+              name: tool.name,
+              description: tool.description ?? "",
+              parameters: tool.input_schema ?? {},
+            })),
+        }
+      : {}),
+    model,
+  };
+}
+
+function reasoningLevel(body, model) {
+  if (!model.reasoning || body.thinking?.type === "disabled") return undefined;
+  let requested = body.output_config?.effort;
+  if (!requested && body.thinking?.type === "enabled") {
+    const budget = Number(body.thinking.budget_tokens);
+    requested =
+      budget > 0
+        ? budget <= 4096
+          ? "low"
+          : budget <= 12000
+            ? "medium"
+            : budget <= 24000
+              ? "high"
+              : "xhigh"
+        : "high";
+  }
+  requested ??= "high";
+  const mapping = model.thinkingLevelMap;
+  if (!mapping) return requested;
+  if (Object.hasOwn(mapping, requested) && mapping[requested] !== null)
+    return mapping[requested];
+  const order = ["minimal", "low", "medium", "high", "xhigh", "max"];
+  const index = order.indexOf(requested);
+  for (let distance = 1; distance <= order.length; distance++) {
+    for (const candidate of [
+      order[index - distance],
+      order[index + distance],
+    ]) {
+      if (
+        candidate &&
+        mapping[candidate] !== null &&
+        mapping[candidate] !== undefined
+      )
+        return mapping[candidate];
+    }
+  }
+  return undefined;
+}
+
+function normalizePiModel(providerId, provider, model, apiKey) {
+  const id = text(model?.id);
+  const apiId = text(provider?.api, "anthropic-messages");
+  return {
+    ...model,
+    id,
+    providerID: providerId,
+    name: text(model?.name, id),
+    apiKey,
+    api: {
+      id: apiId,
+      url: text(provider?.baseUrl ?? provider?.baseURL),
+      npm: "@ai-sdk/anthropic",
+    },
+    status: "active",
+    headers: {},
+    options: {},
+    cost: {
+      input: model?.cost?.input ?? 0,
+      output: model?.cost?.output ?? 0,
+      cache: {
+        read: model?.cost?.cacheRead ?? 0,
+        write: model?.cost?.cacheWrite ?? 0,
+      },
+    },
+    limit: {
+      context: model?.contextWindow ?? 0,
+      output: model?.maxTokens ?? 0,
+    },
+    capabilities: {
+      temperature: true,
+      reasoning: !!model?.reasoning,
+      attachment: (model?.input ?? []).includes("image"),
+      toolcall: true,
+      input: {
+        text: true,
+        image: (model?.input ?? []).includes("image"),
+        audio: false,
+        video: false,
+        pdf: false,
+      },
+      output: {
+        text: true,
+        image: false,
+        audio: false,
+        video: false,
+        pdf: false,
+      },
+      interleaved: false,
+    },
+    release_date: "",
+    variants: model?.reasoning
+      ? Object.fromEntries(
+          ["low", "medium", "high", "xhigh"].map((level) => [level, {}]),
+        )
+      : {},
+  };
+}
+
+function sse(type, data) {
+  return `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+}
+
+function usageOf(usage = {}) {
+  return {
+    input_tokens: usage.input ?? 0,
+    output_tokens: usage.output ?? 0,
+    cache_read_input_tokens: usage.cacheRead ?? 0,
+    cache_creation_input_tokens: usage.cacheWrite ?? 0,
+  };
+}
+
+function statusOfError(event) {
+  const message = text(
+    event?.error?.errorMessage,
+    "Pi Provider request failed",
+  );
+  const status =
+    event?.reason === "aborted"
+      ? 499
+      : /429|rate.?limit|quota/i.test(message)
+        ? 429
+        : /401|unauthori[sz]ed/i.test(message)
+          ? 401
+          : /400|context|too many tokens|too long/i.test(message)
+            ? 400
+            : 502;
+  return { status, message };
+}
+
+function failedResponse(event) {
+  const { status, message } = statusOfError(event);
+  return new Response(
+    JSON.stringify({
+      type: "error",
+      error: {
+        type: status === 429 ? "rate_limit_error" : "api_error",
+        message,
+      },
+    }),
+    { status, headers: { "content-type": "application/json" } },
+  );
+}
+
+function messageFromPi(event, model, id) {
+  const blocks = (event?.message?.content ?? []).flatMap((block) => {
+    if (block.type === "text" && block.text)
+      return [{ type: "text", text: block.text }];
+    if (
+      block.type === "thinking" &&
+      (block.thinking || block.thinkingSignature)
+    ) {
+      return block.redacted
+        ? [{ type: "redacted_thinking", data: block.thinkingSignature ?? "" }]
+        : [
+            {
+              type: "thinking",
+              thinking: block.thinking ?? "",
+              signature: block.thinkingSignature ?? "",
+            },
+          ];
+    }
+    if (block.type === "toolCall") {
+      rememberCallSignature(block.id, block.thoughtSignature);
+      return [
+        {
+          type: "tool_use",
+          id: block.id,
+          name: block.name,
+          input: block.arguments ?? {},
+        },
+      ];
+    }
+    return [];
+  });
+  return {
+    id,
+    type: "message",
+    role: "assistant",
+    model,
+    content: blocks,
+    stop_reason:
+      event?.reason === "toolUse"
+        ? "tool_use"
+        : event?.reason === "length"
+          ? "max_tokens"
+          : "end_turn",
+    stop_sequence: null,
+    usage: usageOf(event?.message?.usage),
+  };
+}
+
+function streamFrame(event, state) {
+  const output = [];
+  const put = (type, data) => output.push(sse(type, data));
+  const end = (contentIndex) => {
+    if (!state.open.has(contentIndex)) return;
+    put("content_block_stop", { index: state.open.get(contentIndex) });
+    state.open.delete(contentIndex);
+  };
+  const begin = (contentIndex, contentBlock) => {
+    const index = state.nextIndex++;
+    state.open.set(contentIndex, index);
+    put("content_block_start", { index, content_block: contentBlock });
+    return index;
+  };
+  switch (event?.type) {
+    case "text_delta":
+      if (!event.delta) break;
+      if (!state.open.has(event.contentIndex))
+        begin(event.contentIndex, { type: "text", text: "" });
+      put("content_block_delta", {
+        index: state.open.get(event.contentIndex),
+        delta: { type: "text_delta", text: event.delta },
+      });
+      break;
+    case "text_end":
+      end(event.contentIndex);
+      break;
+    case "thinking_delta":
+      if (!event.delta) break;
+      if (!state.open.has(event.contentIndex))
+        begin(event.contentIndex, { type: "thinking", thinking: "" });
+      put("content_block_delta", {
+        index: state.open.get(event.contentIndex),
+        delta: { type: "thinking_delta", thinking: event.delta },
+      });
+      break;
+    case "thinking_end": {
+      const block = event.partial?.content?.[event.contentIndex];
+      if (block?.redacted) {
+        end(event.contentIndex);
+        if (block.thinkingSignature)
+          begin(event.contentIndex, {
+            type: "redacted_thinking",
+            data: block.thinkingSignature,
+          });
+        end(event.contentIndex);
+        break;
+      }
+      if (!state.open.has(event.contentIndex) && block?.thinkingSignature)
+        begin(event.contentIndex, { type: "thinking", thinking: "" });
+      if (state.open.has(event.contentIndex) && block?.thinkingSignature)
+        put("content_block_delta", {
+          index: state.open.get(event.contentIndex),
+          delta: {
+            type: "signature_delta",
+            signature: block.thinkingSignature,
+          },
+        });
+      end(event.contentIndex);
+      break;
+    }
+    case "toolcall_end": {
+      const call = event.toolCall;
+      rememberCallSignature(call?.id, call?.thoughtSignature);
+      const index = begin(event.contentIndex, {
+        type: "tool_use",
+        id: call?.id,
+        name: call?.name,
+        input: {},
+      });
+      put("content_block_delta", {
+        index,
+        delta: {
+          type: "input_json_delta",
+          partial_json: JSON.stringify(call?.arguments ?? {}),
+        },
+      });
+      end(event.contentIndex);
+      break;
+    }
+    case "done":
+      for (const contentIndex of [...state.open.keys()]) end(contentIndex);
+      put("message_delta", {
+        delta: {
+          stop_reason:
+            event.reason === "toolUse"
+              ? "tool_use"
+              : event.reason === "length"
+                ? "max_tokens"
+                : "end_turn",
+          stop_sequence: null,
+        },
+        usage: usageOf(event.message?.usage),
+      });
+      put("message_stop", {});
+      state.finished = true;
+      break;
+    case "error": {
+      for (const contentIndex of [...state.open.keys()]) end(contentIndex);
+      const { status, message } = statusOfError(event);
+      put("error", {
+        error: {
+          type: status === 429 ? "rate_limit_error" : "api_error",
+          message,
+        },
+      });
+      state.finished = true;
+      break;
+    }
+    default:
+      break;
+  }
+  return output;
+}
+
+export async function responseFromPi(
+  streamSimple,
+  model,
+  body,
+  signal,
+  providerOptions = {},
+) {
+  const stream = await streamSimple(model, piContext(body, model), {
+    signal,
+    maxTokens:
+      Number(body.max_tokens) > 0 ? Number(body.max_tokens) : undefined,
+    ...(typeof body.temperature === "number"
+      ? { temperature: body.temperature }
+      : {}),
+    ...(reasoningLevel(body, model)
+      ? { reasoning: reasoningLevel(body, model) }
+      : {}),
+    ...(providerOptions.apiKey ? { apiKey: providerOptions.apiKey } : {}),
+    ...(providerOptions.baseUrl ? { baseUrl: providerOptions.baseUrl } : {}),
+    ...(providerOptions.fetch ? { fetch: providerOptions.fetch } : {}),
+    ...(body.tools?.length
+      ? { toolChoice: body.tool_choice?.type === "none" ? "none" : "auto" }
+      : {}),
+  });
+  const iterator = stream[Symbol.asyncIterator]();
+  const first = [];
+  let ready = false;
+  while (!ready) {
+    const next = await iterator.next();
+    if (next.done) break;
+    first.push(next.value);
+    if (next.value?.type === "error") return failedResponse(next.value);
+    if (next.value?.type !== "start") ready = true;
+  }
+  const id = `msg_pi_${Math.random().toString(36).slice(2, 14)}`;
+  if (body.stream === false) {
+    const events = [...first];
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) break;
+      events.push(next.value);
+      if (next.value?.type === "error") return failedResponse(next.value);
+    }
+    const done = events.filter((event) => event?.type === "done").at(-1);
+    const message = messageFromPi(done, body.model, id);
+    return new Response(JSON.stringify(message), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  const start = first.find((event) => event?.type === "start");
+  const startUsage = start?.partial?.usage ?? {};
+  const state = { open: new Map(), nextIndex: 0, finished: false };
+  const queue = first.slice();
+  const encoder = new TextEncoder();
+  const streamBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          sse("message_start", {
+            message: {
+              id,
+              type: "message",
+              role: "assistant",
+              model: body.model,
+              content: [],
+              stop_reason: null,
+              stop_sequence: null,
+              usage: usageOf(startUsage),
+            },
+          }),
+        ),
+      );
+    },
+    async pull(controller) {
+      while (queue.length === 0 && !state.finished) {
+        const next = await iterator.next();
+        if (next.done) {
+          controller.close();
+          return;
+        }
+        queue.push(next.value);
+      }
+      const event = queue.shift();
+      if (!event) return;
+      const frames = streamFrame(event, state);
+      if (frames.length) controller.enqueue(encoder.encode(frames.join("")));
+      if (state.finished && queue.length === 0) controller.close();
+    },
+    async cancel(reason) {
+      if (typeof iterator.return === "function") await iterator.return(reason);
+    },
+  });
+  return new Response(streamBody, {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+    },
+  });
+}
+
+function extensionAPI(registrations) {
+  return {
+    registerProvider(id, config) {
+      registrations.push({ id, config });
+    },
+    registerNativeProvider(provider) {
+      if (provider?.id)
+        registrations.push({ id: provider.id, config: provider });
+    },
+    on() {},
+    registerCommand() {},
+    registerTool() {},
+    registerShortcut() {},
+  };
+}
+
+/** Discover a Pi package and return OpenCode-style hook objects. */
+export async function loadPiProviderPackage({ target, accountBridge }) {
+  const root = fs.statSync(target).isDirectory()
+    ? target
+    : path.dirname(target);
+  const manifest = packageJSON(root);
+  if (!isPiManifest(manifest)) return [];
+  const registrations = [];
+  const api = extensionAPI(registrations);
+  for (const source of extensionSources(root, manifest).flatMap((entry) =>
+    filesIn(entry, root),
+  )) {
+    if (/\.(?:ts|tsx|mts)$/.test(source) && !globalThis.Bun)
+      throw new Error(
+        "This Pi package uses TypeScript extensions and requires the Bun runtime",
+      );
+    const module = await import(pathToFileURL(source).href);
+    const entry = module.default ?? module;
+    if (typeof entry === "function") await entry(api);
+  }
+  const providers = providerList(registrations);
+  if (!providers.length)
+    throw new Error(
+      "Pi package did not statically register a Provider; dynamic providers and Pi ModelRuntime are not supported yet",
+    );
+  return providers.map(({ id, config }) => {
+    const models = validatePiProviderRegistration(id, config);
+    const auth = {
+      provider: id,
+      methods: [{ type: "api", label: "API key" }],
+      async loader() {
+        const stored = accountBridge.read(id);
+        const key = stored?.key ?? stored?.access;
+        const baseUrl = text(config.baseUrl ?? config.baseURL);
+        return {
+          apiKey: key,
+          baseURL: "http://cc-switch-pi.invalid/v1",
+          fetch: (_url, init) => {
+            const body = JSON.parse(init.body);
+            const sourceModel = models.find(
+              (entry) => entry.id === body.model,
+            ) ?? {
+              id: body.model,
+              provider: id,
+            };
+            if (typeof config.streamSimple !== "function")
+              throw new Error(`Pi Provider ${id} has no streamSimple function`);
+            const piModel = {
+              ...sourceModel,
+              id: text(sourceModel.id, body.model),
+              provider: id,
+              api: text(
+                sourceModel.api,
+                text(config.api, "anthropic-messages"),
+              ),
+              ...(text(sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL)
+                ? {
+                    baseUrl: text(
+                      sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL,
+                    ),
+                  }
+                : {}),
+            };
+            return responseFromPi(
+              config.streamSimple,
+              piModel,
+              body,
+              init.signal,
+              { apiKey: key, baseUrl, fetch: config.fetch },
+            );
+          },
+        };
+      },
+      async models() {
+        return models;
+      },
+    };
+    return {
+      config(c) {
+        c.provider ??= {};
+        c.provider[id] ??= {};
+        c.provider[id].name ??= config.name ?? id;
+        c.provider[id].models ??= models.map((model) =>
+          normalizePiModel(id, config, model),
+        );
+        if (config.baseUrl || config.baseURL)
+          c.provider[id].baseURL ??= config.baseUrl ?? config.baseURL;
+      },
+      auth,
+      provider: { id, models: async () => models },
+    };
+  });
+}

@@ -714,6 +714,141 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   );
 });
 
+test("loads the supported static API-key subset of Magpie Pi Providers", async (t) => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "cc-switch-pi-provider-host-"),
+  );
+  const target = path.join(root, "package");
+  const storageDir = path.join(root, "private");
+  const clients = new Set();
+  await mkdir(path.join(target, "extensions"), { recursive: true });
+  await writeFile(
+    path.join(target, "package.json"),
+    JSON.stringify({
+      name: "fixture-pi-package",
+      type: "module",
+      keywords: ["pi-package"],
+      pi: { extensions: ["./extensions"] },
+    }),
+  );
+  await writeFile(
+    path.join(target, "extensions", "provider.mjs"),
+    `export default (pi) => pi.registerProvider("pi-fixture", {
+      name: "Pi fixture",
+      apiKey: "PI_KEY",
+      models: [{ id: "pi-model", name: "Pi Model", contextWindow: 2048, maxTokens: 256 }],
+      async streamSimple(model, context, options) {
+        return (async function* () {
+          yield {
+            type: "start",
+            partial: { usage: { input: 2, output: 0 } },
+          };
+          yield {
+            type: "text_delta",
+            contentIndex: 0,
+            delta: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, user: context.messages[0].content[0].text }),
+          };
+          yield { type: "text_end", contentIndex: 0 };
+          yield {
+            type: "done",
+            reason: "stop",
+            message: {
+              content: [{ type: "text", text: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, user: context.messages[0].content[0].text }) }],
+              usage: { input: 2, output: 3 },
+            },
+          };
+        })();
+      },
+    });`,
+  );
+  const client = new RpcClient(
+    spawn(process.execPath, [hostPath], {
+      cwd: root,
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+  );
+  clients.add(client);
+  t.after(async () => {
+    await Promise.all([...clients].map((entry) => entry.stop()));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const initialized = await client.call("provider.init", {
+    target,
+    storageDir,
+    pluginId: "pi-fixture-package",
+  });
+  const provider = initialized.providers.find(
+    (entry) => entry.id === "pi-fixture",
+  );
+  assert.ok(provider, "Pi extension Provider is discovered");
+  assert.deepEqual(provider.capabilities, ["login", "models", "transport"]);
+  assert.deepEqual(
+    modelIds(await client.call("provider.models", { provider: "pi-fixture" })),
+    ["pi-model"],
+  );
+  await client.call("provider.apiKey", {
+    provider: "pi-fixture",
+    account: "pi-card",
+    method: 0,
+    key: "pi-secret-key",
+  });
+
+  const request = client.request("provider.fetch", {
+    provider: "pi-fixture",
+    account: "pi-card",
+    model: "pi-model",
+    npm: "@ai-sdk/anthropic",
+    url: "http://cc-switch-pi.invalid/v1/messages",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "pi-model",
+      stream: false,
+      messages: [{ role: "user", content: "hi from Claude" }],
+    }),
+  });
+  const head = await request.headers;
+  client.credit(request.id, 2048);
+  await request.result;
+  const decoded = JSON.parse(Buffer.concat(request.chunks).toString("utf8"));
+  assert.equal(head.status, 200);
+  assert.deepEqual(decoded.content, [
+    {
+      type: "text",
+      text: JSON.stringify({
+        model: "pi-model",
+        api: "anthropic-messages",
+        provider: "pi-fixture",
+        apiKey: "pi-secret-key",
+        user: "hi from Claude",
+      }),
+    },
+  ]);
+  const streaming = client.request("provider.fetch", {
+    provider: "pi-fixture",
+    account: "pi-card",
+    model: "pi-model",
+    npm: "@ai-sdk/anthropic",
+    url: "http://cc-switch-pi.invalid/v1/messages",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "pi-model",
+      stream: true,
+      messages: [{ role: "user", content: "stream from Claude" }],
+    }),
+  });
+  const streamingHead = await streaming.headers;
+  assert.match(streamingHead.headers["content-type"], /text\/event-stream/);
+  client.credit(streaming.id, 4096);
+  await streaming.result;
+  const streamText = Buffer.concat(streaming.chunks).toString("utf8");
+  assert.match(streamText, /event: message_start/);
+  assert.match(streamText, /event: content_block_delta/);
+  assert.match(streamText, /event: message_stop/);
+});
+
 test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();

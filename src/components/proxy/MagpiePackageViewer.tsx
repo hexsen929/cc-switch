@@ -13,6 +13,15 @@ interface MagpiePackageViewerProps {
   extensions: MagpiePackageExtensions;
   action?: MagpieActionContext;
   onActionResult?: (success: boolean) => void;
+  panelSlot?: MagpiePanelSlot;
+  context?: MagpiePageContext;
+}
+
+export type MagpiePanelSlot = "agents" | "usage" | "settings" | "provider";
+
+export interface MagpiePageContext {
+  provider?: { id: string; name: string };
+  agent?: { id: string; name: string };
 }
 
 interface ViewItem {
@@ -30,7 +39,10 @@ function escapeAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function isolatedDocument(document: MagpiePluginHtmlDocument): string {
+function isolatedDocument(
+  document: MagpiePluginHtmlDocument,
+  context?: MagpiePageContext,
+): string {
   const rawBase = convertFileSrc(document.assetDirectory);
   const baseUrl = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
   const assetOrigin = new URL(baseUrl).origin;
@@ -48,12 +60,14 @@ function isolatedDocument(document: MagpiePluginHtmlDocument): string {
     "object-src 'none'",
     "worker-src 'none'",
   ].join("; ");
+  const hostContext = JSON.stringify(context ?? {}).replace(/</g, "\\u003c");
   const bridge = `<script>(()=>{
     const queued=[];
     let listener=null;
     const themed=[];
     const visibility=[];
     let next=0;
+    const hostContext=${hostContext};
     const unavailable=async()=>{throw new Error("Magpie page APIs are unavailable in this preview")};
     const finish=(requestId,success)=>parent.postMessage({magpie:1,event:"actionResult",requestId,success},"*");
     const invoke=(fn,data,requestId)=>{
@@ -62,18 +76,30 @@ function isolatedDocument(document: MagpiePluginHtmlDocument): string {
     };
     const call=(method,params)=>new Promise((resolve,reject)=>{
       const id=String(++next);
+      const send=()=>parent.postMessage({magpie:1,event:"request",id,method,params},"*");
       const handler=(event)=>{
         if(event.source!==parent||event.data?.magpie!==1||event.data?.event!=="response"||event.data?.id!==id)return;
         removeEventListener("message",handler);
+        clearInterval(retry);
+        clearTimeout(deadline);
         if(event.data.error)reject(new Error(String(event.data.error)));else resolve(event.data.result);
       };
       addEventListener("message",handler);
-      parent.postMessage({magpie:1,event:"request",id,method,params},"*");
+      // The child can emit hello before the parent iframe load event installs
+      // its listener. Retry the same id so that startup cannot hang on a lost
+      // first postMessage. Replies clear both timers before settling.
+      const retry=setInterval(send,250);
+      const deadline=setTimeout(()=>{
+        removeEventListener("message",handler);
+        clearInterval(retry);
+        reject(new Error("Magpie page host did not answer"));
+      },30_000);
+      send();
     });
     const api={
       context:{},service:"",visible:true,
       theme:{dark:false,lang:"en",tokens:{},wall:false},
-      ready:Promise.resolve({dark:false,lang:"en",tokens:{},wall:false}),
+      ready:null,
       onAction(fn){
         if(typeof fn!=="function")return;
         listener=fn;
@@ -84,7 +110,35 @@ function isolatedDocument(document: MagpiePluginHtmlDocument): string {
       busy(){},
       options:{get:()=>call("options.get"),set:(options)=>call("options.set",{options})},
       read:(name,params)=>call("read",{name,params}),open:unavailable,copy:unavailable,openPlugin:unavailable,
-      image:{copy:unavailable,save:unavailable}
+      image:{
+        copy:async(png)=>call("image.copy",{png:await pngDataUrl(png)}),
+        save:async(png,name)=>call("image.save",{png:await pngDataUrl(png),name})
+      }
+    };
+    function pngDataUrl(blob){
+      if(!(blob instanceof Blob)||blob.type.toLowerCase()!=="image/png")return Promise.reject(new Error("Magpie image API expects a PNG Blob"));
+      return new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>typeof reader.result==="string"?resolve(reader.result):reject(new Error("Could not encode the PNG image"));
+        reader.onerror=()=>reject(new Error("Could not read the PNG image"));
+        reader.readAsDataURL(blob);
+      });
+    }
+    function encodeBase64(bytes){let binary="";for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(binary)}
+    function decodeBase64(value){const binary=atob(value||"");const bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes}
+    window.fetch=async(input,init)=>{
+      if(!api.service)throw new Error("Magpie page service is unavailable");
+      const service=new URL(api.service);
+      const raw=input instanceof Request?input.url:String(input);
+      const url=new URL(raw,service);
+      const servicePath=service.pathname.endsWith("/")?service.pathname:service.pathname+"/";
+      if(url.origin!==service.origin||!(url.pathname===service.pathname||url.pathname.startsWith(servicePath)))throw new Error("Magpie page fetch is limited to its declared local service");
+      const request=input instanceof Request?new Request(input,init):new Request(url.href,init);
+      const requestBody=request.method==="GET"||request.method==="HEAD"?new Uint8Array():new Uint8Array(await request.clone().arrayBuffer());
+      const response=await call("service.fetch",{url:url.href,method:request.method,headers:Object.fromEntries(request.headers.entries()),body:encodeBase64(requestBody)});
+      if(!response||typeof response.status!=="number"||typeof response.body!=="string")throw new Error("Magpie page service returned an invalid response");
+      const responseBody=decodeBase64(response.body);
+      return new Response(responseBody.length?responseBody:null,{status:response.status,headers:response.headers||{}});
     };
     Object.defineProperty(window,"magpie",{value:api,configurable:false,writable:false});
     addEventListener("message",event=>{
@@ -95,16 +149,24 @@ function isolatedDocument(document: MagpiePluginHtmlDocument): string {
       if(event.data.event==="visibility"){
         api.visible=event.data.data?.visible!==false;for(const fn of visibility){try{fn(api.visible)}catch{}};return;
       }
+      if(event.data.method==="size")return;
       if(event.data.event!=="action"||typeof event.data?.requestId!=="string")return;
       const item={data:event.data.data,requestId:event.data.requestId};
       if(listener)invoke(listener,item.data,item.requestId);else queued.push(item);
     });
-    call("hello").then((ready)=>{
-      if(!ready||typeof ready!=="object")return;
+    api.ready=call("hello").then((ready)=>{
+      if(!ready||typeof ready!=="object")throw new Error("Magpie page host returned an invalid ready response");
       api.context=ready.context||{};api.service=ready.service||"";api.visible=ready.visible!==false;
       api.theme=ready.theme||api.theme;
       if(api.theme?.dark) document.documentElement.dataset.theme="dark";
-    }).catch(()=>{});
+      return api.theme;
+    });
+    const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
+    const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
+    if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
+    const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
+    const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
+    if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
   })();</script>`;
   const guard = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><base href="${escapeAttribute(baseUrl)}">${bridge}`;
   const headOpen = /<head\b[^>]*>/i.exec(document.html);
@@ -119,18 +181,24 @@ function PackageFrame({
   pluginId,
   item,
   action,
+  context,
   onActionResult,
+  panelSlot,
 }: {
   pluginId: string;
   item: ViewItem;
   action?: MagpieActionContext;
+  context?: MagpiePageContext;
   onActionResult?: (success: boolean) => void;
+  panelSlot?: MagpiePanelSlot;
 }) {
   const { t } = useTranslation();
   const [document, setDocument] = useState<MagpiePluginHtmlDocument | null>(
     null,
   );
   const [error, setError] = useState("");
+  const [panelHeight, setPanelHeight] = useState(180);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const requestId = useId();
   const pendingResultListener = useRef<((event: MessageEvent) => void) | null>(
     null,
@@ -170,6 +238,61 @@ function PackageFrame({
     [],
   );
 
+  useEffect(() => {
+    const frame = frameRef.current;
+    const target = frame?.contentWindow;
+    if (!document || !target) return;
+    const readTheme = () => ({
+      dark:
+        globalThis.document.documentElement.classList.contains("dark") ||
+        globalThis.document.documentElement.dataset.theme === "dark",
+      lang: globalThis.document.documentElement.lang || "en",
+      tokens: {},
+      wall: false,
+    });
+    const reportTheme = () => {
+      target.postMessage({ magpie: 1, event: "theme", data: readTheme() }, "*");
+    };
+    const themeObserver = new MutationObserver(reportTheme);
+    themeObserver.observe(globalThis.document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "lang", "data-theme"],
+    });
+    const reportVisible = (visible: boolean) => {
+      target.postMessage(
+        { magpie: 1, event: "visibility", data: { visible } },
+        "*",
+      );
+    };
+    const intersection =
+      typeof IntersectionObserver === "function"
+        ? new IntersectionObserver((entries) => {
+            reportVisible(
+              globalThis.document.visibilityState !== "hidden" &&
+                entries.some((entry) => entry.isIntersecting),
+            );
+          })
+        : null;
+    if (intersection && frame) intersection.observe(frame);
+    const reportDocumentVisibility = () => {
+      reportVisible(globalThis.document.visibilityState !== "hidden");
+    };
+    globalThis.document.addEventListener(
+      "visibilitychange",
+      reportDocumentVisibility,
+    );
+    reportTheme();
+    reportDocumentVisibility();
+    return () => {
+      themeObserver.disconnect();
+      intersection?.disconnect();
+      globalThis.document.removeEventListener(
+        "visibilitychange",
+        reportDocumentVisibility,
+      );
+    };
+  }, [document, pluginId, item.relative]);
+
   if (error) {
     return <p className="p-3 text-xs text-danger">{error}</p>;
   }
@@ -182,20 +305,49 @@ function PackageFrame({
   }
   return (
     <iframe
-      className="h-[min(72vh,720px)] min-h-[320px] w-full bg-white"
+      ref={frameRef}
+      className={
+        panelSlot
+          ? "w-full bg-transparent"
+          : "h-[min(72vh,720px)] min-h-[320px] w-full bg-white"
+      }
+      style={panelSlot ? { height: panelHeight } : undefined}
       title={item.title}
-      srcDoc={isolatedDocument(document)}
+      srcDoc={isolatedDocument(document, context)}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       onLoad={(event) => {
         const frame = event.currentTarget;
-        const receiveRequest = (message: MessageEvent<unknown>) => {
+        const receiveRequest = async (message: MessageEvent<unknown>) => {
           if (
             message.source !== frame.contentWindow ||
             !message.data ||
             typeof message.data !== "object"
           )
             return;
+          const envelope = message.data as {
+            magpie?: unknown;
+            method?: unknown;
+            params?: unknown;
+          };
+          if (
+            envelope.magpie === 1 &&
+            envelope.method === "size" &&
+            envelope.params &&
+            typeof envelope.params === "object" &&
+            typeof (envelope.params as { height?: unknown }).height === "number"
+          ) {
+            setPanelHeight(
+              Math.min(
+                1200,
+                Math.max(
+                  120,
+                  Math.ceil((envelope.params as { height: number }).height),
+                ),
+              ),
+            );
+            return;
+          }
           const request = message.data as {
             magpie?: unknown;
             event?: unknown;
@@ -221,14 +373,20 @@ function PackageFrame({
               "*",
             );
           if (request.method === "hello") {
-            const context = action
+            const readyContext = action
               ? "provider" in action
                 ? { provider: action.provider }
                 : { agent: action.agent }
-              : {};
+              : context;
             post({
-              context,
-              service: "",
+              context: readyContext ?? {},
+              service: await magpiePackageHtmlApi
+                .call(pluginId, "hello", {})
+                .then((value) =>
+                  value && typeof value === "object" && "service" in value
+                    ? String(value.service ?? "")
+                    : "",
+                ),
               visible: true,
               theme: {
                 dark: globalThis.document.documentElement.classList.contains(
@@ -303,6 +461,8 @@ export function MagpiePackageViewer({
   extensions,
   action,
   onActionResult,
+  panelSlot,
+  context,
 }: MagpiePackageViewerProps) {
   const { t } = useTranslation();
   const items: ViewItem[] = [
@@ -316,26 +476,52 @@ export function MagpiePackageViewer({
           },
         ]
       : []),
-    ...extensions.panels.map((panel, index) => ({
-      key: `panel-${index}-${panel.slot}`,
-      title:
-        panel.title || t("proxy.magpieAgent.panelTitle", { slot: panel.slot }),
-      slot: panel.slot,
-      relative: panel.file.relative,
-    })),
+    ...extensions.panels
+      .filter((panel) => !panelSlot || panel.slot === panelSlot)
+      .map((panel, index) => ({
+        key: `panel-${index}-${panel.slot}`,
+        title:
+          panel.title ||
+          t("proxy.magpieAgent.panelTitle", { slot: panel.slot }),
+        slot: panel.slot,
+        relative: panel.file.relative,
+      })),
   ];
   const [selectedKey, setSelectedKey] = useState(
-    action ? "page" : (items[0]?.key ?? ""),
+    panelSlot ? (items[0]?.key ?? "") : action ? "page" : (items[0]?.key ?? ""),
   );
   useEffect(() => {
     setSelectedKey(
-      action && items.some((item) => item.key === "page")
-        ? "page"
-        : (items[0]?.key ?? ""),
+      panelSlot
+        ? (items[0]?.key ?? "")
+        : action && items.some((item) => item.key === "page")
+          ? "page"
+          : (items[0]?.key ?? ""),
     );
-  }, [pluginId, action?.id, items.map((item) => item.key).join("|")]);
+  }, [
+    pluginId,
+    action?.id,
+    panelSlot,
+    items.map((item) => item.key).join("|"),
+  ]);
   if (!items.length) return null;
   const selected = items.find((item) => item.key === selectedKey) ?? items[0];
+
+  if (panelSlot) {
+    return (
+      <section className="min-w-0 overflow-hidden rounded-panel border border-border bg-surface">
+        <PackageFrame
+          key={`${pluginId}:${selected.key}:slot:${panelSlot}`}
+          pluginId={pluginId}
+          item={selected}
+          action={action}
+          context={context}
+          onActionResult={onActionResult}
+          panelSlot={panelSlot}
+        />
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-2 rounded-panel border border-border p-3">
@@ -361,7 +547,9 @@ export function MagpiePackageViewer({
         pluginId={pluginId}
         item={selected}
         action={action}
+        context={context}
         onActionResult={onActionResult}
+        panelSlot={panelSlot}
       />
       <p className="text-[11px] text-fg-3">
         {t("proxy.magpieAgent.previewLimit")}

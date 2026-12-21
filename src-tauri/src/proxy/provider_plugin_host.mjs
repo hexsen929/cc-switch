@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * CC Switch's OpenCode v1 Provider host for Node.js 20+ or Bun.
+ * CC Switch's OpenCode v1 and supported Magpie Pi Provider host for Node.js 20+ or Bun.
  *
- * Loads an already installed JavaScript package whose exported plugin functions
- * receive OpenCode's PluginInput and return auth/provider hooks. This implements
- * that Provider/auth surface and Magpie's optional refresh/usage extensions. It
+ * Loads an already installed OpenCode v1 package or the supported static,
+ * API-key Magpie Pi Provider subset. This implements the Provider/auth surface
+ * and Magpie's optional refresh/usage extensions. It
  * does not implement OpenCode's session, tool, TUI, or workspace server, nor the
  * complete Magpie plugin API. Plugins which call Bun.* must run under Bun.
  * Package installation and dependency resolution belong to the desktop app.
@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isPiManifest, loadPiProviderPackage } from "./magpie_pi_provider.mjs";
 import {
   acceptMagpieRequestBody,
   magpieGatewayChainTimeout,
@@ -555,6 +556,30 @@ async function initialize(params, signal) {
         );
     }
     const magpie = object(manifest?.magpie) ? manifest.magpie : {};
+    const piPackage = isPiManifest(manifest);
+    let piHooks = [];
+    if (piPackage) {
+      piHooks = await loadPiProviderPackage({
+        target: packageRoot,
+        accountBridge: {
+          read(provider, account) {
+            const current = scope.getStore();
+            const selectedAccount =
+              current?.provider === provider
+                ? current.account
+                : text(account, 128);
+            return selectedAccount
+              ? authFor(provider, selectedAccount)
+              : undefined;
+          },
+        },
+      });
+      if (!piHooks.length)
+        throw new Error(
+          "This Pi package registered no statically available Provider; dynamic Pi ModelRuntime providers are not supported yet",
+        );
+      for (const hooks of piHooks) host.hooks.push(hooks);
+    }
     const hasMagpiePackageExtensions = Boolean(
       (typeof magpie.agent === "string" && magpie.agent.trim()) ||
         object(magpie.page) ||
@@ -663,9 +688,9 @@ async function initialize(params, signal) {
         }
       }
     }
-    let loaded = false;
+    let loaded = piPackage && piHooks.length > 0;
     let lastError;
-    for (const candidate of entryCandidates(params.target)) {
+    for (const candidate of loaded ? [] : entryCandidates(params.target)) {
       assertActive(signal);
       let module;
       try {

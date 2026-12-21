@@ -288,6 +288,8 @@ pub fn parse_package_extensions(
     let middleware = magpie
         .get("middleware")
         .filter(|value| !value.is_null())
+        .or_else(|| magpie.get("gateway"))
+        .filter(|value| !value.is_null())
         .map(|value| resolve_script_file(&root, value, "magpie.middleware", false))
         .transpose()?;
     let hooks = magpie
@@ -1072,6 +1074,20 @@ mod tests {
         )
         .is_err());
         assert!(parse(dir.path(), json!({"magpie":{"permissions":"usage:day"}}),).is_err());
+    }
+
+    #[test]
+    fn legacy_gateway_alias_is_exposed_as_middleware() {
+        let dir = package();
+        let parsed = parse(
+            dir.path(),
+            json!({"magpie":{"gateway":"./gateway/middleware.js"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.middleware.as_ref().unwrap().relative,
+            "gateway/middleware.js"
+        );
     }
 
     #[test]

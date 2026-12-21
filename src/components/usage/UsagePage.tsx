@@ -3,6 +3,7 @@ import { useAutoExchangeRates } from "@/hooks/useAutoExchangeRates";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type { AppTypeFilter } from "@/types/usage";
 import { UsageDashboard } from "./UsageDashboard";
+import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 
 interface UsagePageProps {
   /** 从应用页「查看此应用的用量」进入时带上的应用筛选 */
@@ -38,20 +39,23 @@ export function UsagePage({
   );
 
   return (
-    <UsageDashboard
-      refreshIntervalMs={settings?.usageDashboardRefreshIntervalMs}
-      onRefreshIntervalChange={(usageDashboardRefreshIntervalMs) =>
-        save({ usageDashboardRefreshIntervalMs })
-      }
-      sessionAutoSyncEnabled={settings?.sessionAutoSyncEnabled ?? true}
-      settingsReady={settings != null}
-      onSessionAutoSyncEnabledChange={(sessionAutoSyncEnabled) =>
-        save({ sessionAutoSyncEnabled })
-      }
-      initialAppType={initialAppType}
-      onOpenRoutingSettings={onOpenRoutingSettings}
-      usageDisplay={settings?.usageDisplay}
-      onUsageDisplayChange={(usageDisplay) => save({ usageDisplay })}
-    />
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <UsageDashboard
+        refreshIntervalMs={settings?.usageDashboardRefreshIntervalMs}
+        onRefreshIntervalChange={(usageDashboardRefreshIntervalMs) =>
+          save({ usageDashboardRefreshIntervalMs })
+        }
+        sessionAutoSyncEnabled={settings?.sessionAutoSyncEnabled ?? true}
+        settingsReady={settings != null}
+        onSessionAutoSyncEnabledChange={(sessionAutoSyncEnabled) =>
+          save({ sessionAutoSyncEnabled })
+        }
+        initialAppType={initialAppType}
+        onOpenRoutingSettings={onOpenRoutingSettings}
+        usageDisplay={settings?.usageDisplay}
+        onUsageDisplayChange={(usageDisplay) => save({ usageDisplay })}
+      />
+      <MagpiePanelSlots slot="usage" className="shrink-0 space-y-3 px-6 pb-6" />
+    </div>
   );
 }

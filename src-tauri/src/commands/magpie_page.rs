@@ -25,7 +25,10 @@ use tokio::sync::Mutex;
 
 const MAX_MAGPIE_HTML_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_MAGPIE_PAGE_OPTIONS_BYTES: usize = 64 * 1024;
-const MAGPIE_PAGE_OPTIONS_KEY: &str = "magpie_page_options_v1";
+const MAX_MAGPIE_SERVICE_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MAGPIE_SERVICE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MAGPIE_SERVICE_HEADERS: usize = 64;
+const MAX_MAGPIE_SERVICE_HEADER_BYTES: usize = 32 * 1024;
 static MAGPIE_PAGE_OPTIONS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +56,64 @@ pub struct MagpieProviderActions {
     pub extensions: PackageExtensions,
     pub actions: Vec<MagpieProviderMenuAction>,
     pub agent_actions: Vec<MagpieAgentMenuAction>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpiePreparedPagePlugin {
+    pub plugin_id: String,
+    pub extensions: PackageExtensions,
+}
+
+/// Enumerates already-prepared, enabled Page packages without installing npm
+/// dependencies or executing package-manager scripts. This is used while
+/// mounting Page panels during normal navigation.
+#[tauri::command]
+pub async fn list_prepared_magpie_page_plugins(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<MagpiePreparedPagePlugin>, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let mut result = Vec::new();
+    for (plugin_id, plugin) in registry.plugins {
+        if !plugin.enabled
+            || !plugin.granted_permissions.process_execution
+            || !plugin
+                .bundle
+                .manifest
+                .capabilities
+                .contains(&ProviderPluginCapability::Page)
+        {
+            continue;
+        }
+        let Some(package) = plugin
+            .bundle
+            .manifest
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.package.as_ref())
+        else {
+            continue;
+        };
+        // A package missing from the prepared store remains absent until the
+        // user explicitly runs the discovery/install action in Provider Plugins.
+        let Ok(root) = package_root(&plugin_id, &package.source) else {
+            continue;
+        };
+        let Ok(extensions) = crate::proxy::magpie_extensions::read_package_extensions(&root) else {
+            continue;
+        };
+        if !extensions.panels.is_empty() {
+            result.push(MagpiePreparedPagePlugin {
+                plugin_id,
+                extensions,
+            });
+        }
+    }
+    result.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
+    Ok(result)
 }
 
 /// List only manifest-validated actions for the named, enabled plugin. This
@@ -140,29 +201,248 @@ fn load_enabled_page_package(
     Ok((plugin, root, extensions))
 }
 
-fn page_options_key(plugin_id: &str) -> String {
-    format!("{MAGPIE_PAGE_OPTIONS_KEY}:{plugin_id}")
-}
-
-fn decode_page_options(raw: Option<String>) -> Result<Value, String> {
-    let Some(raw) = raw else {
-        return Ok(json!({}));
-    };
-    if raw.len() > MAX_MAGPIE_PAGE_OPTIONS_BYTES {
+fn page_options(plugin: &InstalledProviderPlugin) -> Result<Value, String> {
+    let options = plugin
+        .settings_config
+        .get("magpiePageOptions")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let bytes = serde_json::to_vec(&options).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_MAGPIE_PAGE_OPTIONS_BYTES {
         return Err("Magpie page options exceed the 64 KiB limit".into());
     }
-    let options: Value = serde_json::from_str(&raw)
-        .map_err(|_| "Stored Magpie page options are invalid JSON".to_owned())?;
-    if !options.is_object() {
-        return Err("Stored Magpie page options must be an object".into());
-    }
     Ok(options)
+}
+
+fn saved_page_options(state: &AppState, plugin_id: &str) -> Result<Value, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(plugin_id)
+        .ok_or_else(|| "Magpie page plugin was removed".to_owned())?;
+    page_options(plugin)
+}
+
+fn page_service_port(
+    extensions: &PackageExtensions,
+    options: &Value,
+) -> Result<Option<u16>, String> {
+    let Some(service) = extensions
+        .page
+        .as_ref()
+        .and_then(|page| page.service.as_ref())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(select_page_service_port(
+        service.port,
+        service.option.as_deref(),
+        options,
+    )))
+}
+
+fn select_page_service_port(default_port: u16, option: Option<&str>, settings: &Value) -> u16 {
+    option
+        .and_then(|key| settings.get(key))
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+        })
+        .filter(|port| (1..=u16::MAX as u64).contains(port))
+        .map(|port| port as u16)
+        .unwrap_or(default_port)
+}
+
+fn validate_page_service_url(raw: &str, port: u16) -> Result<reqwest::Url, String> {
+    let url =
+        reqwest::Url::parse(raw).map_err(|_| "Magpie page service URL is invalid".to_owned())?;
+    let loopback = url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("127.0.0.1")
+            || host.eq_ignore_ascii_case("::1")
+            || host.eq_ignore_ascii_case("[::1]")
+    });
+    if url.scheme() != "http"
+        || !loopback
+        || url.port_or_known_default() != Some(port)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Magpie page service requests must stay on the declared loopback port".into());
+    }
+    Ok(url)
+}
+
+async fn start_page_service_host(
+    plugin_id: &str,
+    plugin: &InstalledProviderPlugin,
+) -> Result<(), String> {
+    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+        .host_for(plugin_id, plugin)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Could not start the Magpie page service host: {error}"))
+}
+
+async fn proxy_page_service_request(
+    state: &AppState,
+    plugin_id: &str,
+    plugin: &InstalledProviderPlugin,
+    extensions: &PackageExtensions,
+    params: &Value,
+) -> Result<Value, String> {
+    let options = saved_page_options(state, plugin_id)?;
+    let port = page_service_port(extensions, &options)?
+        .ok_or_else(|| "Magpie Page did not declare a local service".to_owned())?;
+    let raw_url = params
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Magpie page service request needs a URL".to_owned())?;
+    if raw_url.len() > 8192 {
+        return Err("Magpie page service URL exceeds 8 KiB".into());
+    }
+    let url = validate_page_service_url(raw_url, port)?;
+    let method_text = params
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET");
+    if method_text.len() > 16 {
+        return Err("Magpie page service method is too long".into());
+    }
+    let method = reqwest::Method::from_bytes(method_text.as_bytes())
+        .map_err(|_| "Magpie page service method is invalid".to_owned())?;
+    if !matches!(
+        &method,
+        reqwest::Method::GET
+            | reqwest::Method::POST
+            | reqwest::Method::PUT
+            | reqwest::Method::PATCH
+            | reqwest::Method::DELETE
+            | reqwest::Method::HEAD
+            | reqwest::Method::OPTIONS
+    ) {
+        return Err("Magpie page service method is not allowed".into());
+    }
+    let encoded_body = params
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if encoded_body.len()
+        > MAX_MAGPIE_SERVICE_REQUEST_BYTES
+            .saturating_mul(4)
+            .div_ceil(3)
+            + 4
+    {
+        return Err("Magpie page service request exceeds 2 MiB".into());
+    }
+    let body = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded_body)
+        .map_err(|_| "Magpie page service body is not valid base64".to_owned())?;
+    if body.len() > MAX_MAGPIE_SERVICE_REQUEST_BYTES {
+        return Err("Magpie page service request exceeds 2 MiB".into());
+    }
+
+    let headers = params
+        .get("headers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if headers.len() > MAX_MAGPIE_SERVICE_HEADERS {
+        return Err("Magpie page service request has too many headers".into());
+    }
+    let mut request_headers = reqwest::header::HeaderMap::new();
+    let mut header_bytes = 0usize;
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "Magpie page service request has an invalid header name".to_owned())?;
+        if matches!(
+            name.as_str(),
+            "host" | "content-length" | "connection" | "transfer-encoding" | "cookie"
+        ) {
+            continue;
+        }
+        let value = value
+            .as_str()
+            .ok_or_else(|| "Magpie page service header values must be strings".to_owned())?;
+        header_bytes = header_bytes.saturating_add(name.as_str().len() + value.len());
+        if header_bytes > MAX_MAGPIE_SERVICE_HEADER_BYTES {
+            return Err("Magpie page service request headers exceed 32 KiB".into());
+        }
+        request_headers.insert(
+            name,
+            reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+                "Magpie page service request has an invalid header value".to_owned()
+            })?,
+        );
+    }
+
+    // Starting the already approved package host gives Magpie's main entry
+    // point the opportunity to bind its declared 127.0.0.1 service. Requests
+    // below are separately pinned to the manifest's exact loopback port.
+    start_page_service_host(plugin_id, plugin).await?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(2))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| "Could not create a bounded Magpie page service client".to_owned())?;
+    let response = client
+        .request(method, url)
+        .headers(request_headers)
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| "Magpie page service request failed".to_owned())?;
+    let status = response.status().as_u16();
+    let response_headers = response
+        .headers()
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "set-cookie"
+                    | "www-authenticate"
+                    | "proxy-authenticate"
+                    | "connection"
+                    | "transfer-encoding"
+                    | "content-length"
+            )
+        })
+        .take(MAX_MAGPIE_SERVICE_HEADERS)
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), Value::String(value.to_owned())))
+        })
+        .collect::<serde_json::Map<String, Value>>();
+    let mut stream = response.bytes_stream();
+    let mut response_body = Vec::new();
+    use futures::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "Magpie page service response failed".to_owned())?;
+        if response_body.len().saturating_add(chunk.len()) > MAX_MAGPIE_SERVICE_RESPONSE_BYTES {
+            return Err("Magpie page service response exceeds 4 MiB".into());
+        }
+        response_body.extend_from_slice(&chunk);
+    }
+    Ok(json!({
+        "status": status,
+        "headers": response_headers,
+        "body": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, response_body),
+    }))
 }
 
 /// A single, permission-checked bridge endpoint for the sandboxed Magpie
 /// Page. It deliberately exposes only the supported options and read APIs.
 #[tauri::command]
 pub async fn magpie_page_call(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     plugin_id: String,
     method: String,
@@ -170,13 +450,26 @@ pub async fn magpie_page_call(
 ) -> Result<Value, String> {
     let (plugin, _root, extensions) = load_enabled_page_package(state.inner(), &plugin_id)?;
     match method.as_str() {
-        "options.get" => {
-            let raw = state
-                .db
-                .get_setting(&page_options_key(&plugin_id))
-                .map_err(|error| error.to_string())?;
-            decode_page_options(raw)
+        "hello" => {
+            let options = saved_page_options(state.inner(), &plugin_id)?;
+            let service_url = match page_service_port(&extensions, &options)? {
+                Some(port) => {
+                    start_page_service_host(&plugin_id, &plugin).await?;
+                    format!("http://127.0.0.1:{port}/")
+                }
+                None => String::new(),
+            };
+            Ok(json!({
+                "context": {},
+                "service": service_url,
+                "visible": true,
+                "dark": false,
+                "lang": crate::tray::tray_language(),
+                "tokens": {},
+                "wall": false,
+            }))
         }
+        "options.get" => page_options(&plugin),
         "options.set" => {
             let options = params
                 .get("options")
@@ -190,17 +483,29 @@ pub async fn magpie_page_call(
                 return Err("Magpie page options exceed the 64 KiB limit".into());
             }
             let _guard = MAGPIE_PAGE_OPTIONS_LOCK.lock().await;
-            if !load_enabled_page_package(state.inner(), &plugin_id)?
-                .0
-                .enabled
-            {
-                return Err("Magpie page plugin was disabled while saving options".into());
-            }
-            let serialized = serde_json::to_string(options).map_err(|error| error.to_string())?;
+            load_enabled_page_package(state.inner(), &plugin_id)?;
+            let mut registry = state
+                .db
+                .get_provider_plugin_registry()
+                .map_err(|error| error.to_string())?;
+            let current = registry
+                .plugins
+                .get_mut(&plugin_id)
+                .filter(|plugin| plugin.enabled && plugin.granted_permissions.process_execution)
+                .ok_or_else(|| {
+                    "Magpie page plugin was removed or disabled while saving options".to_owned()
+                })?;
+            current.settings_config["magpiePageOptions"] = options.clone();
             state
                 .db
-                .set_setting(&page_options_key(&plugin_id), &serialized)
+                .set_provider_plugin_registry(&registry)
                 .map_err(|error| error.to_string())?;
+            let runtime = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
+            runtime.invalidate(&plugin_id);
+            runtime.activate(
+                &plugin_id,
+                registry.plugins[&plugin_id].content_sha256.clone(),
+            );
             Ok(options.clone())
         }
         "read" => {
@@ -221,6 +526,15 @@ pub async fn magpie_page_call(
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             read_magpie_page_data(state.db.clone(), read.to_owned(), read_params).await
+        }
+        "service.fetch" => {
+            proxy_page_service_request(state.inner(), &plugin_id, &plugin, &extensions, &params)
+                .await
+        }
+        "image.copy" | "image.save" => {
+            crate::commands::magpie_page_image::handle(app.clone(), &method, &params)
+                .await?
+                .ok_or_else(|| "Magpie page image operation is unavailable".to_owned())
         }
         _ => {
             let _ = plugin;
@@ -743,6 +1057,29 @@ mod tests {
         assert_eq!(npm_package_name("name@1.2.3"), Some("name"));
         assert_eq!(npm_package_name("@scope/name"), None);
         assert_eq!(npm_package_name("name"), None);
+    }
+
+    #[test]
+    fn page_service_option_uses_only_a_valid_declared_port() {
+        let settings = json!({"servicePort": "4123", "badPort": 70000});
+        assert_eq!(
+            select_page_service_port(3477, Some("servicePort"), &settings),
+            4123
+        );
+        assert_eq!(
+            select_page_service_port(3477, Some("badPort"), &settings),
+            3477
+        );
+        assert_eq!(select_page_service_port(3477, None, &settings), 3477);
+    }
+
+    #[test]
+    fn page_service_urls_are_pinned_to_the_declared_loopback_port() {
+        assert!(validate_page_service_url("http://127.0.0.1:3477/api", 3477).is_ok());
+        assert!(validate_page_service_url("http://127.0.0.1:3478/api", 3477).is_err());
+        assert!(validate_page_service_url("https://127.0.0.1:3477/api", 3477).is_err());
+        assert!(validate_page_service_url("http://example.test:3477/api", 3477).is_err());
+        assert!(validate_page_service_url("http://user@127.0.0.1:3477/api", 3477).is_err());
     }
 
     #[test]

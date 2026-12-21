@@ -91,6 +91,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
+import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 import {
   APP_DISPLAY_NAME,
   AppGlyph,
@@ -974,6 +975,7 @@ export function AppsPage() {
               )}
             </section>
           ))}
+          <MagpiePanelSlots slot="agents" className="mt-4" />
         </div>
       </div>
 

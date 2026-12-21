@@ -61,6 +61,7 @@ import { useImportExport } from "@/hooks/useImportExport";
 import { useAppDisplayOrder } from "@/hooks/useAppDisplayOrder";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 
 const DEFAULT_APP_CONFIG: DirectoryAppId = DIRECTORY_APPS[0].app;
 
@@ -728,6 +729,7 @@ export function SettingsPage({
               className={showAppConfigNav ? "app-config-body" : undefined}
             >
               {renderSection()}
+              <MagpiePanelSlots slot="settings" className="mt-6" />
             </SettingsBody>
           )}
         </div>

@@ -157,7 +157,7 @@ struct AgentPlan {
     preview: MagpieAgentPreview,
     target_path: PathBuf,
     old_bytes: Vec<u8>,
-    next_config: Value,
+    next_bytes: Vec<u8>,
     existed: bool,
 }
 
@@ -314,7 +314,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     let (target_path, old_bytes, old_config, existed) = load_target(descriptor)?;
     let mut next = old_config.clone();
     let base = if let Some(base_path) = nonempty(&descriptor.base) {
-        Some(load_json_path(base_path)?)
+        Some(load_json_path(base_path, "")?)
     } else {
         None
     };
@@ -337,8 +337,13 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     if !next.is_object() {
         return Err("Magpie Agent config must remain a JSON object".into());
     }
-    let after_bytes = serde_json::to_vec_pretty(&next)
-        .map_err(|error| format!("Cannot encode Magpie Agent config: {error}"))?;
+    let after_bytes = encode_config(
+        &target_path,
+        &old_bytes,
+        &old_config,
+        &next,
+        is_jsonc_path(&descriptor.config, &descriptor.format),
+    )?;
     if after_bytes.len() > MAX_CONFIG_BYTES {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
@@ -396,7 +401,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         agent_name: descriptor.name.clone(),
         package_name: agent.info.package_name.clone(),
         config_path: target_path.to_string_lossy().into_owned(),
-        config_format: "json".into(),
+        config_format: config_format(&target_path, &descriptor.format).to_owned(),
         plan_token,
         changes,
         own_models,
@@ -411,7 +416,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         preview,
         target_path,
         old_bytes,
-        next_config: next,
+        next_bytes: after_bytes,
         existed,
     })
 }
@@ -430,9 +435,10 @@ pub fn apply(
     if plan.preview.plan_token != expected_plan_token {
         return Err("Magpie Agent config or plugin changed after preview; preview it again".into());
     }
-    let mut after_bytes = serde_json::to_vec_pretty(&plan.next_config)
-        .map_err(|error| format!("Cannot encode Magpie Agent config: {error}"))?;
-    after_bytes.push(b'\n');
+    let mut after_bytes = plan.next_bytes.clone();
+    if !after_bytes.ends_with(b"\n") {
+        after_bytes.push(b'\n');
+    }
     if after_bytes.len() > MAX_CONFIG_BYTES {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
@@ -683,28 +689,29 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
     {
         return Err("Magpie Agent id, name and config path must be valid".into());
     }
-    if !agent.format.trim().is_empty() && !agent.format.eq_ignore_ascii_case("json") {
-        return Err("This CC Switch adapter currently applies JSON Agent configs only".into());
-    }
     let extension = Path::new(&agent.config)
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or_default();
-    if extension.eq_ignore_ascii_case("jsonc") {
-        return Err("JSONC Agent configs are not supported yet; comments would be lost".into());
+    let format = agent.format.trim();
+    if !format.is_empty()
+        && !format.eq_ignore_ascii_case("json")
+        && !format.eq_ignore_ascii_case("jsonc")
+    {
+        return Err(
+            "This CC Switch adapter currently applies JSON and JSONC Agent configs only".into(),
+        );
     }
-    if agent.format.trim().is_empty() && !extension.eq_ignore_ascii_case("json") {
-        return Err("Agent config needs format=json or a .json config path".into());
+    let extension_is_json = extension.eq_ignore_ascii_case("json");
+    let extension_is_jsonc = extension.eq_ignore_ascii_case("jsonc");
+    if format.is_empty() && !extension_is_json && !extension_is_jsonc {
+        return Err("Agent config needs format=json/jsonc or a .json/.jsonc config path".into());
     }
-    let extension = Path::new(&agent.config)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default();
-    if extension.eq_ignore_ascii_case("jsonc") {
-        return Err("JSONC Agent configs are not supported yet; comments would be lost".into());
+    if format.eq_ignore_ascii_case("json") && extension_is_jsonc {
+        return Err("Agent config format=json conflicts with its .jsonc path".into());
     }
-    if agent.format.trim().is_empty() && !extension.eq_ignore_ascii_case("json") {
-        return Err("Agent config needs format=json or a .json config path".into());
+    if format.eq_ignore_ascii_case("jsonc") && extension_is_json {
+        return Err("Agent config format=jsonc conflicts with its .json path".into());
     }
     if agent.merge.len() > 32 || agent.merge.iter().any(|path| !valid_dotted_path(path)) {
         return Err("Magpie Agent merge paths are invalid".into());
@@ -1087,13 +1094,13 @@ fn validate_gateway_url(raw: &str) -> Result<(), String> {
 fn load_target(
     descriptor: &MagpieAgentDescriptor,
 ) -> Result<(PathBuf, Vec<u8>, Value, bool), String> {
-    if !descriptor.format.trim().is_empty() && !descriptor.format.eq_ignore_ascii_case("json") {
-        return Err("This CC Switch adapter currently applies JSON Agent configs only".into());
-    }
-    load_json_path(&descriptor.config)
+    load_json_path(&descriptor.config, &descriptor.format)
 }
 
-fn load_json_path(path: &str) -> Result<(PathBuf, Vec<u8>, Value, bool), String> {
+fn load_json_path(
+    path: &str,
+    declared_format: &str,
+) -> Result<(PathBuf, Vec<u8>, Value, bool), String> {
     let home = crate::config::get_home_dir();
     let target = resolve_home_path(Path::new(path), &home)?;
     let existed = target.exists();
@@ -1110,14 +1117,389 @@ fn load_json_path(path: &str) -> Result<(PathBuf, Vec<u8>, Value, bool), String>
     let config = if raw.is_empty() {
         Value::Object(Map::new())
     } else {
-        let parsed: Value = serde_json::from_slice(&raw)
-            .map_err(|error| format!("Agent config is not valid JSON: {error}"))?;
+        let parsed = parse_config_bytes(&raw, is_jsonc_path(path, declared_format))?;
         if !parsed.is_object() {
             return Err("Agent config must contain a JSON object".into());
         }
         parsed
     };
     Ok((target, raw, config, existed))
+}
+
+fn is_jsonc_path(path: &str, declared_format: &str) -> bool {
+    declared_format.eq_ignore_ascii_case("jsonc")
+        || Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonc"))
+}
+
+fn config_format(target: &Path, declared_format: &str) -> &'static str {
+    if is_jsonc_path(&target.to_string_lossy(), declared_format) {
+        "jsonc"
+    } else {
+        "json"
+    }
+}
+
+fn parse_config_bytes(bytes: &[u8], jsonc: bool) -> Result<Value, String> {
+    if jsonc {
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| "Agent JSONC config is not UTF-8".to_owned())?;
+        json5::from_str(text).map_err(|error| format!("Agent JSONC config is invalid: {error}"))
+    } else {
+        serde_json::from_slice(bytes)
+            .map_err(|error| format!("Agent config is not valid JSON: {error}"))
+    }
+}
+
+fn encode_config(
+    target: &Path,
+    old_bytes: &[u8],
+    before: &Value,
+    after: &Value,
+    jsonc: bool,
+) -> Result<Vec<u8>, String> {
+    if !jsonc {
+        return serde_json::to_vec_pretty(after)
+            .map_err(|error| format!("Cannot encode Magpie Agent config: {error}"));
+    }
+    if old_bytes.is_empty() {
+        return serde_json::to_vec_pretty(after)
+            .map_err(|error| format!("Cannot encode Magpie Agent JSONC config: {error}"));
+    }
+    let source =
+        std::str::from_utf8(old_bytes).map_err(|_| "Agent JSONC config is not UTF-8".to_owned())?;
+    let patched = patch_jsonc_object(source, before, after)?;
+    Ok(patched.into_bytes())
+}
+
+#[derive(Debug, Clone)]
+struct JsoncMember {
+    key: String,
+    key_start: usize,
+    value_start: usize,
+    value_end: usize,
+    comma_start: Option<usize>,
+    comma_end: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct JsoncEdit {
+    start: usize,
+    end: usize,
+    replacement: String,
+}
+
+/// Patch changed JSONC members in place so comments and the surrounding
+/// user's formatting survive an Agent Apply. Only values which actually
+/// changed are replaced. Nested objects are patched recursively.
+fn patch_jsonc_object(source: &str, before: &Value, after: &Value) -> Result<String, String> {
+    let before = before
+        .as_object()
+        .ok_or_else(|| "Agent JSONC config must contain an object".to_owned())?;
+    let after = after
+        .as_object()
+        .ok_or_else(|| "Magpie Agent config must remain an object".to_owned())?;
+    let (open, members) = jsonc_object_members(source)?;
+    let mut edits = Vec::<JsoncEdit>::new();
+    let keys = before
+        .keys()
+        .chain(after.keys())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for key in &keys {
+        let old = before.get(key);
+        let new = after.get(key);
+        let member = members.iter().find(|member| member.key == key.as_str());
+        match (old, new, member) {
+            (Some(_), None, Some(member)) => {
+                if let Some(comma_end) = member.comma_end {
+                    edits.push(JsoncEdit {
+                        start: member.key_start,
+                        end: comma_end,
+                        replacement: String::new(),
+                    });
+                } else if let Some(previous) = members
+                    .iter()
+                    .position(|candidate| candidate.key == member.key)
+                    .and_then(|index| index.checked_sub(1))
+                    .and_then(|index| members[index].comma_start)
+                {
+                    edits.push(JsoncEdit {
+                        start: previous,
+                        end: member.value_end,
+                        replacement: String::new(),
+                    });
+                } else {
+                    edits.push(JsoncEdit {
+                        start: member.key_start,
+                        end: member.value_end,
+                        replacement: String::new(),
+                    });
+                }
+            }
+            (_, Some(new), Some(member)) if old != Some(new) => {
+                let replacement =
+                    if let (Some(old_object), Some(new_object)) = (old, new.as_object()) {
+                        if let Some(old_object) = old_object.as_object() {
+                            patch_jsonc_object(
+                                &source[member.value_start..member.value_end],
+                                &Value::Object(old_object.clone()),
+                                &Value::Object(new_object.clone()),
+                            )?
+                        } else {
+                            json5_value(new)?
+                        }
+                    } else {
+                        json5_value(new)?
+                    };
+                edits.push(JsoncEdit {
+                    start: member.value_start,
+                    end: member.value_end,
+                    replacement,
+                });
+            }
+            (None, Some(new), None) => {
+                let serialized = json5_value(new)?;
+                let serialized_key = json5_value(&Value::String(key.clone()))?;
+                if let Some(last) = members.last() {
+                    let (start, replacement) = if let Some(comma_end) = last.comma_end {
+                        (comma_end, format!(" {serialized_key}: {serialized},"))
+                    } else {
+                        (last.value_end, format!(", {serialized_key}: {serialized}"))
+                    };
+                    edits.push(JsoncEdit {
+                        start,
+                        end: start,
+                        replacement,
+                    });
+                } else {
+                    edits.push(JsoncEdit {
+                        start: open + 1,
+                        end: open + 1,
+                        replacement: format!(" {serialized_key}: {serialized} "),
+                    });
+                }
+            }
+            (None, Some(_), Some(_)) => {
+                return Err("Agent JSONC parser and semantic object do not match".into());
+            }
+            _ => {}
+        }
+    }
+    // Apply from right to left so each edit's offsets remain valid.
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
+    let mut output = source.to_owned();
+    for edit in edits {
+        if edit.start > edit.end || edit.end > output.len() {
+            return Err("Agent JSONC edit range is invalid".into());
+        }
+        output.replace_range(edit.start..edit.end, &edit.replacement);
+    }
+    // Reparse the patched document before it can be previewed or applied.
+    let parsed: Value = json5::from_str(&output)
+        .map_err(|error| format!("Patched Agent JSONC config is invalid: {error}"))?;
+    if !parsed.is_object() {
+        return Err("Patched Agent JSONC config must remain an object".into());
+    }
+    Ok(output)
+}
+
+fn json5_value(value: &Value) -> Result<String, String> {
+    serde_json::to_string(value)
+        .map_err(|error| format!("Cannot encode Agent JSONC value: {error}"))
+}
+
+fn jsonc_object_members(source: &str) -> Result<(usize, Vec<JsoncMember>), String> {
+    let bytes = source.as_bytes();
+    let mut cursor = 0;
+    skip_jsonc_trivia(bytes, &mut cursor)?;
+    let open = cursor;
+    if bytes.get(cursor) != Some(&b'{') {
+        return Err("Agent JSONC config must start with an object".into());
+    }
+    cursor += 1;
+    let mut members = Vec::new();
+    loop {
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        if bytes.get(cursor) == Some(&b'}') {
+            cursor += 1;
+            skip_jsonc_trivia(bytes, &mut cursor)?;
+            if cursor != bytes.len() {
+                return Err("Agent JSONC config has trailing content".into());
+            }
+            return Ok((open, members));
+        }
+        let key_start = cursor;
+        let key = match bytes.get(cursor) {
+            Some(b'"' | b'\'') => {
+                let end = scan_jsonc_string(bytes, cursor)?;
+                let raw = &source[cursor..end];
+                cursor = end;
+                json5::from_str::<String>(raw)
+                    .map_err(|error| format!("Agent JSONC key is invalid: {error}"))?
+            }
+            Some(_) => {
+                while let Some(byte) = bytes.get(cursor) {
+                    if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'-') {
+                        cursor += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if cursor == key_start {
+                    return Err("Agent JSONC object contains an invalid key".into());
+                }
+                source[key_start..cursor].to_owned()
+            }
+            None => return Err("Agent JSONC object ended before its closing brace".into()),
+        };
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        if bytes.get(cursor) != Some(&b':') {
+            return Err("Agent JSONC object key is missing a colon".into());
+        }
+        cursor += 1;
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        let value_start = cursor;
+        let value_end = scan_jsonc_value(bytes, cursor)?;
+        cursor = value_end;
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        let (comma_start, comma_end) = if bytes.get(cursor) == Some(&b',') {
+            let start = cursor;
+            cursor += 1;
+            (Some(start), Some(cursor))
+        } else {
+            (None, None)
+        };
+        members.push(JsoncMember {
+            key,
+            key_start,
+            value_start,
+            value_end,
+            comma_start,
+            comma_end,
+        });
+        if comma_end.is_some() {
+            continue;
+        }
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        if bytes.get(cursor) != Some(&b'}') {
+            return Err("Agent JSONC object entries must be comma-separated".into());
+        }
+        cursor += 1;
+        skip_jsonc_trivia(bytes, &mut cursor)?;
+        if cursor != bytes.len() {
+            return Err("Agent JSONC config has trailing content".into());
+        }
+        return Ok((open, members));
+    }
+}
+
+fn skip_jsonc_trivia(bytes: &[u8], cursor: &mut usize) -> Result<(), String> {
+    loop {
+        while bytes.get(*cursor).is_some_and(u8::is_ascii_whitespace) {
+            *cursor += 1;
+        }
+        if bytes.get(*cursor..*cursor + 2) == Some(b"//") {
+            *cursor += 2;
+            while bytes
+                .get(*cursor)
+                .is_some_and(|byte| *byte != b'\n' && *byte != b'\r')
+            {
+                *cursor += 1;
+            }
+            continue;
+        }
+        if bytes.get(*cursor..*cursor + 2) == Some(b"/*") {
+            *cursor += 2;
+            while *cursor + 1 < bytes.len() && bytes.get(*cursor..*cursor + 2) != Some(b"*/") {
+                *cursor += 1;
+            }
+            if *cursor + 1 >= bytes.len() {
+                return Err("Agent JSONC config contains an unterminated comment".into());
+            }
+            *cursor += 2;
+            continue;
+        }
+        return Ok(());
+    }
+}
+
+fn scan_jsonc_string(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let quote = *bytes
+        .get(start)
+        .ok_or_else(|| "Agent JSONC string is missing".to_owned())?;
+    let mut cursor = start + 1;
+    while let Some(byte) = bytes.get(cursor) {
+        if *byte == b'\\' {
+            cursor = cursor.saturating_add(2);
+        } else if *byte == quote {
+            return Ok(cursor + 1);
+        } else {
+            cursor += 1;
+        }
+    }
+    Err("Agent JSONC config contains an unterminated string".into())
+}
+
+fn scan_jsonc_value(bytes: &[u8], start: usize) -> Result<usize, String> {
+    let first = *bytes
+        .get(start)
+        .ok_or_else(|| "Agent JSONC value is missing".to_owned())?;
+    if first == b'"' || first == b'\'' {
+        return scan_jsonc_string(bytes, start);
+    }
+    if first == b'{' || first == b'[' {
+        let mut stack = vec![if first == b'{' { b'}' } else { b']' }];
+        let mut cursor = start + 1;
+        while cursor < bytes.len() {
+            if bytes.get(cursor..cursor + 2) == Some(b"//")
+                || bytes.get(cursor..cursor + 2) == Some(b"/*")
+            {
+                skip_jsonc_trivia(bytes, &mut cursor)?;
+                continue;
+            }
+            match bytes[cursor] {
+                b'"' | b'\'' => cursor = scan_jsonc_string(bytes, cursor)?,
+                b'{' => {
+                    stack.push(b'}');
+                    cursor += 1;
+                }
+                b'[' => {
+                    stack.push(b']');
+                    cursor += 1;
+                }
+                b'}' | b']' => {
+                    if stack.pop() != Some(bytes[cursor]) {
+                        return Err("Agent JSONC config contains mismatched brackets".into());
+                    }
+                    cursor += 1;
+                    if stack.is_empty() {
+                        return Ok(cursor);
+                    }
+                }
+                _ => cursor += 1,
+            }
+        }
+        return Err("Agent JSONC config contains an unterminated object or array".into());
+    }
+    let mut cursor = start;
+    while let Some(byte) = bytes.get(cursor) {
+        if matches!(byte, b',' | b'}' | b']') || byte.is_ascii_whitespace() {
+            break;
+        }
+        if bytes.get(cursor..cursor + 2) == Some(b"//")
+            || bytes.get(cursor..cursor + 2) == Some(b"/*")
+        {
+            break;
+        }
+        cursor += 1;
+    }
+    if cursor == start {
+        return Err("Agent JSONC config contains an invalid value".into());
+    }
+    Ok(cursor)
 }
 
 fn resolve_home_path(path: &Path, home: &Path) -> Result<PathBuf, String> {
@@ -1377,4 +1759,83 @@ fn nonempty(value: &str) -> Option<&str> {
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod jsonc_tests {
+    use super::*;
+
+    #[test]
+    fn jsonc_apply_preserves_comments_and_patches_nested_values() {
+        let source = r#"{
+  // Keep this provider note.
+  "provider": {
+    /* Preserve endpoint rationale. */
+    "baseURL": "https://old.example.test",
+    "keep": true
+  },
+  "other": 1,
+}
+"#;
+        let before: Value = json5::from_str(source).unwrap();
+        let after = serde_json::json!({
+            "provider": {
+                "baseURL": "https://new.example.test",
+                "keep": true,
+                "apiKey": "secret"
+            },
+            "other": 1,
+            "newSetting": {"enabled": true}
+        });
+
+        let patched = patch_jsonc_object(source, &before, &after).unwrap();
+        let reparsed: Value = json5::from_str(&patched).unwrap();
+        assert_eq!(reparsed, after);
+        assert!(patched.contains("// Keep this provider note."));
+        assert!(patched.contains("/* Preserve endpoint rationale. */"));
+    }
+
+    #[test]
+    fn jsonc_patch_handles_empty_files_and_removes_agent_owned_keys() {
+        let empty = encode_config(
+            Path::new("agent.jsonc"),
+            &[],
+            &Value::Object(Map::new()),
+            &serde_json::json!({"model":"vendor/model"}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            json5::from_str::<Value>(std::str::from_utf8(&empty).unwrap()).unwrap()["model"],
+            "vendor/model"
+        );
+
+        let source = "{\n  // keep comment\n  \"keep\": true,\n  \"remove\": 1,\n}\n";
+        let before: Value = json5::from_str(source).unwrap();
+        let after = serde_json::json!({"keep":true});
+        let patched = patch_jsonc_object(source, &before, &after).unwrap();
+        assert_eq!(json5::from_str::<Value>(&patched).unwrap(), after);
+        assert!(patched.contains("// keep comment"));
+    }
+
+    #[test]
+    fn jsonc_descriptor_format_is_accepted_and_reported() {
+        let descriptor = MagpieAgentDescriptor {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            config: "~/.config/fixture/settings.jsonc".into(),
+            format: "jsonc".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+        };
+        assert!(validate_descriptor(&descriptor).is_ok());
+        assert_eq!(config_format(Path::new("settings.jsonc"), ""), "jsonc");
+        assert_eq!(config_format(Path::new("settings.jsonc"), "jsonc"), "jsonc");
+    }
 }

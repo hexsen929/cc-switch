@@ -29,6 +29,11 @@ export interface MagpieProviderActions {
   agentActions: MagpieAgentMenuAction[];
 }
 
+export interface MagpiePreparedPagePlugin {
+  pluginId: string;
+  extensions: MagpiePackageExtensions;
+}
+
 export type MagpieActionContext =
   | { id: string; provider: { id: string; name: string } }
   | { id: string; agent: { id: string; name: string } };
@@ -43,6 +48,8 @@ export const magpiePackageHtmlApi = {
     invoke<MagpieProviderActions>("discover_magpie_provider_actions", {
       pluginId,
     }),
+  preparedPagePlugins: () =>
+    invoke<MagpiePreparedPagePlugin[]>("list_prepared_magpie_page_plugins"),
   call: (
     pluginId: string,
     method: string,
