@@ -275,9 +275,25 @@ async fn a_downgrade_requires_recent_observed_cache_on_the_actual_hard_model() {
     }
 }
 
-#[tokio::test]
+#[test]
 #[serial_test::serial]
-async fn real_forwarder_uses_only_judge_card_then_selected_model() {
+fn real_forwarder_uses_only_judge_card_then_selected_model() {
+    std::thread::Builder::new()
+        .name("smart-intent-forwarder-test".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(real_forwarder_uses_only_judge_card_then_selected_model_inner())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn real_forwarder_uses_only_judge_card_then_selected_model_inner() {
     use crate::{
         app_config::AppType,
         database::Database,
