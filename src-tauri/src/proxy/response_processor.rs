@@ -2883,7 +2883,7 @@ mod tests {
         log_usage_internal(
             &state,
             "provider",
-            rust_decimal::Decimal::ONE,
+            rust_decimal::Decimal::ONE.into(),
             false,
             "claude",
             "m",
@@ -3085,7 +3085,7 @@ mod tests {
                 log_usage_internal(
                     &state,
                     "relay",
-                    rust_decimal::Decimal::ONE,
+                    rust_decimal::Decimal::ONE.into(),
                     false,
                     "agy",
                     "model",

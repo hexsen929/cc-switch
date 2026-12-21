@@ -1305,8 +1305,9 @@ const findTopLevelFieldLineIndex = (
   topLevelEndIndex: number,
 ): number => {
   const pattern = tomlTopLevelFieldPattern(fieldName);
+  const stringLines = getTomlMultilineStringLines(lines);
   for (let i = 0; i < topLevelEndIndex; i += 1) {
-    if (pattern.test(lines[i])) return i;
+    if (!stringLines[i] && pattern.test(lines[i])) return i;
   }
   return -1;
 };

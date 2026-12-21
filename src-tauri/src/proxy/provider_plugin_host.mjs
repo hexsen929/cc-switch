@@ -167,6 +167,12 @@ function validAuth(value) {
   return value.type === "oauth" && (typeof value.access === "string" || typeof value.refresh === "string");
 }
 
+function hasAuthCredentials(value) {
+  if (!object(value)) return false;
+  if (![undefined, "success", "api", "oauth"].includes(value.type)) return false;
+  return typeof value.key === "string" || typeof value.access === "string" || typeof value.refresh === "string";
+}
+
 function normalizeAuth(value, previous) {
   if (!object(value)) throw new Error("Provider plugin returned no account credentials");
   const { type, provider: _provider, ...fields } = value;
@@ -493,7 +499,7 @@ async function callback(params, signal) {
     if (sessions.get(id) !== session) throw aborted();
     if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin sign-in failed");
     const current = authFor(context.provider, context.account);
-    if (validAuth(result)) keepAuth(context.provider, context.account, result, { signal: controller.signal });
+    if (hasAuthCredentials(result)) keepAuth(context.provider, context.account, result, { signal: controller.signal });
     else if (!validAuth(current)) throw new Error("Provider plugin sign-in completed without saving credentials");
     return saved(context);
   } finally {
@@ -524,7 +530,7 @@ async function apiKey(params, signal) {
   if (result?.type !== "success" && validAuth(authFor(context.provider, context.account))) return saved(context);
   if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin API key sign-in failed");
   if (!("key" in result) && !("access" in result) && !("refresh" in result)) result = { ...result, key: suppliedKey };
-  if (validAuth(result)) keepAuth(context.provider, context.account, result, { signal });
+  if (hasAuthCredentials(result)) keepAuth(context.provider, context.account, result, { signal });
   else if (!validAuth(authFor(context.provider, context.account))) throw new Error("Provider plugin API key sign-in completed without saving credentials");
   return saved(context);
 }
@@ -562,7 +568,7 @@ async function refresh(context, signal, force = false) {
   const renewal = inAccount(context, signal, async () => {
     const result = await hook(clone(auth), providerData(context.provider));
     assertActive(signal);
-    const next = validAuth(result) ? result : authFor(context.provider, context.account);
+    const next = hasAuthCredentials(result) ? result : authFor(context.provider, context.account);
     if (!validAuth(next)) throw new Error("Provider plugin did not return refreshed credentials");
     if (next !== auth) keepAuth(context.provider, context.account, next, { signal, expected: auth, merge: true });
   });
