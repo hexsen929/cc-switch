@@ -165,7 +165,19 @@ beforeEach(() => {
     ],
     runtime: { name: "node", nodeVersion: "v22" },
   });
-  mocks.bindAccountProvider.mockResolvedValue(undefined);
+  mocks.bindAccountProvider.mockImplementation(
+    async (
+      _app,
+      _providerId,
+      _pluginId,
+      runtimeProviderId,
+      runtimeAccountId,
+    ) => {
+      card.settingsConfig.pluginProviderId = runtimeProviderId;
+      if (runtimeAccountId)
+        card.settingsConfig.pluginAccountId = runtimeAccountId;
+    },
+  );
   mocks.bind.mockResolvedValue(undefined);
   mocks.createProviderCard.mockResolvedValue("card-2");
   mocks.saveAccountSettings.mockResolvedValue(undefined);
