@@ -877,6 +877,9 @@ fn validate_launch_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), Strin
         if flag.len() > 128
             || !flag.starts_with('-')
             || flag.chars().any(char::is_control)
+            || flag.chars().any(|character| {
+                !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            })
             || value.len() > 4096
             || value.chars().any(char::is_control)
         {
@@ -2044,7 +2047,9 @@ mod agent_launch_tests {
 
     #[test]
     fn magpie_agent_launch_uses_descriptor_argv_and_only_runs_after_apply() {
-        let package = tempfile::tempdir().unwrap();
+        let package_root = tempfile::tempdir().unwrap();
+        let package = package_root.path().join("fixture-agent");
+        std::fs::create_dir(&package).unwrap();
         let home = crate::config::get_home_dir();
         let config_dir = tempfile::Builder::new()
             .prefix(".ccswitch-magpie-agent-launch-")
@@ -2053,12 +2058,12 @@ mod agent_launch_tests {
         let config_relative = config_dir.path().strip_prefix(&home).unwrap();
         let config = format!("~/{}", config_relative.join("agent.json").display());
         std::fs::write(
-            package.path().join("package.json"),
+            package.join("package.json"),
             r#"{"name":"fixture-agent","version":"1.0.0","magpie":{"agent":"./fixture.agent.js"}}"#,
         )
         .unwrap();
         std::fs::write(
-            package.path().join("fixture.agent.js"),
+            package.join("fixture.agent.js"),
             format!(
                 "export const agent = {{ id: 'fixture', name: 'Fixture Agent', config: {config:?}, format: 'json', model: 'model', prefix: 'magpie/', bin: 'fixture-agent', launch: {{ env: {{ API_KEY: '{{key}}', BASE_URL: '{{v1}}' }}, model: '--model', args: {{ '--settings': '{{config}}' }}, plain: ['remote-control'] }} }};\nexport function connect() {{ return {{}}; }}"
             ),
@@ -2067,7 +2072,7 @@ mod agent_launch_tests {
         let mut input = MagpieAgentConnectInput {
             agent_id: "fixture".into(),
             package_name: "fixture-agent".into(),
-            plugins_root: package.path().to_string_lossy().into_owned(),
+            plugins_root: package_root.path().to_string_lossy().into_owned(),
             package_root: String::new(),
             provider_plugin_id: String::new(),
             gateway: MagpieGatewayInput {
