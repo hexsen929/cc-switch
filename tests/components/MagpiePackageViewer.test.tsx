@@ -119,4 +119,39 @@ describe("Magpie package menu actions", () => {
     );
     expect(onActionResult).toHaveBeenCalledWith(true);
   });
+
+  it("mounts the declared panel file in its slot even when the package also declares a page", async () => {
+    api.load.mockResolvedValue({
+      pluginId: "example",
+      relativePath: "page/usage.html",
+      html: "<html><head></head><body></body></html>",
+      assetDirectory: "/plugin/page",
+    });
+    render(
+      <MagpiePackageViewer
+        pluginId="example"
+        extensions={{
+          ...extensions,
+          page: {
+            title: "Plugin page",
+            titles: {},
+            file: { relative: "page/index.html" },
+            keepAlive: false,
+          },
+          panels: [
+            {
+              slot: "usage",
+              title: "Usage details",
+              titles: {},
+              file: { relative: "page/usage.html" },
+            },
+          ],
+        }}
+        panelSlot="usage"
+      />,
+    );
+
+    expect(await screen.findByTitle("Usage details")).toBeTruthy();
+    expect(api.load).toHaveBeenCalledWith("example", "page/usage.html");
+  });
 });

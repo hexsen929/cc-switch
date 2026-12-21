@@ -109,7 +109,11 @@ function isolatedDocument(
       onVisibility(fn){if(typeof fn==="function")visibility.push(fn)},
       busy(){},
       options:{get:()=>call("options.get"),set:(options)=>call("options.set",{options})},
-      read:(name,params)=>call("read",{name,params}),open:unavailable,copy:unavailable,openPlugin:unavailable,
+      read:(name,params)=>call("read",{name,params}),open:unavailable,copy:unavailable,
+      openPlugin:(name)=>{
+        if(!api.visible)return Promise.reject(new Error("Magpie plugins can only be opened while the page is visible"));
+        return call("plugin.open",{name});
+      },
       image:{
         copy:async(png)=>call("image.copy",{png:await pngDataUrl(png)}),
         save:async(png,name)=>call("image.save",{png:await pngDataUrl(png),name})
@@ -161,15 +165,17 @@ function isolatedDocument(
       if(api.theme?.dark) document.documentElement.dataset.theme="dark";
       return api.theme;
     });
+    const startMeasure=()=>{
+      if(typeof ResizeObserver!=="function")return;
+      new ResizeObserver(()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*")).observe(document.documentElement);
+    };
+    if(document.readyState==="loading")addEventListener("DOMContentLoaded",startMeasure,{once:true});else startMeasure();
     const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
     const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
     if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
     addEventListener("message",event=>{
       if(event.source===parent&&event.data?.magpie===1&&event.data?.event==="measure")reportSize();
     });
-    const reportSize=()=>parent.postMessage({magpie:1,method:"size",params:{height:Math.ceil(document.documentElement.getBoundingClientRect().height)}},"*");
-    const observeSize=()=>{if(typeof ResizeObserver!=="function")return;new ResizeObserver(reportSize).observe(document.documentElement);reportSize()};
-    if(document.readyState==="loading")addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();
   })();</script>`;
   const guard = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><base href="${escapeAttribute(baseUrl)}">${bridge}`;
   const headOpen = /<head\b[^>]*>/i.exec(document.html);
@@ -485,7 +491,7 @@ export function MagpiePackageViewer({
 }: MagpiePackageViewerProps) {
   const { t } = useTranslation();
   const items: ViewItem[] = [
-    ...(extensions.page
+    ...(!panelSlot && extensions.page
       ? [
           {
             key: "page",

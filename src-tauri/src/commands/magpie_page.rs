@@ -19,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 use tokio::sync::Mutex;
@@ -30,6 +31,9 @@ const MAX_MAGPIE_SERVICE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MAGPIE_SERVICE_HEADERS: usize = 64;
 const MAX_MAGPIE_SERVICE_HEADER_BYTES: usize = 32 * 1024;
 static MAGPIE_PAGE_OPTIONS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static MAGPIE_PAGE_PACKAGE_OPENS: LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Instant>>,
+> = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +217,55 @@ fn page_options(plugin: &InstalledProviderPlugin) -> Result<Value, String> {
         return Err("Magpie page options exceed the 64 KiB limit".into());
     }
     Ok(options)
+}
+
+fn valid_npm_package_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 214 || name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return false;
+    }
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.len() <= 214
+            && part.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-' | b'~')
+            })
+    };
+    if let Some(scoped) = name.strip_prefix('@') {
+        let Some((scope, package)) = scoped.split_once('/') else {
+            return false;
+        };
+        !scope.contains('/') && !package.contains('/') && valid_part(scope) && valid_part(package)
+    } else {
+        !name.contains('/') && valid_part(name)
+    }
+}
+
+fn allow_page_open_plugin(plugin_id: &str) -> Result<(), String> {
+    let mut opens = MAGPIE_PAGE_PACKAGE_OPENS
+        .lock()
+        .map_err(|_| "Magpie Page action limit is unavailable".to_owned())?;
+    let now = Instant::now();
+    if opens
+        .get(plugin_id)
+        .is_some_and(|previous| now.duration_since(*previous) < Duration::from_millis(1500))
+    {
+        return Err("Magpie Page can open one plugin sheet every 1.5 seconds".into());
+    }
+    if opens.len() >= 256 {
+        if let Some(oldest) = opens
+            .iter()
+            .min_by_key(|(_, opened)| **opened)
+            .map(|(plugin, _)| plugin.clone())
+        {
+            opens.remove(&oldest);
+        }
+    }
+    opens.insert(plugin_id.to_owned(), now);
+    Ok(())
 }
 
 fn saved_page_options(state: &AppState, plugin_id: &str) -> Result<Value, String> {
@@ -527,6 +580,20 @@ pub async fn magpie_page_call(
         "service.fetch" => {
             proxy_page_service_request(state.inner(), &plugin_id, &plugin, &extensions, &params)
                 .await
+        }
+        "plugin.open" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Magpie Page openPlugin needs a package name".to_owned())?;
+            if !valid_npm_package_name(name) {
+                return Err("Magpie Page openPlugin needs a valid npm package name".into());
+            }
+            allow_page_open_plugin(&plugin_id)?;
+            let url = format!("https://www.npmjs.com/package/{name}");
+            crate::host_open::open_url(&app, &url)
+                .map_err(|_| "Could not open the npm package page".to_owned())?;
+            Ok(json!({"opened": true}))
         }
         "image.copy" | "image.save" => {
             crate::commands::magpie_page_image::handle(app.clone(), &method, &params)
@@ -1077,6 +1144,17 @@ mod tests {
         assert!(validate_page_service_url("https://127.0.0.1:3477/api", 3477).is_err());
         assert!(validate_page_service_url("http://example.test:3477/api", 3477).is_err());
         assert!(validate_page_service_url("http://user@127.0.0.1:3477/api", 3477).is_err());
+    }
+
+    #[test]
+    fn npm_package_names_are_bounded_and_cannot_inject_an_external_url() {
+        assert!(valid_npm_package_name("package"));
+        assert!(valid_npm_package_name("@scope/package-name"));
+        assert!(!valid_npm_package_name("@scope"));
+        assert!(!valid_npm_package_name("@scope/package/extra"));
+        assert!(!valid_npm_package_name("../../outside"));
+        assert!(!valid_npm_package_name("https://example.test"));
+        assert!(!valid_npm_package_name("Uppercase"));
     }
 
     #[test]
