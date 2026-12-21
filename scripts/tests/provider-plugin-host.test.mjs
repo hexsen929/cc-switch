@@ -448,6 +448,73 @@ async function fixture(t, permissions = []) {
   return { root, storageDir, launch };
 }
 
+async function piOAuthFixture(t) {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "cc-switch-pi-oauth-host-"),
+  );
+  const target = path.join(root, "package");
+  const storageDir = path.join(root, "private");
+  await mkdir(target);
+  await writeFile(
+    path.join(target, "package.json"),
+    JSON.stringify({ type: "module", pi: { extensions: "./extension.mjs" } }),
+  );
+  await writeFile(
+    path.join(target, "extension.mjs"),
+    `export default (pi) => pi.registerProvider("pi-oauth", {
+      name: "Pi OAuth fixture",
+      baseUrl: "https://pi.example.invalid/v1",
+      api: "anthropic-messages",
+      models: [{ id: "pi-oauth-model", name: "Pi OAuth model", input: ["text"], maxTokens: 1000 }],
+      oauth: {
+        name: "Pi login",
+        async login(interaction) {
+          const region = await interaction.onSelect({
+            message: "Region?",
+            options: [{ id: "north", label: "North" }, { id: "south", label: "South" }],
+          });
+          interaction.onAuth({ url: "https://pi.example.invalid/authorize", instructions: "Approve" });
+          const account = await interaction.onPrompt({ message: "Account?", placeholder: "team" });
+          const code = await interaction.onPrompt({ message: "Code?" });
+          if (code !== "valid-code") throw new Error("invalid code");
+          return { access: "access-" + account, refresh: "refresh-" + region, expires: Date.now() + 3600000 };
+        },
+        async refreshToken(credential) {
+          return { ...credential, access: "renewed-" + credential.access, expires: Date.now() + 3600000 };
+        },
+        getApiKey: (credential) => credential.access,
+      },
+      streamSimple: async function* (_model, _context, options) {
+        yield { type: "done", reason: "stop", message: {
+          content: [{ type: "text", text: options.apiKey }],
+          usage: { input: 1, output: 1 },
+        } };
+      },
+    });`,
+  );
+  const clients = new Set();
+  const launch = async () => {
+    const client = new RpcClient(
+      spawn(process.execPath, [hostPath], {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
+    );
+    clients.add(client);
+    const initialized = await client.call("provider.init", {
+      target,
+      storageDir,
+      providerId: "pi-oauth",
+    });
+    return { client, initialized };
+  };
+  t.after(async () => {
+    await Promise.all([...clients].map((client) => client.stop()));
+    await rm(root, { recursive: true, force: true });
+  });
+  return { launch };
+}
+
 function modelIds(result) {
   const models = result.models ?? result;
   assert.ok(Array.isArray(models), "models result contains an array");
@@ -1334,5 +1401,90 @@ test("resolves relative Provider routes against loader baseURL with manifest fal
     Buffer.concat(request.chunks).toString(),
     "https://example.invalid/v1/relative?source=loader",
     "loader baseURL overrides manifest fallback and its path prefix is preserved",
+  );
+});
+
+test("resumes Pi OAuth select/text prompts and refreshes its private credential", async (t) => {
+  const { launch } = await piOAuthFixture(t);
+  const { client, initialized } = await launch();
+  assert.deepEqual(
+    initialized.providers[0].methods.map((method) => method.type),
+    ["oauth"],
+  );
+  assert.ok(initialized.providers[0].capabilities.includes("login"));
+
+  const authorization = await client.call("provider.authorize", {
+    provider: "pi-oauth",
+    account: "pi-account-card",
+    method: 0,
+  });
+  assert.equal(authorization.method, "code");
+  assert.deepEqual(authorization.prompt, {
+    type: "select",
+    label: "Region?",
+    placeholder: "",
+    options: [
+      { label: "North", value: "north" },
+      { label: "South", value: "south" },
+    ],
+  });
+
+  const accountPrompt = await client.call("provider.callback", {
+    session: authorization.session,
+    code: "south",
+  });
+  assert.deepEqual(accountPrompt.prompt, {
+    type: "text",
+    label: "Account?",
+    placeholder: "team",
+  });
+  const authPage = await client.call("provider.callback", {
+    session: authorization.session,
+    code: "blue-team",
+  });
+  assert.equal(authPage.pending, true);
+  assert.equal(authPage.url, "https://pi.example.invalid/authorize");
+  assert.equal(authPage.method, "code");
+  const saved = await client.call("provider.callback", {
+    session: authorization.session,
+    code: "valid-code",
+  });
+  assert.deepEqual(saved, {
+    ok: true,
+    provider: "pi-oauth",
+    account: "pi-account-card",
+    authenticated: true,
+  });
+
+  assert.deepEqual(
+    await client.call("provider.refresh", {
+      provider: "pi-oauth",
+      account: "pi-account-card",
+    }),
+    {
+      ok: true,
+      provider: "pi-oauth",
+      account: "pi-account-card",
+      authenticated: true,
+    },
+  );
+  const request = client.request("provider.fetch", {
+    provider: "pi-oauth",
+    account: "pi-account-card",
+    url: "/messages",
+    method: "POST",
+    headers: {},
+    body: JSON.stringify({
+      model: "pi-oauth-model",
+      stream: false,
+      messages: [{ role: "user", content: "hello" }],
+    }),
+  });
+  assert.equal((await request.headers).status, 200);
+  client.credit(request.id, 4096);
+  await request.result;
+  assert.equal(
+    JSON.parse(Buffer.concat(request.chunks).toString()).content[0].text,
+    "renewed-access-blue-team",
   );
 });

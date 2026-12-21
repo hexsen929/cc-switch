@@ -146,10 +146,13 @@ export function validatePiProviderRegistration(id, config) {
     throw new Error(
       `Pi Provider ${id} must register models or provide refreshModels; models added by session_start are not supported yet`,
     );
-  if (config.oauth)
-    throw new Error(
-      `Pi Provider ${id} declares OAuth; Pi OAuth prompts and token refresh are not supported yet`,
-    );
+  if (
+    config.oauth !== undefined &&
+    (!config.oauth ||
+      typeof config.oauth !== "object" ||
+      typeof config.oauth.login !== "function")
+  )
+    throw new Error(`Pi Provider ${id} has an invalid OAuth login hook`);
   if (
     staticModels.some(
       (model) => !model || typeof model.id !== "string" || !model.id.trim(),
@@ -161,6 +164,174 @@ export function validatePiProviderRegistration(id, config) {
   )
     throw new Error(`Pi Provider ${id} contains duplicate model ids`);
   return staticModels;
+}
+
+function piPrompt(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Pi OAuth requested an invalid prompt");
+  const options = Array.isArray(value.options)
+    ? value.options.slice(0, 64).flatMap((option) => {
+        if (typeof option === "string")
+          return [{ label: text(option, 256), value: option.slice(0, 256) }];
+        if (!option || typeof option !== "object") return [];
+        const answer = option.id ?? option.value ?? option.label;
+        const label = option.label ?? answer;
+        return typeof answer === "string" && typeof label === "string"
+          ? [{ label: text(label, 256), value: text(answer, 256) }]
+          : [];
+      })
+    : [];
+  if (value.type === "select" && !options.length)
+    throw new Error("Pi OAuth requested an empty selection prompt");
+  return {
+    type: value.type === "select" ? "select" : "text",
+    label: text(value.message ?? value.label, 512) || "Pi sign-in",
+    placeholder: text(value.placeholder, 256),
+    ...(options.length ? { options } : {}),
+  };
+}
+
+function loopbackRedirect(uri) {
+  try {
+    const redirect = new URL(
+      new URL(uri).searchParams.get("redirect_uri") ?? "",
+    );
+    return ["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Start Pi's callback-based OAuth login and expose each prompt as a resumable step. */
+function startPiOAuthLogin(oauth, signal) {
+  const run = {
+    url: "",
+    instructions: "",
+    prompt: null,
+    answer: null,
+    authReported: false,
+    result: null,
+    done: false,
+    waiters: [],
+  };
+  const notify = () => {
+    for (const wake of run.waiters.splice(0)) wake();
+  };
+  const ask = (value) =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error("Pi sign-in cancelled"));
+        return;
+      }
+      let prompt;
+      try {
+        prompt = piPrompt(value);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      run.prompt = prompt;
+      const abort = () => {
+        if (run.answer !== answer) return;
+        run.prompt = null;
+        run.answer = null;
+        notify();
+        reject(signal.reason ?? new Error("Pi sign-in cancelled"));
+      };
+      const answer = (value) => {
+        signal?.removeEventListener("abort", abort);
+        resolve(value);
+      };
+      run.answer = answer;
+      signal?.addEventListener("abort", abort, { once: true });
+      notify();
+    });
+  const interaction = {
+    signal,
+    onAuth(value) {
+      if (!value || typeof value !== "object") return;
+      run.url = text(value.url, 4096);
+      run.instructions = text(value.instructions, 4096);
+      notify();
+    },
+    onPrompt: ask,
+    onSelect: (value) => ask({ ...value, type: "select" }),
+    notify(value) {
+      if (!value || typeof value !== "object") return;
+      if (value.type === "auth_url" && typeof value.url === "string")
+        interaction.onAuth(value);
+      else if (value.type === "device_code")
+        interaction.onAuth({
+          url:
+            value.verificationUriComplete ??
+            value.verificationUri ??
+            value.verificationUrl ??
+            "",
+          instructions: value.userCode ? `Enter code ${value.userCode}` : "",
+        });
+      else if (value.type === "info" && typeof value.message === "string")
+        run.instructions = [run.instructions, text(value.message, 1024)]
+          .filter(Boolean)
+          .join("\n");
+      notify();
+    },
+  };
+  run.promise = Promise.resolve()
+    .then(() => oauth.login(interaction))
+    .then((credential) => {
+      if (!credential || typeof credential !== "object")
+        throw new Error("Pi OAuth login returned no credentials");
+      run.result = { ...credential, type: "oauth" };
+    })
+    .catch((error) => {
+      run.result = {
+        type: "failed",
+        error: text(error?.message ?? error, 512) || "Pi sign-in failed",
+      };
+    })
+    .finally(() => {
+      run.done = true;
+      notify();
+    });
+  return run;
+}
+
+async function resumePiOAuthLogin(run, answer) {
+  if (run.prompt) {
+    const resolve = run.answer;
+    run.prompt = null;
+    run.answer = null;
+    resolve?.(String(answer ?? ""));
+  } else if (answer !== undefined && answer !== null && String(answer)) {
+    // Some Pi packages call onAuth before onPrompt. Keep the pasted code until
+    // the login hook reaches its next prompt, then answer that prompt.
+    while (!run.prompt && !run.url && !run.done)
+      await new Promise((resolve) => run.waiters.push(resolve));
+    if (run.prompt) return resumePiOAuthLogin(run, answer);
+  }
+  while (!run.prompt && !run.done && (!run.url || run.authReported))
+    await new Promise((resolve) => run.waiters.push(resolve));
+  if (run.prompt)
+    return {
+      type: "prompt",
+      prompt: run.prompt,
+      ...(run.url ? { url: run.url } : {}),
+      ...(run.instructions ? { instructions: run.instructions } : {}),
+      ...(run.url
+        ? { method: loopbackRedirect(run.url) ? "auto" : "code" }
+        : {}),
+    };
+  if (run.url && !run.authReported) {
+    run.authReported = true;
+    return {
+      type: "auth",
+      url: run.url,
+      instructions: run.instructions,
+      method: loopbackRedirect(run.url) ? "auto" : "code",
+    };
+  }
+  await run.promise;
+  return run.result;
 }
 
 function checkedPiModels(providerId, candidate) {
@@ -891,6 +1062,20 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
     );
   return providers.map(({ id, config }) => {
     const initialModels = validatePiProviderRegistration(id, config);
+    const oauth = config.oauth;
+    const methods = [
+      ...(oauth
+        ? [
+            {
+              type: "oauth",
+              label:
+                text(oauth.name, 200) ||
+                `${text(config.name, 160) || id} OAuth`,
+            },
+          ]
+        : []),
+      ...(!oauth || config.apiKey ? [{ type: "api", label: "API key" }] : []),
+    ];
     const accountModels = new Map();
     const modelsFor = (account) =>
       accountModels.get(accountKey(account)) ?? initialModels;
@@ -909,13 +1094,64 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
     };
     const auth = {
       provider: id,
-      methods: [{ type: "api", label: "API key" }],
+      methods,
+      keepAlive: typeof oauth?.refreshToken === "function",
+      async authorize(_inputs, { signal } = {}) {
+        if (typeof oauth?.login !== "function")
+          throw new Error(`Pi Provider ${id} has no OAuth login hook`);
+        const run = startPiOAuthLogin(oauth, signal);
+        while (!run.url && !run.prompt && !run.done)
+          await new Promise((resolve) => run.waiters.push(resolve));
+        if (run.done && run.result?.type === "failed")
+          throw new Error(run.result.error);
+        const url = run.url;
+        if (url) run.authReported = true;
+        const method =
+          run.prompt || (run.url && !loopbackRedirect(run.url))
+            ? "code"
+            : "auto";
+        return {
+          url,
+          instructions: run.instructions,
+          method,
+          opened: false,
+          ...(run.prompt ? { prompt: run.prompt } : {}),
+          callback: (answer, options = {}) => {
+            if (options.signal?.aborted)
+              throw options.signal.reason ?? new Error("Pi sign-in cancelled");
+            return resumePiOAuthLogin(run, answer);
+          },
+        };
+      },
+      async refresh(stored) {
+        if (
+          stored?.type !== "oauth" ||
+          typeof oauth?.refreshToken !== "function"
+        )
+          return undefined;
+        const refreshed = await oauth.refreshToken({
+          ...stored,
+          type: "oauth",
+        });
+        if (!refreshed || typeof refreshed !== "object")
+          throw new Error(
+            `Pi Provider ${id} returned an invalid OAuth refresh result`,
+          );
+        return { ...refreshed, type: "oauth" };
+      },
       async loader() {
         const stored = accountBridge.read(id);
-        const key =
-          stored?.key ??
-          stored?.access ??
-          resolvePiConfiguredApiKey(config.apiKey);
+        let key;
+        if (stored?.type === "oauth") {
+          key =
+            typeof oauth?.getApiKey === "function"
+              ? await oauth.getApiKey({ ...stored, type: "oauth" })
+              : stored.access;
+        } else {
+          key = stored?.key ?? resolvePiConfiguredApiKey(config.apiKey);
+        }
+        if (key !== undefined && typeof key !== "string")
+          throw new Error(`Pi Provider ${id} returned an invalid API key`);
         const baseUrl = text(config.baseUrl ?? config.baseURL);
         return {
           apiKey: key,

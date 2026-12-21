@@ -106,7 +106,7 @@ describe("Magpie Pi Provider adapter", () => {
     expect(context.tools[0].name).toBe("lookup");
   });
 
-  it("rejects unsupported OAuth, native transport, and dynamic models without a refresh hook", () => {
+  it("accepts Pi OAuth hooks while rejecting native transport and dynamic models without a refresh hook", () => {
     const streamSimple = async function* () {};
     expect(() =>
       validatePiProviderRegistration("oauth-only", {
@@ -114,7 +114,7 @@ describe("Magpie Pi Provider adapter", () => {
         models: [{ id: "model" }],
         streamSimple,
       }),
-    ).toThrow(/OAuth prompts and token refresh are not supported/);
+    ).not.toThrow();
     expect(() =>
       validatePiProviderRegistration("native", {
         models: [{ id: "model" }],

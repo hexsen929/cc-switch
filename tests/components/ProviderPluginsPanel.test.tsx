@@ -131,10 +131,14 @@ const installedPlugin = {
   previousVersion: null,
 } satisfies InstalledProviderPlugin;
 
-function renderPanel() {
+function renderPanel(
+  magpiePackageInstallSource?: { packageName: string; version: string } | null,
+) {
   return render(
     <I18nextProvider i18n={instance}>
-      <ProviderPluginsPanel />
+      <ProviderPluginsPanel
+        magpiePackageInstallSource={magpiePackageInstallSource}
+      />
     </I18nextProvider>,
   );
 }
@@ -208,6 +212,22 @@ beforeEach(() => {
   mocks.refreshQuota.mockResolvedValue(null);
   mocks.getAll.mockResolvedValue({ "card-1": card });
   mocks.openExternal.mockResolvedValue(undefined);
+});
+
+describe("Magpie openPlugin install handoff", () => {
+  it("prefills a pinned package source but leaves permission review unchecked", async () => {
+    renderPanel({ packageName: "@example/page", version: "2.3.4" });
+    const source = await screen.findByLabelText(
+      "npm package or local directory/file",
+    );
+    expect(source).toHaveValue("@example/page@2.3.4");
+    expect(screen.getByLabelText("Plugin ID (optional)")).toHaveValue("page");
+    expect(
+      screen.getByRole("checkbox", {
+        name: /I reviewed and approve running the plugin program/,
+      }),
+    ).not.toBeChecked();
+  });
 });
 
 describe("Provider plugin lifecycle UI", () => {
@@ -351,6 +371,84 @@ describe("Provider plugin lifecycle UI", () => {
     expect(card.settingsConfig.pluginOptions).toEqual({
       example: { freeOnly: true },
     });
+  });
+
+  it("renders plugin-reported calls as account-scoped structured history", async () => {
+    card.settingsConfig = {
+      pluginProviderId: "example",
+      pluginAccountId: "provider-account-42",
+    };
+    mocks.getRegistry.mockResolvedValue({
+      plugins: { "example-provider": installedPlugin },
+    });
+    mocks.runtimeInfo.mockResolvedValue({
+      protocolVersion: 1,
+      providers: [
+        {
+          id: "example",
+          name: "Example Provider",
+          options: [],
+          methods: [{ type: "api", label: "API key", prompts: [] }],
+          capabilities: ["login", "transport", "calls"],
+          accounts: [{ id: "provider-account-42", authenticated: true }],
+        },
+      ],
+      runtime: { name: "node", nodeVersion: "v22" },
+    });
+    mocks.runHook.mockResolvedValue({
+      calls: [
+        {
+          rid: "external-rid-1",
+          t: 1_700_000_000_000,
+          model: "provider-model",
+          in: 12,
+          out: 5,
+          cache_read: 7,
+          cache_write: 2,
+          cost: 0.0025,
+          session: "session-abc",
+        },
+      ],
+    });
+    renderPanel();
+    await screen.findByText("Example Provider · 1.0.0");
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "Provider plugin" }),
+      { target: { value: "example-provider" } },
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "I approve sharing this card's settings and the full model request, including prompts and tool arguments, with the plugin.",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Read plugin Providers and login methods",
+      }),
+    );
+    await screen.findByRole("combobox", { name: "Provider in plugin" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load external calls" }),
+    );
+
+    await screen.findByRole("region", { name: "Plugin-reported calls" });
+    expect(screen.getByText("provider-account-42")).toBeInTheDocument();
+    expect(screen.getAllByText("Example Provider").length).toBeGreaterThan(0);
+    expect(screen.getByText("provider-model")).toBeInTheDocument();
+    expect(screen.getByText("session-abc")).toBeInTheDocument();
+    expect(screen.getByText("$0.0025")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Plugin call result"),
+    ).not.toBeInTheDocument();
+    const calls = mocks.runHook.mock.calls.find(
+      ([, , params]) =>
+        (params as Record<string, unknown>).operation === "calls",
+    );
+    expect(calls?.[2]).toMatchObject({
+      operation: "calls",
+      account: "card-1",
+    });
+    expect((calls?.[2] as Record<string, unknown>).since).toBeGreaterThan(0);
   });
 
   it("pins an npm version during update and offers a rollback to the prior bundle", async () => {

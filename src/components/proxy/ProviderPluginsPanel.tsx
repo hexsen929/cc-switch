@@ -15,6 +15,12 @@ import {
 import type { AppId } from "@/lib/api";
 import type { MagpieAgentMenuAction } from "@/lib/api/magpiePackageHtml";
 import type { Provider } from "@/types";
+import {
+  formatMagpieCallCost,
+  formatMagpieCallTime,
+  parseMagpieOutsideCalls,
+  type MagpieOutsideCall,
+} from "@/lib/magpieOutsideCalls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -56,6 +62,12 @@ type LoginSession = {
   instructions: string;
   method: "auto" | "code";
   opened: boolean;
+  prompt?: {
+    type: "text" | "select";
+    label: string;
+    placeholder: string;
+    options?: Array<{ label: string; value: string }>;
+  };
 };
 
 function safeAuthUrl(value: unknown): string {
@@ -210,6 +222,10 @@ export function ProviderPluginsPanel() {
   const [capability, setCapability] = useState<Capability>("models");
   const [input, setInput] = useState('{"model":"example-model"}');
   const [output, setOutput] = useState("");
+  const [outsideCalls, setOutsideCalls] = useState<MagpieOutsideCall[] | null>(
+    null,
+  );
+  const [outsideCallsSinceDays, setOutsideCallsSinceDays] = useState(30);
   const [busy, setBusy] = useState(false);
   const selectionGeneration = useRef(0);
   const rawLoginOutput = useRef<unknown>(null);
@@ -424,6 +440,8 @@ export function ProviderPluginsPanel() {
     setCancelingLogin(false);
     setAuthInputs({});
     setApiKey("");
+    setOutsideCalls(null);
+    setOutput("");
     rawLoginOutput.current = null;
     const previous = activeLogin.current;
     activeLogin.current = null;
@@ -445,7 +463,7 @@ export function ProviderPluginsPanel() {
     return () => {
       selectionGeneration.current++;
     };
-  }, [app, pluginId, providerId, runtimeProviderId]);
+  }, [app, pluginId, providerId, runtimeAccountId, runtimeProviderId]);
   useEffect(() => {
     setRuntimeInfo(null);
     setRuntimeProviderId("");
@@ -792,14 +810,65 @@ export function ProviderPluginsPanel() {
     if (!session || !providerId || !pluginId) return;
     setLoginBusy(true);
     try {
-      await acceptLoginResult(
-        await runLogin({
-          operation: "callback",
-          session: session.id,
-          ...(session.method === "code" ? { code: loginCode } : {}),
-        }),
-        generation,
-      );
+      const raw = await runLogin({
+        operation: "callback",
+        session: session.id,
+        ...(session.method === "code" ? { code: loginCode } : {}),
+      });
+      const result = record(raw);
+      if (
+        generation === selectionGeneration.current &&
+        result.pending === true &&
+        result.session === session.id &&
+        ((result.prompt && typeof result.prompt === "object") ||
+          typeof result.url === "string")
+      ) {
+        const prompt =
+          result.prompt && typeof result.prompt === "object"
+            ? (result.prompt as Record<string, unknown>)
+            : undefined;
+        const options = Array.isArray(prompt?.options)
+          ? prompt.options.flatMap((option) => {
+              if (!option || typeof option !== "object") return [];
+              const value = (option as { value?: unknown }).value;
+              const label = (option as { label?: unknown }).label;
+              return typeof value === "string" && typeof label === "string"
+                ? [{ value, label }]
+                : [];
+            })
+          : undefined;
+        setLoginSession({
+          ...session,
+          url:
+            typeof result.url === "string"
+              ? safeAuthUrl(result.url)
+              : session.url,
+          instructions:
+            typeof result.instructions === "string"
+              ? result.instructions
+              : session.instructions,
+          method: result.method === "auto" ? "auto" : "code",
+          prompt: prompt
+            ? {
+                type: prompt.type === "select" ? "select" : "text",
+                label:
+                  typeof prompt.label === "string"
+                    ? prompt.label
+                    : t("providerPlugins.authorizationCode"),
+                placeholder:
+                  typeof prompt.placeholder === "string"
+                    ? prompt.placeholder
+                    : "",
+                ...(options?.length ? { options } : {}),
+              }
+            : undefined,
+        });
+        setLoginCode("");
+        setOutput("");
+        if (result.method === "auto") await finishLogin(session, generation);
+        return;
+      }
+      await acceptLoginResult(raw, generation);
     } catch (error) {
       if (generation === selectionGeneration.current) setOutput(String(error));
     } finally {
@@ -838,6 +907,39 @@ export function ProviderPluginsPanel() {
           typeof result.instructions === "string" ? result.instructions : "",
         method: result.method === "auto" ? "auto" : "code",
         opened: result.opened === true,
+        ...(result.prompt && typeof result.prompt === "object"
+          ? {
+              prompt: (() => {
+                const prompt = result.prompt as Record<string, unknown>;
+                const options = Array.isArray(prompt.options)
+                  ? prompt.options.flatMap((option) => {
+                      if (!option || typeof option !== "object") return [];
+                      const value = (option as { value?: unknown }).value;
+                      const label = (option as { label?: unknown }).label;
+                      return typeof value === "string" &&
+                        typeof label === "string"
+                        ? [{ value, label }]
+                        : [];
+                    })
+                  : undefined;
+                return {
+                  type:
+                    prompt.type === "select"
+                      ? ("select" as const)
+                      : ("text" as const),
+                  label:
+                    typeof prompt.label === "string"
+                      ? prompt.label
+                      : t("providerPlugins.authorizationCode"),
+                  placeholder:
+                    typeof prompt.placeholder === "string"
+                      ? prompt.placeholder
+                      : "",
+                  ...(options?.length ? { options } : {}),
+                };
+              })(),
+            }
+          : {}),
       };
       setLoginSession(session);
       activeLogin.current = {
@@ -917,7 +1019,9 @@ export function ProviderPluginsPanel() {
         operation === "import"
           ? { auth: JSON.parse(importText) as unknown }
           : operation === "calls"
-            ? { since: Date.now() - 30 * 24 * 60 * 60 * 1000 }
+            ? {
+                since: Date.now() - outsideCallsSinceDays * 24 * 60 * 60 * 1000,
+              }
             : {};
       const raw = await runLogin({ operation, ...params });
       if (operation === "logout") {
@@ -925,18 +1029,22 @@ export function ProviderPluginsPanel() {
         setOutput(displayResult(raw));
         setProviders(await providersApi.getAll(app));
         await refreshRuntimeInfo(generation);
-      } else if (
-        operation === "checkin" ||
-        operation === "calls" ||
-        operation === "keepAlive"
-      ) {
+      } else if (operation === "calls") {
+        if (generation === selectionGeneration.current) {
+          setOutsideCalls(parseMagpieOutsideCalls(raw));
+          setOutput("");
+        }
+      } else if (operation === "checkin" || operation === "keepAlive") {
         if (generation === selectionGeneration.current)
           setOutput(displayResult(raw));
       } else {
         await acceptLoginResult(raw, generation);
       }
     } catch (error) {
-      if (generation === selectionGeneration.current) setOutput(String(error));
+      if (generation === selectionGeneration.current) {
+        if (operation === "calls") setOutsideCalls(null);
+        setOutput(String(error));
+      }
     } finally {
       if (generation === selectionGeneration.current) setBusy(false);
     }
@@ -1279,19 +1387,39 @@ export function ProviderPluginsPanel() {
                 )}
               {selectedPlugin?.bundle.manifest.runtime?.package &&
                 runtimeProvider?.capabilities?.includes("calls") && (
-                  <Button
-                    variant="neutral"
-                    disabled={
-                      operationBusy ||
-                      !boundToPlugin ||
-                      !bindingPermissionsConfirmed ||
-                      !runtimeSelectionSaved ||
-                      !runtimeOptionsSaved
-                    }
-                    onClick={() => void accountAction("calls")}
-                  >
-                    {t("providerPlugins.outsideCalls")}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-2 text-xs text-fg-2">
+                      <span>{t("providerPlugins.outsideCallsSince")}</span>
+                      <select
+                        aria-label={t("providerPlugins.outsideCallsSince")}
+                        className="rounded border border-border bg-surface px-2 py-1 text-fg-1"
+                        value={outsideCallsSinceDays}
+                        onChange={(event) => {
+                          setOutsideCallsSinceDays(Number(event.target.value));
+                          setOutsideCalls(null);
+                        }}
+                      >
+                        {[7, 30, 90].map((days) => (
+                          <option key={days} value={days}>
+                            {t("providerPlugins.days", { count: days })}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Button
+                      variant="neutral"
+                      disabled={
+                        operationBusy ||
+                        !boundToPlugin ||
+                        !bindingPermissionsConfirmed ||
+                        !runtimeSelectionSaved ||
+                        !runtimeOptionsSaved
+                      }
+                      onClick={() => void accountAction("calls")}
+                    >
+                      {t("providerPlugins.outsideCalls")}
+                    </Button>
+                  </div>
                 )}
               {selectedPlugin?.bundle.manifest.runtime?.package &&
                 runtimeProvider?.capabilities?.includes("keepAlive") && (
@@ -2048,23 +2176,57 @@ export function ProviderPluginsPanel() {
                     {t("providerPlugins.openAuthorization")}
                   </Button>
                 )}
-                {loginSession.method === "auto" ? (
+                {loginSession.prompt?.type === "select" ? (
+                  <label className="block space-y-1 text-xs">
+                    <span>{loginSession.prompt.label}</span>
+                    <select
+                      aria-label={loginSession.prompt.label}
+                      value={loginCode}
+                      onChange={(event) => setLoginCode(event.target.value)}
+                    >
+                      <option value="">
+                        {loginSession.prompt.placeholder}
+                      </option>
+                      {(loginSession.prompt.options ?? []).map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : loginSession.prompt || loginSession.method === "code" ? (
+                  <label className="block space-y-1 text-xs">
+                    <span>
+                      {loginSession.prompt?.label ??
+                        t("providerPlugins.authorizationCode")}
+                    </span>
+                    <Textarea
+                      aria-label={
+                        loginSession.prompt?.label ??
+                        t("providerPlugins.authorizationCode")
+                      }
+                      rows={2}
+                      value={loginCode}
+                      onChange={(event) => setLoginCode(event.target.value)}
+                      placeholder={
+                        loginSession.prompt?.placeholder ??
+                        t("providerPlugins.authorizationCode")
+                      }
+                    />
+                  </label>
+                ) : (
                   <p role="status" className="text-xs text-fg-2">
                     {t("providerPlugins.waitingForLogin")}
                   </p>
-                ) : (
-                  <Textarea
-                    aria-label={t("providerPlugins.authorizationCode")}
-                    rows={2}
-                    value={loginCode}
-                    onChange={(event) => setLoginCode(event.target.value)}
-                    placeholder={t("providerPlugins.authorizationCode")}
-                  />
                 )}
-                {loginSession.method === "code" && (
+                {(loginSession.method === "code" || loginSession.prompt) && (
                   <Button
                     variant="neutral"
-                    disabled={loginBusy || !bindingPermissionsConfirmed}
+                    disabled={
+                      loginBusy ||
+                      !bindingPermissionsConfirmed ||
+                      (loginSession.prompt?.type === "select" && !loginCode)
+                    }
                     onClick={() => void finishLogin()}
                   >
                     {t("providerPlugins.finishLogin")}
@@ -2211,6 +2373,115 @@ export function ProviderPluginsPanel() {
             )}
           </div>
         )}
+        {selectedPlugin?.bundle.manifest.runtime?.package &&
+          outsideCalls !== null && (
+            <section
+              aria-label={t("providerPlugins.outsideCallsTitle")}
+              className="space-y-2 rounded-panel border border-border p-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-medium">
+                    {t("providerPlugins.outsideCallsTitle")}
+                  </h3>
+                  <p className="break-all text-xs text-fg-2">
+                    {t("providerPlugins.outsideCallsSource")}
+                    {" · "}
+                    {runtimeProvider?.name ?? runtimeProviderId}
+                    {" · "}
+                    {effectiveRuntimeAccountId}
+                    {" · "}
+                    {t("providerPlugins.outsideCallsWindow", {
+                      days: outsideCallsSinceDays,
+                    })}
+                  </p>
+                </div>
+              </div>
+              {outsideCalls.length === 0 ? (
+                <p role="status" className="text-xs text-fg-2">
+                  {t("providerPlugins.outsideCallsEmpty")}
+                </p>
+              ) : (
+                <div className="max-h-80 overflow-auto rounded border border-border">
+                  <table className="w-full min-w-[760px] text-left text-xs">
+                    <thead className="sticky top-0 bg-surface text-fg-2">
+                      <tr>
+                        <th className="px-2 py-1.5 font-medium">
+                          {t("providerPlugins.outsideCallsTime")}
+                        </th>
+                        <th className="px-2 py-1.5 font-medium">
+                          {t("providerPlugins.outsideCallsModel")}
+                        </th>
+                        <th className="px-2 py-1.5 text-right font-medium">
+                          {t("providerPlugins.outsideCallsInput")}
+                        </th>
+                        <th className="px-2 py-1.5 text-right font-medium">
+                          {t("providerPlugins.outsideCallsOutput")}
+                        </th>
+                        <th className="px-2 py-1.5 text-right font-medium">
+                          {t("providerPlugins.outsideCallsCache")}
+                        </th>
+                        <th className="px-2 py-1.5 text-right font-medium">
+                          {t("providerPlugins.outsideCallsCost")}
+                        </th>
+                        <th className="px-2 py-1.5 font-medium">
+                          {t("providerPlugins.outsideCallsSession")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {outsideCalls.map((call) => (
+                        <tr key={call.rid} className="border-t border-border">
+                          <td className="whitespace-nowrap px-2 py-1.5">
+                            {formatMagpieCallTime(
+                              call.timestamp,
+                              language || "en",
+                            )}
+                          </td>
+                          <td
+                            className="max-w-64 truncate px-2 py-1.5"
+                            title={call.model}
+                          >
+                            {call.model || "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                            {call.inputTokens.toLocaleString(language || "en")}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                            {call.outputTokens.toLocaleString(language || "en")}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                            <span
+                              title={t(
+                                "providerPlugins.outsideCallsCacheReadWrite",
+                              )}
+                            >
+                              {call.cacheReadTokens.toLocaleString(
+                                language || "en",
+                              )}
+                              {" / "}
+                              {call.cacheWriteTokens.toLocaleString(
+                                language || "en",
+                              )}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                            {formatMagpieCallCost(call.cost, language || "en")}
+                          </td>
+                          <td
+                            className="max-w-40 truncate px-2 py-1.5"
+                            title={call.session}
+                          >
+                            {call.session || "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         {output && (
           <pre
             aria-label={t("providerPlugins.result")}

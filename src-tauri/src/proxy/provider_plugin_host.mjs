@@ -826,6 +826,26 @@ function methodSchema(method) {
   };
 }
 
+function loginPrompt(value) {
+  if (!object(value)) return undefined;
+  const type = value.type === "select" ? "select" : "text";
+  const options = Array.isArray(value.options)
+    ? value.options.slice(0, 64).flatMap((option) => {
+        if (!object(option)) return [];
+        const label = text(option.label, 256);
+        const answer = text(option.value, 256);
+        return label && answer ? [{ label, value: answer }] : [];
+      })
+    : [];
+  if (type === "select" && !options.length) return undefined;
+  return {
+    type,
+    label: text(value.label ?? value.message, 512) || "Sign-in input",
+    placeholder: text(value.placeholder, 256),
+    ...(type === "select" ? { options } : {}),
+  };
+}
+
 function zodSchema(value, depth = 0) {
   if (!object(value) || depth > 12) return {};
   if (!value._zod && !value._def && typeof value.type === "string") {
@@ -1819,7 +1839,11 @@ function saved(context) {
 async function authorize(params, signal) {
   const context = contextFor(params);
   const { method, inputs } = getMethod(context, params, "oauth");
-  if (typeof method.authorize !== "function")
+  const authorizeHook =
+    typeof method.authorize === "function"
+      ? method.authorize
+      : context.registration.auth.authorize;
+  if (typeof authorizeHook !== "function")
     throw new Error("Provider plugin OAuth method has no authorize hook");
   const controller = new AbortController();
   const cancel = () => controller.abort();
@@ -1827,7 +1851,7 @@ async function authorize(params, signal) {
   let result;
   try {
     result = await inAccount(context, controller.signal, () =>
-      method.authorize(method.prompts?.length ? inputs : undefined, {
+      authorizeHook(method.prompts?.length ? inputs : undefined, {
         signal: controller.signal,
       }),
     );
@@ -1855,6 +1879,9 @@ async function authorize(params, signal) {
       typeof result.instructions === "string" ? result.instructions : "",
     method: result.method === "code" ? "code" : "auto",
     opened: result.opened === true,
+    ...(loginPrompt(result.prompt)
+      ? { prompt: loginPrompt(result.prompt) }
+      : {}),
   };
 }
 
@@ -1868,10 +1895,15 @@ async function callback(params, signal) {
   session.completing = true;
   const stop = () => session.controller.abort();
   signal.addEventListener("abort", stop, { once: true });
+  let keepSession = false;
   try {
     const { context, authorization, controller } = session;
     const code =
       authorization.method === "code" ? String(params.code ?? "") : undefined;
+    if (code !== undefined && Buffer.byteLength(code) > 8192)
+      throw new Error(
+        "Provider plugin sign-in response exceeds its size limit",
+      );
     const result = await inAccount(
       context,
       controller.signal,
@@ -1880,7 +1912,29 @@ async function callback(params, signal) {
     );
     assertActive(controller.signal);
     if (sessions.get(id) !== session) throw aborted();
-    if (result?.type !== "success")
+    if (result?.type === "prompt" || result?.type === "auth") {
+      const prompt =
+        result?.type === "prompt" ? loginPrompt(result.prompt) : undefined;
+      if (result?.type === "prompt" && !prompt)
+        throw new Error("Provider plugin returned an invalid sign-in prompt");
+      session.completing = false;
+      session.expires = Date.now() + 10 * 60 * 1000;
+      keepSession = true;
+      return {
+        ok: true,
+        pending: true,
+        session: id,
+        ...(prompt ? { prompt } : {}),
+        ...(typeof result.url === "string" ? { url: result.url } : {}),
+        ...(typeof result.instructions === "string"
+          ? { instructions: result.instructions }
+          : {}),
+        ...(result.method === "auto" || result.method === "code"
+          ? { method: result.method }
+          : {}),
+      };
+    }
+    if (result?.type !== "success" && result?.type !== "oauth")
       throw new Error(
         text(result?.error, 512) || "Provider plugin sign-in failed",
       );
@@ -1896,7 +1950,7 @@ async function callback(params, signal) {
     return saved(context);
   } finally {
     signal.removeEventListener("abort", stop);
-    sessions.delete(id);
+    if (!keepSession) sessions.delete(id);
   }
 }
 
