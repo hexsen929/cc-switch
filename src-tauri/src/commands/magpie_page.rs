@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use tauri::Manager;
 use tokio::sync::Mutex;
@@ -230,7 +230,7 @@ pub async fn magpie_page_call(
 }
 
 async fn read_magpie_page_data(
-    db: crate::database::Database,
+    db: Arc<crate::database::Database>,
     read: String,
     params: Value,
 ) -> Result<Value, String> {
@@ -368,7 +368,7 @@ fn read_usage_day(db: &crate::database::Database, params: &Value) -> Result<Valu
     let from_date = if from_param.is_empty() || from_param == date_text {
         date
     } else if from_param == "all" {
-        db.get_usage_first_date(None, None, None)
+        db.get_first_usage_date(None, None, None)
             .map_err(|error| error.to_string())?
             .and_then(|value| chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok())
             .unwrap_or(date)

@@ -1410,11 +1410,14 @@ async function magpieGatewayHook(params, signal, hookName) {
         ),
         hookSignal,
       );
-      results.push(
+      const resultEntry =
         result === undefined
-          ? { kind: module.kind, defined: false }
-          : { kind: module.kind, defined: true, value: clone(result) },
-      );
+          ? { defined: false }
+          : { defined: true, value: clone(result) };
+      if (hookName === "onResponse" && module.kind === "middleware") {
+        resultEntry.kind = module.kind;
+      }
+      results.push(resultEntry);
       if (hookName === "onResponse" && module.kind === "middleware") {
         if (result === undefined) {
           // Keep the response unchanged.

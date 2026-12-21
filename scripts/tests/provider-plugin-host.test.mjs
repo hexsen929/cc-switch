@@ -349,7 +349,7 @@ async function fixture(t) {
     onRequest(body, ctx) {
       ctx.state.called = "gateway-onRequest";
       if (body.model === "reject") ctx.reject(403, "blocked by fixture");
-      if (ctx.model === "rewrite-me") return { ...body, model: "rewritten" };
+      if (ctx.model === "rewrite-me") return { ...body, gatewaySeen: true };
       return undefined;
     },
     onProvider(body, ctx) {
@@ -389,7 +389,7 @@ async function fixture(t) {
       return { ...event, middlewareEvent: ctx.event };
     },
     onRequest(body, ctx) {
-      if (body.model === "rewritten") return { ...body, middlewareSeen: ctx.protocol };
+      if (body.gatewaySeen) return { ...body, middlewareSeen: ctx.protocol };
       return undefined;
     }
   }\n`,
@@ -711,7 +711,8 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   assert.equal(rewritten.action, "continue");
   assert.equal(typeof rewritten.requestId, "string");
   assert.deepEqual(rewritten.body, {
-    model: "rewritten",
+    model: "rewrite-me",
+    gatewaySeen: true,
     messages: [],
     middlewareSeen: "claude",
   });

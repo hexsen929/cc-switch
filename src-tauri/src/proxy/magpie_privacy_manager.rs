@@ -604,7 +604,7 @@ async fn privacy_model_weights_stamp(path: &Path) -> Result<String, String> {
     }
     let mut hasher = Sha256::new();
     let mut seen = HashSet::<PathBuf>::new();
-    let mut pending = vec![root];
+    let mut pending = vec![root.clone()];
     let mut count = 0usize;
     while let Some(path) = pending.pop() {
         let canonical = path.canonicalize().map_err(|_| {

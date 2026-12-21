@@ -792,7 +792,10 @@ impl RequestForwarder {
         }
         let language = crate::tray::tray_language();
         let placeholders = super::privacy_filter::Placeholders::for_language(&language);
-        let mut plugin_spans = std::collections::HashMap::new();
+        let mut plugin_spans: std::collections::HashMap<
+            String,
+            Vec<super::magpie_privacy_manager::PluginPrivacySpan>,
+        > = std::collections::HashMap::new();
         if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty()
             || !self.privacy_filter.magpie_model_plugin_id.trim().is_empty()
         {

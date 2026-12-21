@@ -570,7 +570,7 @@ fn parse_page_permissions(value: Option<&Value>) -> Result<Vec<String>, MagpieEx
     for (index, permission) in permissions.iter().enumerate() {
         let permission = permission
             .as_str()
-            .ok_or_else(|| invalid(format!("magpie.permissions[{index}]"), "must be a string"))?;
+            .ok_or_else(|| invalid(&format!("magpie.permissions[{index}]"), "must be a string"))?;
         if MAGPIE_PAGE_READS.contains(&permission)
             && !output.iter().any(|known| known == permission)
         {
