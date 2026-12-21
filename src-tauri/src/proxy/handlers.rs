@@ -282,7 +282,7 @@ struct MagpieGatewayRequestResult {
 async fn apply_magpie_gateway_request_hooks(
     state: &ProxyState,
     app_type: &AppType,
-    method: &http::Method,
+    _method: &http::Method,
     endpoint: &str,
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,

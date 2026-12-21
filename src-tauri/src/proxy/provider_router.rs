@@ -211,7 +211,7 @@ fn apply_magpie_order(providers: &mut [Provider], order: &[serde_json::Value]) -
     if seen.len() != providers.len() {
         return false;
     }
-    let old = providers.clone();
+    let old = providers.to_vec();
     for (slot, index) in indices.into_iter().enumerate() {
         providers[slot] = old[index].clone();
     }
