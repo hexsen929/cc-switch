@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "决策/分类模型 JSON（作为 decisionModels 单独传入）",
       "binaryLabel": "启动程序",
       "directoryLabel": "目录",
+      "aliasesLabel": "别名",
       "launchAgent": "启动 Agent",
       "nativeCommandLabel": "启动方式",
       "gatewayLaunchOption": "使用已配置的网关模型",

@@ -56,6 +56,9 @@ pub struct MagpieAgentDescriptor {
     pub dir: String,
     #[serde(default)]
     pub ua: Vec<String>,
+    /// Additional names Magpie recognizes for the same Agent descriptor.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     #[serde(default)]
     pub notice: String,
     #[serde(default)]
@@ -831,6 +834,22 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
     if agent.merge.len() > 32 || agent.merge.iter().any(|path| !valid_dotted_path(path)) {
         return Err("Magpie Agent merge paths are invalid".into());
     }
+    if agent.aliases.len() > 64 {
+        return Err("Magpie Agent aliases exceed their supported limit".into());
+    }
+    let mut aliases = BTreeSet::new();
+    for alias in &agent.aliases {
+        let normalized = alias.trim().to_ascii_lowercase();
+        if alias.trim() != alias
+            || normalized.is_empty()
+            || normalized.len() > 128
+            || alias.chars().any(char::is_control)
+            || normalized == agent.id.to_ascii_lowercase()
+            || !aliases.insert(normalized)
+        {
+            return Err("Magpie Agent aliases are invalid or duplicated".into());
+        }
+    }
     validate_launch_descriptor(agent)?;
     Ok(())
 }
@@ -906,7 +925,9 @@ fn find_agent(input: &MagpieAgentConnectInput) -> Result<DiscoveredAgent, String
             .parent()
             .ok_or_else(|| "Selected Magpie Agent package has no parent directory".to_owned())?;
         let found = read_agent_package(root, &package_dir)?;
-        if found.info.agent.id != input.agent_id || found.info.package_name != input.package_name {
+        if !agent_identifier_matches(&found.info.agent, &input.agent_id)
+            || found.info.package_name != input.package_name
+        {
             return Err("Selected Magpie Agent descriptor changed after discovery".into());
         }
         return Ok(found);
@@ -943,7 +964,7 @@ fn find_agent(input: &MagpieAgentConnectInput) -> Result<DiscoveredAgent, String
                         return Err("Magpie plugin directory contains too many packages".into());
                     }
                     if let Ok(found) = read_agent_package(&root, &scoped.path()) {
-                        if found.info.agent.id == input.agent_id
+                        if agent_identifier_matches(&found.info.agent, &input.agent_id)
                             && found.info.package_name == input.package_name
                         {
                             matches.push(found);
@@ -957,7 +978,7 @@ fn find_agent(input: &MagpieAgentConnectInput) -> Result<DiscoveredAgent, String
                 return Err("Magpie plugin directory contains too many packages".into());
             }
             if let Ok(found) = read_agent_package(&root, &entry.path()) {
-                if found.info.agent.id == input.agent_id
+                if agent_identifier_matches(&found.info.agent, &input.agent_id)
                     && found.info.package_name == input.package_name
                 {
                     matches.push(found);
@@ -970,6 +991,16 @@ fn find_agent(input: &MagpieAgentConnectInput) -> Result<DiscoveredAgent, String
         1 => Ok(matches.remove(0)),
         _ => Err("More than one installed package declares this Agent; remove the duplicate package first".into()),
     }
+}
+
+fn agent_identifier_matches(agent: &MagpieAgentDescriptor, requested: &str) -> bool {
+    let requested = requested.trim();
+    !requested.is_empty()
+        && (agent.id.eq_ignore_ascii_case(requested)
+            || agent
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(requested)))
 }
 
 fn invoke_optional_own(source: &str, input: &Value) -> Result<Vec<Value>, String> {
@@ -1985,6 +2016,7 @@ mod jsonc_tests {
             bin: String::new(),
             dir: String::new(),
             ua: Vec::new(),
+            aliases: Vec::new(),
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2032,6 +2064,7 @@ mod agent_launch_tests {
             bin: String::new(),
             dir: String::new(),
             ua: Vec::new(),
+            aliases: Vec::new(),
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2065,12 +2098,12 @@ mod agent_launch_tests {
         std::fs::write(
             package.join("fixture.agent.js"),
             format!(
-                "export const agent = {{ id: 'fixture', name: 'Fixture Agent', config: {config:?}, format: 'json', model: 'model', prefix: 'magpie/', bin: 'fixture-agent', launch: {{ env: {{ API_KEY: '{{key}}', BASE_URL: '{{v1}}' }}, model: '--model', args: {{ '--settings': '{{config}}' }}, plain: ['remote-control'] }} }};\nexport function connect() {{ return {{}}; }}"
+                "export const agent = {{ id: 'fixture', name: 'Fixture Agent', aliases: ['gemini-agent'], config: {config:?}, format: 'json', model: 'model', prefix: 'magpie/', bin: 'fixture-agent', launch: {{ env: {{ API_KEY: '{{key}}', BASE_URL: '{{v1}}' }}, model: '--model', args: {{ '--settings': '{{config}}' }}, plain: ['remote-control'] }} }};\nexport function connect() {{ return {{}}; }}"
             ),
         )
         .unwrap();
         let mut input = MagpieAgentConnectInput {
-            agent_id: "fixture".into(),
+            agent_id: "gemini-agent".into(),
             package_name: "fixture-agent".into(),
             plugins_root: package_root.path().to_string_lossy().into_owned(),
             package_root: String::new(),
@@ -2092,6 +2125,7 @@ mod agent_launch_tests {
 
         assert!(launch_plan(&input).unwrap_err().contains("Apply"));
         let preview = preview(&input).unwrap();
+        assert_eq!(preview.agent_id, "fixture");
         let receipt = apply(&input, &preview.plan_token).unwrap();
         let plan = launch_plan(&input).unwrap();
         assert_eq!(plan.program, "fixture-agent");
@@ -2147,6 +2181,7 @@ mod agent_launch_tests {
             bin: "fixture".into(),
             dir: String::new(),
             ua: Vec::new(),
+            aliases: Vec::new(),
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2157,6 +2192,33 @@ mod agent_launch_tests {
                 plain: Vec::new(),
             }),
         };
+        assert!(validate_descriptor(&descriptor).is_err());
+    }
+
+    #[test]
+    fn agent_aliases_resolve_case_insensitively_and_reject_duplicates() {
+        let mut descriptor = MagpieAgentDescriptor {
+            id: "gemini-cli".into(),
+            name: "Gemini CLI".into(),
+            config: "~/.config/gemini/settings.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: vec!["gemini".into()],
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        };
+        assert!(validate_descriptor(&descriptor).is_ok());
+        assert!(agent_identifier_matches(&descriptor, "GEMINI"));
+        assert!(agent_identifier_matches(&descriptor, "gemini-cli"));
+        assert!(!agent_identifier_matches(&descriptor, "other"));
+
+        descriptor.aliases.push("GEMINI".into());
         assert!(validate_descriptor(&descriptor).is_err());
     }
 }

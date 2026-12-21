@@ -374,7 +374,8 @@ export function MagpieAgentPanel() {
       {selected &&
         (selected.agent.bin ||
           selected.agent.dir ||
-          selected.agent.ua.length > 0) && (
+          selected.agent.ua.length > 0 ||
+          selected.agent.aliases.length > 0) && (
           <p className="break-words text-[11px] text-fg-3">
             {selected.agent.bin &&
               `${t("proxy.magpieAgent.binaryLabel")}: ${selected.agent.bin}`}
@@ -382,6 +383,8 @@ export function MagpieAgentPanel() {
               ` · ${t("proxy.magpieAgent.directoryLabel")}: ${selected.agent.dir}`}
             {selected.agent.ua.length > 0 &&
               ` · UA: ${selected.agent.ua.join(", ")}`}
+            {selected.agent.aliases.length > 0 &&
+              ` · ${t("proxy.magpieAgent.aliasesLabel")}: ${selected.agent.aliases.join(", ")}`}
           </p>
         )}
       {selected?.agent.notice && (

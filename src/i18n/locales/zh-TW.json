@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "決策／分類模型 JSON（另以 decisionModels 傳入）",
       "binaryLabel": "執行程式",
       "directoryLabel": "目錄",
+      "aliasesLabel": "別名",
       "launchAgent": "啟動 Agent",
       "nativeCommandLabel": "啟動方式",
       "gatewayLaunchOption": "使用已設定的閘道模型",

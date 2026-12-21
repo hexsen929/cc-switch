@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "판정/분류 모델 JSON (decisionModels로 별도 전달)",
       "binaryLabel": "실행 파일",
       "directoryLabel": "디렉터리",
+      "aliasesLabel": "별칭",
       "launchAgent": "Agent 실행",
       "nativeCommandLabel": "실행 방식",
       "gatewayLaunchOption": "설정된 게이트웨이 모델 사용",

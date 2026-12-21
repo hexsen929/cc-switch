@@ -10,6 +10,7 @@ export interface MagpieAgentDescriptor {
   bin: string;
   dir: string;
   ua: string[];
+  aliases: string[];
   notice: string;
   merge: string[];
   base: string;

@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "JSON-Liste für Entscheidungs-/Klassifizierungsmodelle (separat als decisionModels übergeben)",
       "binaryLabel": "Programm",
       "directoryLabel": "Verzeichnis",
+      "aliasesLabel": "Aliase",
       "launchAgent": "Agent starten",
       "nativeCommandLabel": "Startmodus",
       "gatewayLaunchOption": "Konfiguriertes Gateway-Modell verwenden",

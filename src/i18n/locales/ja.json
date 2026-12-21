@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "判定/分類モデルの JSON（decisionModels として別に渡します）",
       "binaryLabel": "実行ファイル",
       "directoryLabel": "ディレクトリ",
+      "aliasesLabel": "別名",
       "launchAgent": "Agent を起動",
       "nativeCommandLabel": "起動方法",
       "gatewayLaunchOption": "設定済みのゲートウェイモデルを使用",

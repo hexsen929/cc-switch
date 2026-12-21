@@ -4693,6 +4693,7 @@
       "decisionModelListLabel": "JSON моделей принятия решений/классификации (передаются отдельно как decisionModels)",
       "binaryLabel": "Программа",
       "directoryLabel": "Каталог",
+      "aliasesLabel": "Псевдонимы",
       "launchAgent": "Запустить Agent",
       "nativeCommandLabel": "Режим запуска",
       "gatewayLaunchOption": "Использовать настроенную модель шлюза",

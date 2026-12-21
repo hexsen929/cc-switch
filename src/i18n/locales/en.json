@@ -4695,6 +4695,7 @@
       "decisionModelListLabel": "Decision/classifier model list JSON (passed separately as decisionModels)",
       "binaryLabel": "Binary",
       "directoryLabel": "Directory",
+      "aliasesLabel": "Aliases",
       "launchAgent": "Launch Agent",
       "nativeCommandLabel": "Launch mode",
       "gatewayLaunchOption": "Use the configured gateway model",

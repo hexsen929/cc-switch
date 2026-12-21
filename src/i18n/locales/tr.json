@@ -4608,6 +4608,7 @@
       "decisionModelListLabel": "Karar/sınıflandırma modeli JSON'u (ayrı olarak decisionModels şeklinde gönderilir)",
       "binaryLabel": "Program",
       "directoryLabel": "Dizin",
+      "aliasesLabel": "Takma adlar",
       "launchAgent": "Agent'ı başlat",
       "nativeCommandLabel": "Başlatma modu",
       "gatewayLaunchOption": "Yapılandırılmış ağ geçidi modelini kullan",
