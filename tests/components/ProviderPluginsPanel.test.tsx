@@ -159,6 +159,7 @@ beforeEach(() => {
         methods: [
           { type: "oauth", label: "Browser authorization", prompts: [] },
         ],
+        capabilities: ["login", "models", "transport", "quota"],
         accounts: [{ id: "account-1", authenticated: false }],
       },
     ],
@@ -251,9 +252,9 @@ describe("Provider plugin lifecycle UI", () => {
       }),
     );
     await screen.findByRole("combobox", { name: "Provider in plugin" });
-    expect(
-      screen.getByRole("combobox", { name: "Login method" }),
-    ).toHaveTextContent("Browser authorization");
+    expect(screen.getByTestId("provider-plugin-auth-method")).toHaveTextContent(
+      "Browser authorization",
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Start plugin sign-in" }),
     );

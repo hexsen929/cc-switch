@@ -1298,6 +1298,7 @@ export function ProviderPluginsPanel() {
             {authMethods.length > 0 && (
               <select
                 aria-label={t("providerPlugins.authMethod")}
+                data-testid="provider-plugin-auth-method"
                 disabled={loginBusy}
                 value={authMethod}
                 onChange={(event) => {

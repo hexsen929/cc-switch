@@ -115,7 +115,7 @@ describe("ProviderCard cached usage expansion", () => {
       expect.objectContaining({
         appId: "claude",
         isCurrent: true,
-        autoQueryInterval: 0,
+        autoQueryInterval: 5,
       }),
     );
   });

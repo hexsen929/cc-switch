@@ -74,10 +74,10 @@ export default async function fixture(input, options) {
             const location = new URL(typeof url === "string" ? url : url.url);
             if (location.pathname.endsWith("/upload")) {
               const uploaded = Buffer.from(init.body ?? "");
-              return new Response(`\${uploaded.length}:\${uploaded.subarray(0, 8).toString("utf8")}`, { status: 200 });
+              return new Response(\`\${uploaded.length}:\${uploaded.subarray(0, 8).toString("utf8")}\`, { status: 200 });
             }
             if (location.pathname.endsWith("/relative")) {
-              return new Response(`\${location.origin}\${location.pathname}\${location.search}`, { status: 200 });
+              return new Response(\`\${location.origin}\${location.pathname}\${location.search}\`, { status: 200 });
             }
             if (location.pathname.endsWith("/hold")) {
               return new Response(new ReadableStream({
