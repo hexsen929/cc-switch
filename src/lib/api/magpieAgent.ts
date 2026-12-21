@@ -13,6 +13,12 @@ export interface MagpieAgentDescriptor {
   notice: string;
   merge: string[];
   base: string;
+  launch?: {
+    env: Record<string, string>;
+    model: string;
+    args: Record<string, string>;
+    plain: string[];
+  } | null;
 }
 
 export interface MagpieAgentPackage {
@@ -39,6 +45,8 @@ export interface MagpieAgentConnectInput {
   gateway: { url: string; v1: string; key: string };
   model: string;
   models: Array<{ id: string; name: string; [key: string]: unknown }>;
+  decisionModels: Array<{ id: string; name: string; [key: string]: unknown }>;
+  launchPlain?: string;
 }
 
 export interface MagpieAgentChange {
@@ -91,6 +99,8 @@ export const magpieAgentApi = {
       input,
       planToken,
     }),
+  launch: (input: MagpieAgentConnectInput) =>
+    invoke<void>("launch_magpie_agent", { input }),
   rollback: (receipt: MagpieAgentApplyReceipt) =>
     invoke<void>("rollback_magpie_agent_config", { receipt }),
 };

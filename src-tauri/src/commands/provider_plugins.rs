@@ -1,5 +1,5 @@
 use crate::{
-    app_config::{AppType, McpServer},
+    app_config::{AppType, McpApps, McpServer},
     provider::Provider,
     proxy::provider_plugins::{
         ProviderPluginBundle, ProviderPluginCapability, ProviderPluginError, ProviderPluginRegistry,
@@ -243,10 +243,11 @@ pub async fn set_plugin_tools_mcp_for_app(
     if matches!(app_type, AppType::ClaudeDesktop | AppType::OpenClaw) {
         return Err("This client does not support managed MCP servers".into());
     }
-    let existing = crate::services::mcp::McpService::get_all_servers(state.inner())
-        .map_err(|error| error.to_string())?
-        .get("cc-switch-magpie-plugin-tools")
-        .cloned();
+    let servers = crate::services::mcp::McpService::get_all_servers(state.inner())
+        .map_err(|error| error.to_string())?;
+    let managed_id = plugin_tools_mcp_id(&app_type);
+    let existing = servers.get(&managed_id).cloned();
+    let legacy = servers.get("cc-switch-magpie-plugin-tools").cloned();
     if enabled {
         let registry = state
             .db
@@ -271,11 +272,8 @@ pub async fn set_plugin_tools_mcp_for_app(
                 "Install and enable a Magpie/OpenCode package that provides tools first".into(),
             );
         }
-    } else if existing.is_none() {
-        return Ok(());
     }
-    let previous_server = existing.as_ref().map(|server| server.server.clone());
-    let server_config = if enabled {
+    if enabled {
         let status = state.proxy_service.get_status().await?;
         let (address, port) = if status.running {
             (status.address, status.port)
@@ -295,34 +293,52 @@ pub async fn set_plugin_tools_mcp_for_app(
             Ok(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
             _ => address,
         };
-        serde_json::json!({
+        let server_config = serde_json::json!({
             "type": "http",
-            "url": format!("http://{host}:{port}/mcp/cc-switch/plugin-tools")
-        })
-    } else if let Some(server) = previous_server {
-        server
-    } else {
-        return Ok(());
-    };
-    let mut apps = existing
-        .as_ref()
-        .map(|server| server.apps.clone())
-        .unwrap_or_default();
-    apps.set_enabled_for(&app_type, enabled);
-    crate::services::mcp::McpService::upsert_server(
-        state.inner(),
-        McpServer {
-            id: "cc-switch-magpie-plugin-tools".into(),
-            name: "CC Switch Magpie Plugin Tools".into(),
+            "url": format!("http://{host}:{port}/mcp/cc-switch/plugin-tools/{}", app_type.as_str())
+        });
+        let apps = McpApps::only(&app_type);
+        crate::services::mcp::McpService::upsert_server(
+            state.inner(),
+            McpServer {
+            id: managed_id.clone(),
+            name: format!("CC Switch Magpie Plugin Tools ({})", app_type.as_str()),
             server: server_config,
             apps,
             description: Some("Tools exported by enabled Magpie/OpenCode plugins".into()),
             homepage: None,
             docs: Some("https://github.com/hexsen929/cc-switch/blob/feat/magpie-inspired/docs/provider-plugin-rpc-api.md".into()),
             tags: vec!["plugin-tools".into(), "magpie".into()],
-        },
-    )
-    .map_err(|error| error.to_string())
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    } else if existing.is_some() {
+        crate::services::mcp::McpService::delete_server(state.inner(), &managed_id)
+            .map_err(|error| error.to_string())?;
+    }
+
+    // Older CC Switch versions used one MCP record for every app. Preserve
+    // its other app assignments while moving this app to its scoped URL.
+    if let Some(mut legacy) = legacy {
+        if legacy.apps.is_enabled_for(&app_type) {
+            legacy.apps.set_enabled_for(&app_type, false);
+            if legacy.apps.is_empty() {
+                crate::services::mcp::McpService::delete_server(
+                    state.inner(),
+                    "cc-switch-magpie-plugin-tools",
+                )
+                .map_err(|error| error.to_string())?;
+            } else {
+                crate::services::mcp::McpService::upsert_server(state.inner(), legacy)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plugin_tools_mcp_id(app: &AppType) -> String {
+    format!("cc-switch-magpie-plugin-tools-{}", app.as_str())
 }
 
 #[tauri::command]
@@ -732,6 +748,76 @@ pub async fn set_provider_plugin_enabled(
     Ok(registry)
 }
 
+/// Explicitly opt one authenticated Magpie/OpenCode account into or out of
+/// automatic daily check-ins. The scheduler revalidates this grant, runtime
+/// permission, provider capability and account before every vendor call.
+#[tauri::command]
+pub async fn set_provider_plugin_checkin_account(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    provider: String,
+    account: String,
+    enabled: bool,
+) -> Result<ProviderPluginRegistry, String> {
+    let mut registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get_mut(&id)
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin.granted_permissions.process_execution
+                && plugin
+                    .bundle
+                    .manifest
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| {
+                        runtime.package.is_some()
+                            && runtime.package.as_ref().is_some_and(|package| {
+                                package
+                                    .provider_id
+                                    .as_deref()
+                                    .is_none_or(|id| id == provider)
+                            })
+                    })
+        })
+        .ok_or_else(|| {
+            "Enabled Magpie Provider package with process permission not found".to_owned()
+        })?;
+    if provider.trim().is_empty()
+        || provider.len() > 128
+        || account.trim().is_empty()
+        || account.len() > 128
+    {
+        return Err("Magpie Provider account identifier is invalid".into());
+    }
+    let accounts = plugin
+        .scheduled_checkin_accounts
+        .entry(provider)
+        .or_default();
+    if enabled {
+        if accounts.len() >= 256 && !accounts.contains(&account) {
+            return Err("Too many Magpie accounts opted into automatic check-in".into());
+        }
+        accounts.insert(account);
+    } else {
+        accounts.remove(&account);
+        if accounts.is_empty() {
+            plugin
+                .scheduled_checkin_accounts
+                .retain(|_, accounts| !accounts.is_empty());
+        }
+    }
+    state
+        .db
+        .set_provider_plugin_registry(&registry)
+        .map_err(|error| error.to_string())?;
+    Ok(registry)
+}
+
 #[tauri::command]
 pub async fn save_provider_plugin_settings(
     state: tauri::State<'_, AppState>,
@@ -807,6 +893,7 @@ pub async fn save_provider_plugin_privacy_models(
         .ok_or_else(|| {
             "Enabled Magpie privacy plugin with process permission not found".to_owned()
         })?;
+    let previous_settings = plugin.settings_config.clone();
     let package = plugin
         .bundle
         .manifest
@@ -827,14 +914,19 @@ pub async fn save_provider_plugin_privacy_models(
     let mut settings = plugin.settings_config.clone();
     settings["models"] = models;
     registry
-        .set_settings(&id, settings)
+        .set_settings(&id, settings.clone())
         .map_err(|error| error.to_string())?;
     state
         .db
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
     crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
-    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
+    crate::proxy::magpie_privacy_manager::invalidate_changed_plugin_model_processes(
+        &id,
+        &previous_settings,
+        &settings,
+    )
+    .await;
     if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
     {
         crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
@@ -1046,16 +1138,6 @@ pub async fn invoke_provider_plugin_hook(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let gateway_provider = input
-        .get("provider")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let gateway_account = input
-        .get("account")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
     let result = invoke_plugin_lifecycle(plugin.clone(), capability, input).await?;
     if package_runtime && capability == ProviderPluginCapability::Login {
         if let Some((app_type, mut provider)) = selected_provider.clone() {
@@ -1073,29 +1155,6 @@ pub async fn invoke_provider_plugin_hook(
                 .db
                 .save_provider(&app_type, &provider)
                 .map_err(|error| error.to_string())?;
-        }
-        if plugin.granted_permissions.gateway_hooks && operation == "logout" {
-            if let Some((_, provider)) = selected_provider.as_ref() {
-                let host =
-                    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
-                        .host_for(&id, &plugin)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                let event = serde_json::json!({
-                    "provider": if gateway_provider.is_empty() { provider.id.clone() } else { gateway_provider },
-                    "account": if gateway_account.is_empty() { provider.id.clone() } else { gateway_account },
-                    "providerName": provider.name,
-                    "state": "signed-out",
-                });
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    host.call(
-                        "plugin.gateway.onSignIn",
-                        serde_json::json!({"event":event}),
-                    ),
-                )
-                .await;
-            }
         }
     }
     Ok(result)
@@ -1116,6 +1175,7 @@ async fn invoke_plugin_lifecycle(
                     Some("logout") => "provider.logout",
                     Some("refresh") => "provider.refresh",
                     Some("checkin") => "provider.checkin",
+                    Some("calls") => "provider.calls",
                     Some("keepAlive") => "provider.keepAlive",
                     Some("cancel") => "provider.cancel",
                     _ => "provider.authorize",
@@ -1708,6 +1768,24 @@ mod magpie_provider_option_tests {
         assert!(
             normalize_runtime_provider_options(&info, "example", json!({"freeOnly": "true"}))
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod magpie_plugin_tools_mcp_tests {
+    use super::plugin_tools_mcp_id;
+    use crate::app_config::AppType;
+
+    #[test]
+    fn managed_plugin_tools_servers_have_one_id_per_canonical_client() {
+        assert_eq!(
+            plugin_tools_mcp_id(&AppType::Codex),
+            "cc-switch-magpie-plugin-tools-codex"
+        );
+        assert_ne!(
+            plugin_tools_mcp_id(&AppType::Claude),
+            plugin_tools_mcp_id(&AppType::Codex)
         );
     }
 }

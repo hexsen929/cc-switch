@@ -3,6 +3,7 @@ import {
   magpieGatewayChainTimeout,
   magpieGatewayHookTimeout,
   magpieMiddlewareHookTimeout,
+  normalizeMagpieSignInEvent,
 } from "../../src-tauri/src/proxy/magpie_gateway_contract.mjs";
 
 describe("Magpie gateway hook contract", () => {
@@ -90,5 +91,49 @@ describe("Magpie gateway hook contract", () => {
     expect(magpieMiddlewareHookTimeout("onRequest")).toBe(15_000);
     expect(magpieMiddlewareHookTimeout("onResponse")).toBe(5000);
     expect(magpieMiddlewareHookTimeout("onEvent")).toBe(1000);
+  });
+
+  it("keeps sign-in notifications to the documented account fields", () => {
+    expect(
+      normalizeMagpieSignInEvent({
+        provider: "codex",
+        providerName: "Codex",
+        account: "person@example.test",
+        state: "ending",
+        endsAt: "2030-06-01T12:30:00Z",
+        token: "must not reach a hook",
+        error: "must not reach a hook",
+      }),
+    ).toEqual({
+      provider: "codex",
+      providerName: "Codex",
+      account: "person@example.test",
+      state: "ending",
+      endsAt: "2030-06-01T12:30:00.000Z",
+    });
+  });
+
+  it.each([
+    [null],
+    [[]],
+    [
+      {
+        provider: "codex",
+        providerName: "Codex",
+        account: "a",
+        state: "active",
+      },
+    ],
+    [
+      {
+        provider: "codex",
+        providerName: "Codex",
+        account: "a",
+        state: "signed-out",
+        endsAt: "later",
+      },
+    ],
+  ])("rejects invalid sign-in event data %#", (event) => {
+    expect(normalizeMagpieSignInEvent(event)).toBeNull();
   });
 });

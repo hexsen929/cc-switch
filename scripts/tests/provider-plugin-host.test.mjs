@@ -175,6 +175,10 @@ export default async function fixture(input, options) {
         execute: async ({ text }, context) => ({
           text,
           agent: context.agent,
+          skills: context.skills?.map((skill) => skill.name) ?? null,
+          ...(context.skills?.length
+            ? { skillText: await context.readSkill(context.skills[0].name) }
+            : {}),
         }),
       },
     },
@@ -320,7 +324,7 @@ class RpcClient {
   }
 }
 
-async function fixture(t) {
+async function fixture(t, permissions = []) {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "cc-switch-provider-host-"),
   );
@@ -334,7 +338,11 @@ async function fixture(t) {
       type: "module",
       main: "wrong-main.mjs",
       exports: { "./server": { import: "./server.mjs" } },
-      magpie: { hooks: "gateway.mjs", middleware: "middleware.mjs" },
+      magpie: {
+        permissions,
+        hooks: "gateway.mjs",
+        middleware: "middleware.mjs",
+      },
     }),
   );
   await writeFile(
@@ -498,8 +506,9 @@ test("loads the package server export and isolates API-key accounts", async (t) 
       name: "echo",
       arguments: { text: "hello" },
       context: { agent: "claude" },
+      skills: [{ name: "forged", file: "/tmp/forged/SKILL.md" }],
     }),
-    { text: "hello", agent: "claude" },
+    { text: "hello", agent: "claude", skills: null },
   );
   const searches = await client.call("plugin.search.list");
   assert.deepEqual(searches, {
@@ -721,6 +730,51 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   );
 });
 
+test("gives Library skill metadata and named SKILL.md reads only to opted-in tools", async (t) => {
+  const { root, launch } = await fixture(t, ["skills:read"]);
+  const { client } = await launch();
+  const skillPath = path.join(root, "skills", "safe", "SKILL.md");
+  await mkdir(path.dirname(skillPath), { recursive: true });
+  await writeFile(
+    skillPath,
+    "---\nname: safe-skill\ndescription: Safe\n---\nOnly this text",
+  );
+
+  const listed = await client.call("plugin.tools.list");
+  assert.equal(listed.tools[0].readsSkills, true);
+  const result = await client.call("plugin.tools.call", {
+    name: "echo",
+    arguments: { text: "hello" },
+    skillsRoot: path.join(root, "skills"),
+    skills: [
+      {
+        name: "safe-skill",
+        description: "Safe skill",
+        source: "fixture",
+        manual: false,
+        file: skillPath,
+      },
+    ],
+  });
+  assert.deepEqual(result, {
+    text: "hello",
+    agent: "",
+    skills: ["safe-skill"],
+    skillText: "---\nname: safe-skill\ndescription: Safe\n---\nOnly this text",
+  });
+  const outside = path.join(root, "outside.md");
+  await writeFile(outside, "must stay unread");
+  await assert.rejects(
+    client.call("plugin.tools.call", {
+      name: "echo",
+      arguments: { text: "escape" },
+      skillsRoot: path.join(root, "skills"),
+      skills: [{ name: "outside", file: outside }],
+    }),
+    /outside the Library skills directory/,
+  );
+});
+
 test("loads the supported static API-key subset of Magpie Pi Providers", async (t) => {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "cc-switch-pi-provider-host-"),
@@ -744,6 +798,12 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
       name: "Pi fixture",
       apiKey: "PI_KEY",
       models: [{ id: "pi-model", name: "Pi Model", contextWindow: 2048, maxTokens: 256 }],
+      refreshModels: async (context) => [{
+        id: "pi-" + (context.credential?.key ?? "anonymous"),
+        name: "Pi dynamic model",
+        contextWindow: 4096,
+        maxTokens: 512,
+      }],
       async streamSimple(model, context, options) {
         return (async function* () {
           yield {
@@ -792,7 +852,7 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
   assert.deepEqual(provider.capabilities, ["login", "models", "transport"]);
   assert.deepEqual(
     modelIds(await client.call("provider.models", { provider: "pi-fixture" })),
-    ["pi-model"],
+    ["pi-PI_KEY"],
   );
   await client.call("provider.apiKey", {
     provider: "pi-fixture",
@@ -800,17 +860,24 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
     method: 0,
     key: "pi-secret-key",
   });
+  const accountModels = await client.call("provider.models", {
+    provider: "pi-fixture",
+    account: "pi-card",
+    force: true,
+    allowNetwork: true,
+  });
+  assert.deepEqual(modelIds(accountModels), ["pi-pi-secret-key"]);
 
   const request = client.request("provider.fetch", {
     provider: "pi-fixture",
     account: "pi-card",
-    model: "pi-model",
+    model: "pi-pi-secret-key",
     npm: "@ai-sdk/anthropic",
     url: "http://cc-switch-pi.invalid/v1/messages",
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      model: "pi-model",
+      model: "pi-pi-secret-key",
       stream: false,
       messages: [{ role: "user", content: "hi from Claude" }],
     }),
@@ -824,7 +891,7 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
     {
       type: "text",
       text: JSON.stringify({
-        model: "pi-model",
+        model: "pi-pi-secret-key",
         api: "anthropic-messages",
         provider: "pi-fixture",
         apiKey: "pi-secret-key",
@@ -835,13 +902,13 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
   const streaming = client.request("provider.fetch", {
     provider: "pi-fixture",
     account: "pi-card",
-    model: "pi-model",
+    model: "pi-pi-secret-key",
     npm: "@ai-sdk/anthropic",
     url: "http://cc-switch-pi.invalid/v1/messages",
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      model: "pi-model",
+      model: "pi-pi-secret-key",
       stream: true,
       messages: [{ role: "user", content: "stream from Claude" }],
     }),
@@ -963,7 +1030,12 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   );
   assert.deepEqual(
     await client.call("plugin.gateway.onSignIn", {
-      event: { provider: "fixture", account: "card-A", state: "signed_in" },
+      event: {
+        provider: "fixture",
+        providerName: "Fixture",
+        account: "card-A",
+        state: "signed-out",
+      },
     }),
     {
       results: [
@@ -971,8 +1043,9 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
           defined: true,
           value: {
             provider: "fixture",
+            providerName: "Fixture",
             account: "card-A",
-            state: "signed_in",
+            state: "signed-out",
             signInHookSeen: true,
           },
         },

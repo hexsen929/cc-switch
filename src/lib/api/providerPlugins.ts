@@ -63,6 +63,7 @@ export interface InstalledProviderPlugin {
   };
   contentSha256: string;
   settingsConfig: Record<string, unknown>;
+  scheduledCheckinAccounts?: Record<string, string[]>;
   previousBundle?: ProviderPluginBundle | null;
   previousVersion?: string | null;
 }
@@ -221,6 +222,18 @@ export const providerPluginsApi = {
   setEnabled: (id: string, enabled: boolean) =>
     invoke<ProviderPluginRegistry>("set_provider_plugin_enabled", {
       id,
+      enabled,
+    }),
+  setScheduledCheckinAccount: (
+    id: string,
+    provider: string,
+    account: string,
+    enabled: boolean,
+  ) =>
+    invoke<ProviderPluginRegistry>("set_provider_plugin_checkin_account", {
+      id,
+      provider,
+      account,
       enabled,
     }),
   saveSettings: (id: string, settings: unknown) =>

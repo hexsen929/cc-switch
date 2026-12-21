@@ -194,6 +194,11 @@ pub struct InstalledProviderPlugin {
     /// boundary and kept separate from Provider account credentials.
     #[serde(default = "empty_plugin_settings")]
     pub settings_config: serde_json::Value,
+    /// Account IDs explicitly opted into Magpie-compatible automatic daily
+    /// check-ins. Empty by default so installing/enabling a package never
+    /// starts vendor actions until the user opts in per account.
+    #[serde(default)]
+    pub scheduled_checkin_accounts: BTreeMap<String, BTreeSet<String>>,
     /// SHA-256 of canonical serialized bundle bytes at installation time.
     pub content_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -744,6 +749,7 @@ impl ProviderPluginRegistry {
                 enabled,
                 granted_permissions: ProviderPluginPermissions::default(),
                 settings_config: serde_json::json!({}),
+                scheduled_checkin_accounts: BTreeMap::new(),
                 content_sha256,
                 previous_bundle: None,
             },
@@ -805,6 +811,7 @@ impl ProviderPluginRegistry {
                 enabled,
                 granted_permissions,
                 settings_config,
+                scheduled_checkin_accounts: old.scheduled_checkin_accounts.clone(),
                 content_sha256,
                 previous_bundle,
             },
@@ -869,6 +876,7 @@ impl ProviderPluginRegistry {
             enabled: current.enabled,
             granted_permissions,
             settings_config: current.settings_config.clone(),
+            scheduled_checkin_accounts: current.scheduled_checkin_accounts.clone(),
         };
         self.plugins.insert(id.to_owned(), restored);
         Ok(())
@@ -1144,6 +1152,52 @@ mod tests {
                 quota: None,
             },
         }
+    }
+
+    #[test]
+    fn scheduled_checkin_opt_ins_default_off_and_survive_updates() {
+        let mut registry = ProviderPluginRegistry::default();
+        registry
+            .install(
+                package(
+                    "example-provider",
+                    "1.0.0",
+                    &[ProviderPluginCapability::Login],
+                ),
+                true,
+            )
+            .unwrap();
+        assert!(registry.plugins["example-provider"]
+            .scheduled_checkin_accounts
+            .is_empty());
+
+        registry
+            .plugins
+            .get_mut("example-provider")
+            .unwrap()
+            .scheduled_checkin_accounts
+            .entry("provider-a".into())
+            .or_default()
+            .insert("account-a".into());
+        registry
+            .update(package(
+                "example-provider",
+                "1.1.0",
+                &[ProviderPluginCapability::Login],
+            ))
+            .unwrap();
+        assert_eq!(
+            registry.plugins["example-provider"].scheduled_checkin_accounts["provider-a"],
+            BTreeSet::from(["account-a".to_owned()])
+        );
+
+        let mut stored = serde_json::to_value(&registry.plugins["example-provider"]).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("scheduledCheckinAccounts");
+        let old: InstalledProviderPlugin = serde_json::from_value(stored).unwrap();
+        assert!(old.scheduled_checkin_accounts.is_empty());
     }
 
     #[test]

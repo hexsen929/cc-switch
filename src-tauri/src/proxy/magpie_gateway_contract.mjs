@@ -68,6 +68,39 @@ export function magpieGatewayHookTimeout(options) {
   return Math.min(30_000, Math.max(100, requested));
 }
 
+/**
+ * Keep Magpie's sign-in notification payload to its documented, non-secret
+ * account fields. `account` is the label shown in the provider list. The
+ * event deliberately has no credential, response, or error detail fields.
+ */
+export function normalizeMagpieSignInEvent(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const boundedText = (field, limit) => {
+    if (typeof field !== "string") return "";
+    const normalized = field.trim();
+    return normalized && normalized.length <= limit ? normalized : "";
+  };
+  const provider = boundedText(value.provider, 128);
+  const providerName = boundedText(value.providerName, 200);
+  const account = boundedText(value.account, 256);
+  const state = value.state;
+  if (
+    !provider ||
+    !providerName ||
+    !account ||
+    (state !== "signed-out" && state !== "ending")
+  ) {
+    return null;
+  }
+  const event = { provider, providerName, account, state };
+  if (typeof value.endsAt === "string" && value.endsAt.trim()) {
+    const time = Date.parse(value.endsAt);
+    if (!Number.isFinite(time)) return null;
+    event.endsAt = new Date(time).toISOString();
+  }
+  return event;
+}
+
 /** Magpie's aggregate budget for a sequential chain of gateway hooks. */
 export function magpieGatewayChainTimeout(timeouts) {
   const values = timeouts.filter(

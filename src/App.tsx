@@ -13,7 +13,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { invoke } from "@tauri-apps/api/core";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLink,
   KeyRound,
@@ -82,6 +82,8 @@ import {
   APP_STORAGE_KEY,
   appPageBelongsTo,
   isAppPage,
+  magpiePagePluginId,
+  magpiePageView,
   readStoredView,
   sharedFeatureAppOf,
   storeView,
@@ -117,6 +119,8 @@ import {
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
 import { proxyApi } from "@/lib/api/proxy";
+import { magpiePackageHtmlApi } from "@/lib/api/magpiePackageHtml";
+import { MagpiePageHost } from "@/components/proxy/MagpiePageHost";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
@@ -253,6 +257,13 @@ function App() {
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
   const [currentView, setCurrentView] = useState<View>(readStoredView);
+  const { data: magpiePagePlugins = [], isFetched: magpiePagePluginsFetched } =
+    useQuery({
+      queryKey: ["magpiePreparedPagePlugins"],
+      queryFn: () => magpiePackageHtmlApi.preparedPagePlugins(),
+      staleTime: 0,
+      refetchOnWindowFocus: true,
+    });
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
@@ -312,6 +323,30 @@ function App() {
   useEffect(() => {
     storeView(currentView);
   }, [currentView]);
+
+  useEffect(() => {
+    const refresh = () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["magpiePreparedPagePlugins"],
+      });
+    };
+    window.addEventListener("magpie-page-plugins-changed", refresh);
+    return () =>
+      window.removeEventListener("magpie-page-plugins-changed", refresh);
+  }, [queryClient]);
+
+  const currentMagpiePluginId = magpiePagePluginId(currentView);
+  useEffect(() => {
+    if (!magpiePagePluginsFetched || !currentMagpiePluginId) return;
+    if (
+      !magpiePagePlugins.some(
+        (plugin) =>
+          plugin.pluginId === currentMagpiePluginId && plugin.extensions.page,
+      )
+    ) {
+      setCurrentView("plugins");
+    }
+  }, [currentMagpiePluginId, magpiePagePlugins, magpiePagePluginsFetched]);
 
   const { data: settingsData } = useSettingsQuery();
   useCopilotVscodeSyncNotifications(settingsData?.copilotVscode);
@@ -1062,6 +1097,21 @@ function App() {
         appHas(sharedFeatureApp, "prompts") ? sharedFeatureApp : "claude",
       );
     }
+    setCurrentView(page);
+  };
+  const openMagpiePage = (pluginId: string) => {
+    if (managementBusyRef.current) return;
+    if (
+      !magpiePagePlugins.some(
+        (plugin) => plugin.pluginId === pluginId && plugin.extensions.page,
+      )
+    ) {
+      return;
+    }
+    const page = magpiePageView(pluginId);
+    if (currentViewRef.current === page) return;
+    if (confirmLeave(() => openMagpiePage(pluginId))) return;
+    closeProviderPanels();
     setCurrentView(page);
   };
   useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
@@ -1984,6 +2034,7 @@ function App() {
   };
 
   const renderContent = () => {
+    if (magpiePagePluginId(currentView)) return null;
     if (currentView === "settings") {
       return (
         <SettingsPage
@@ -2010,9 +2061,14 @@ function App() {
           settingsSection={settingsSection}
           onSelectApp={selectApp}
           onSelectPage={openPageFromNav}
+          magpiePagePlugins={magpiePagePlugins}
+          onSelectMagpiePage={openMagpiePage}
           onSelectSettingsSection={(section) => {
             setAppConfigScrollTarget(undefined);
             setSettingsSection(section);
+            if (magpiePagePluginId(currentViewRef.current)) {
+              setCurrentView("settings");
+            }
           }}
           onExitSettings={exitSettings}
           appsUpdateAvailable={
@@ -2056,10 +2112,16 @@ function App() {
                   ? "app"
                   : currentView
             }
-            className="flex min-h-0 flex-1 flex-col"
+            className={
+              currentMagpiePluginId ? "hidden" : "flex min-h-0 flex-1 flex-col"
+            }
           >
             <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
           </div>
+          <MagpiePageHost
+            plugins={magpiePagePlugins}
+            activePluginId={currentMagpiePluginId}
+          />
           <AutoUpdatePrompt />
         </main>
       </div>

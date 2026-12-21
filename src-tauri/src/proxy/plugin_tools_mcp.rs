@@ -12,7 +12,9 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::str::FromStr;
 
+use crate::app_config::AppType;
 use crate::mcp::gateway::{self, Rpc};
 use crate::proxy::gateway_auth::{is_loopback_ip, AuthedKey, PeerAddr};
 use crate::proxy::provider_plugins::{InstalledProviderPlugin, ProviderPluginCapability};
@@ -36,6 +38,7 @@ struct ExposedTool {
     exposed_name: String,
     description: String,
     input_schema: Value,
+    reads_skills: bool,
 }
 
 fn namespaced_name(plugin_id: &str, tool_name: &str) -> String {
@@ -76,6 +79,24 @@ fn key_can_list_plugin(auth: &AuthedKey, plugin_id: &str) -> bool {
     auth.app_allowed("plugin-tools") && auth.provider_allowed(plugin_id)
 }
 
+fn app_scope_for_path(path: &str) -> Result<Option<AppType>, ()> {
+    if path == MCP_PATH {
+        return Ok(None);
+    }
+    let suffix = path
+        .strip_prefix(MCP_PATH)
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or(())?;
+    if suffix.is_empty() || suffix.contains('/') {
+        return Err(());
+    }
+    let app = AppType::from_str(suffix).map_err(|_| ())?;
+    if matches!(app, AppType::ClaudeDesktop | AppType::OpenClaw) {
+        return Err(());
+    }
+    Ok(Some(app))
+}
+
 fn validate_tool_entry(plugin_id: &str, value: &Value) -> Option<ExposedTool> {
     let tool_name = value.get("name")?.as_str()?.trim();
     if tool_name.is_empty()
@@ -104,6 +125,10 @@ fn validate_tool_entry(plugin_id: &str, value: &Value) -> Option<ExposedTool> {
         exposed_name: namespaced_name(plugin_id, tool_name),
         description,
         input_schema: input_schema.clone(),
+        reads_skills: value
+            .get("readsSkills")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -221,6 +246,10 @@ pub async fn handle_get() -> Response {
 }
 
 pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Response {
+    let app_scope = match app_scope_for_path(request.uri().path()) {
+        Ok(app_scope) => app_scope,
+        Err(()) => return StatusCode::NOT_FOUND.into_response(),
+    };
     if request.headers().contains_key("origin") {
         return (
             StatusCode::FORBIDDEN,
@@ -285,9 +314,12 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
                 return gateway::error(id, -32602, "Tool arguments must be an object");
             }
             let allowed = plugin_tools(&state, auth.as_ref(), Some(plugin_id)).await;
-            if !allowed.iter().any(|tool| tool.plugin_tool_name == tool_name) {
+            let Some(allowed_tool) = allowed
+                .iter()
+                .find(|tool| tool.plugin_tool_name == tool_name)
+            else {
                 return gateway::error(id, -32602, "Unknown or unavailable plugin tool");
-            }
+            };
             let registry = match state.db.get_provider_plugin_registry() {
                 Ok(registry) => registry,
                 Err(_) => return gateway::error(id, -32603, "Plugin registry is unavailable"),
@@ -319,6 +351,26 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
             if let Some(context) = context {
                 rpc_params["context"] = context;
             }
+            // Library skills are device-local. Even a scoped LAN key can
+            // invoke tools, but it cannot use an app path to read this host's
+            // local Skill library.
+            if allowed_tool.reads_skills && loopback {
+                if let Some(app) = app_scope.as_ref() {
+                    match crate::services::skill::SkillService::plugin_tool_skills(
+                        state.db.as_ref(),
+                        app,
+                    ) {
+                        Ok((skills_root, skills)) => {
+                            rpc_params["skillsRoot"] = json!(skills_root);
+                            rpc_params["skills"] = serde_json::to_value(skills)
+                                .unwrap_or_else(|_| json!([]));
+                        }
+                        Err(error) => {
+                            rpc_params["skillsError"] = json!(error.to_string());
+                        }
+                    }
+                }
+            }
             match host.call("plugin.tools.call", rpc_params).await {
                 Ok(result) => gateway::success(id, tool_call_result(result)),
                 Err(_) => gateway::success(id, tool_call_result(json!({
@@ -333,8 +385,9 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::MCP_PATH;
     use super::{
-        is_runtime_tools_plugin, key_can_access_plugin_tool, namespaced_name,
+        app_scope_for_path, is_runtime_tools_plugin, key_can_access_plugin_tool, namespaced_name,
         split_namespaced_name, tool_call_result, validate_tool_entry,
     };
     use crate::proxy::gateway_auth::AuthedKey;
@@ -342,7 +395,7 @@ mod tests {
         InstalledProviderPlugin, ProviderPluginCapability, ProviderPluginPermissions,
     };
     use serde_json::json;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn namespaces_tool_names_without_ambiguity() {
@@ -353,6 +406,18 @@ mod tests {
         );
         assert_eq!(split_namespaced_name("missing-separator"), None);
         assert_eq!(split_namespaced_name("plugin::"), None);
+    }
+
+    #[test]
+    fn app_scope_paths_are_exact_and_reject_unsupported_clients() {
+        assert!(app_scope_for_path(MCP_PATH).unwrap().is_none());
+        assert_eq!(
+            app_scope_for_path("/mcp/cc-switch/plugin-tools/codex").unwrap(),
+            Some(crate::app_config::AppType::Codex)
+        );
+        assert!(app_scope_for_path("/mcp/cc-switch/plugin-tools/codex/extra").is_err());
+        assert!(app_scope_for_path("/mcp/cc-switch/plugin-tools/claude-desktop").is_err());
+        assert!(app_scope_for_path("/other").is_err());
     }
 
     #[test]
@@ -368,6 +433,16 @@ mod tests {
                 .exposed_name,
             "provider-one::search"
         );
+        let skills = validate_tool_entry(
+            "provider-one",
+            &json!({
+                "name":"skill-aware",
+                "inputSchema":{"type":"object","properties":{}},
+                "readsSkills":true
+            }),
+        )
+        .expect("valid tool");
+        assert!(skills.reads_skills);
         assert!(validate_tool_entry("provider-one", &json!({"name":"bad"})).is_none());
     }
 
@@ -419,6 +494,7 @@ mod tests {
                 ..Default::default()
             },
             settings_config: json!({}),
+            scheduled_checkin_accounts: BTreeMap::new(),
             previous_bundle: None,
             content_sha256: "hash".into(),
         };

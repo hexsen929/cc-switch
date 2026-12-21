@@ -139,26 +139,113 @@ export function validatePiProviderRegistration(id, config) {
     throw new Error(
       `Pi Provider ${id} does not export streamSimple; native Pi provider transport is not supported yet`,
     );
-  if (!Array.isArray(config.models) || !config.models.length)
+  const staticModels = Array.isArray(config.models)
+    ? config.models.filter((model) => !model?.type || model.type === "chat")
+    : [];
+  if (!staticModels.length && typeof config.refreshModels !== "function")
     throw new Error(
-      `Pi Provider ${id} must register a non-empty static model list; models added by session_start are not supported yet`,
+      `Pi Provider ${id} must register models or provide refreshModels; models added by session_start are not supported yet`,
     );
   if (config.oauth)
     throw new Error(
       `Pi Provider ${id} declares OAuth; Pi OAuth prompts and token refresh are not supported yet`,
     );
   if (
-    config.models.some(
+    staticModels.some(
       (model) => !model || typeof model.id !== "string" || !model.id.trim(),
     )
   )
     throw new Error(`Pi Provider ${id} contains a model without a valid id`);
   if (
-    new Set(config.models.map((model) => model.id)).size !==
-    config.models.length
+    new Set(staticModels.map((model) => model.id)).size !== staticModels.length
   )
     throw new Error(`Pi Provider ${id} contains duplicate model ids`);
-  return config.models;
+  return staticModels;
+}
+
+function checkedPiModels(providerId, candidate) {
+  if (!Array.isArray(candidate))
+    throw new Error(
+      `Pi Provider ${providerId} returned an invalid model catalog`,
+    );
+  if (candidate.length > 512)
+    throw new Error(`Pi Provider ${providerId} returned too many models`);
+  const models = candidate.filter(
+    (model) => !model?.type || model.type === "chat",
+  );
+  const ids = new Set();
+  for (const model of models) {
+    if (!model || typeof model.id !== "string" || !model.id.trim())
+      throw new Error(
+        `Pi Provider ${providerId} returned a model without an id`,
+      );
+    if (ids.has(model.id))
+      throw new Error(`Pi Provider ${providerId} returned duplicate model ids`);
+    ids.add(model.id);
+  }
+  return models;
+}
+
+export async function refreshPiProviderModels({
+  providerId,
+  config,
+  getAuth,
+  options = {},
+  getModels,
+  setModels,
+}) {
+  const current = getModels();
+  if (typeof config.refreshModels !== "function") return current;
+  const signal = options.signal;
+  if (signal?.aborted) return current;
+  const currentAuth = await getAuth?.();
+  const apiKey = currentAuth?.key ?? resolvePiConfiguredApiKey(config.apiKey);
+  let nextModels = current;
+  let published = false;
+  const publish = async (publication = {}) => {
+    if (signal?.aborted) return false;
+    if (publication.persist?.models !== undefined) {
+      nextModels = checkedPiModels(providerId, publication.persist.models);
+      published = true;
+    } else if (publication.persist === null) {
+      nextModels = [];
+      published = true;
+    }
+    publication.update?.();
+    return true;
+  };
+  const refreshed = await config.refreshModels({
+    credential: apiKey ? { type: "api_key", key: apiKey } : undefined,
+    stored: {
+      models: current.map((model) => ({
+        ...model,
+        provider: model.provider ?? providerId,
+      })),
+      checkedAt: Date.now(),
+    },
+    publish,
+    allowNetwork: options.allowNetwork !== false,
+    force: options.force === true,
+    signal: signal ?? new AbortController().signal,
+    ...(text(config.baseUrl ?? config.baseURL)
+      ? { baseUrl: text(config.baseUrl ?? config.baseURL) }
+      : {}),
+  });
+  if (signal?.aborted) return current;
+  if (refreshed !== undefined && !Array.isArray(refreshed))
+    throw new Error(
+      `Pi Provider ${providerId} returned an invalid model catalog`,
+    );
+  if (Array.isArray(refreshed)) {
+    nextModels = checkedPiModels(providerId, refreshed);
+    published = true;
+  }
+  if (published) setModels(nextModels);
+  return published ? nextModels : current;
+}
+
+function accountKey(account) {
+  return typeof account === "string" && account ? account : "__default__";
 }
 
 function text(value, fallback = "") {
@@ -803,7 +890,23 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
       "Pi package did not statically register a Provider; dynamic providers and Pi ModelRuntime are not supported yet",
     );
   return providers.map(({ id, config }) => {
-    const models = validatePiProviderRegistration(id, config);
+    const initialModels = validatePiProviderRegistration(id, config);
+    const accountModels = new Map();
+    const modelsFor = (account) =>
+      accountModels.get(accountKey(account)) ?? initialModels;
+    const refreshModels = (getAuth, options = {}) => {
+      const key = accountKey(options.account);
+      return refreshPiProviderModels({
+        providerId: id,
+        config,
+        getAuth,
+        options,
+        getModels: () => modelsFor(key),
+        setModels: (value) => {
+          accountModels.set(key, value);
+        },
+      });
+    };
     const auth = {
       provider: id,
       methods: [{ type: "api", label: "API key" }],
@@ -819,7 +922,8 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
           baseURL: "http://cc-switch-pi.invalid/v1",
           fetch: (_url, init) => {
             const body = JSON.parse(init.body);
-            const sourceModel = models.find(
+            const account = accountBridge.account?.(id) ?? id;
+            const sourceModel = modelsFor(account).find(
               (entry) => entry.id === body.model,
             ) ?? {
               id: body.model,
@@ -861,8 +965,8 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
           },
         };
       },
-      async models() {
-        return models;
+      async models(getAuth, _providerData, options = {}) {
+        return refreshModels(getAuth, options);
       },
     };
     return {
@@ -870,14 +974,18 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
         c.provider ??= {};
         c.provider[id] ??= {};
         c.provider[id].name ??= config.name ?? id;
-        c.provider[id].models ??= models.map((model) =>
+        c.provider[id].models ??= initialModels.map((model) =>
           normalizePiModel(id, config, model),
         );
         if (config.baseUrl || config.baseURL)
           c.provider[id].baseURL ??= config.baseUrl ?? config.baseURL;
       },
       auth,
-      provider: { id, models: async () => models },
+      provider: {
+        id,
+        models: async (_providerData, options = {}) =>
+          refreshModels(async () => options.auth, options),
+      },
     };
   });
 }

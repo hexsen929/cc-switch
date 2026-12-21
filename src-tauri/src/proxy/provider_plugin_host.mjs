@@ -2,8 +2,8 @@
 /**
  * CC Switch's OpenCode v1 and supported Magpie Pi Provider host for Node.js 20+ or Bun.
  *
- * Loads an already installed OpenCode v1 package or the supported static,
- * API-key Magpie Pi Provider subset. This implements the Provider/auth surface
+ * Loads an already installed OpenCode v1 package or the supported API-key
+ * Magpie Pi Provider subset with streamSimple and static/refreshModels catalogs. This implements the Provider/auth surface
  * and Magpie's optional refresh/usage extensions. It
  * does not implement OpenCode's session, tool, TUI, or workspace server, nor the
  * complete Magpie plugin API. Plugins which call Bun.* must run under Bun.
@@ -26,7 +26,9 @@ import {
   magpieGatewayChainTimeout,
   magpieGatewayHookTimeout,
   magpieMiddlewareHookTimeout,
+  normalizeMagpieSignInEvent,
 } from "./magpie_gateway_contract.mjs";
+import { MagpieSignInAlertStore } from "./magpie_signin_alerts.mjs";
 
 const rawWrite = process.stdout.write.bind(process.stdout);
 const rawError = process.stderr.write.bind(process.stderr);
@@ -278,6 +280,7 @@ function keepAuth(provider, account, value, options = {}) {
     throw error;
   }
   loaders.delete(key);
+  host.signInAlerts?.markUsable(provider, account);
   void event("auth", provider, account);
   return clone(auth);
 }
@@ -498,6 +501,9 @@ async function initialize(params, signal) {
     }
     host = {
       storageDir: params.storageDir,
+      signInAlerts: new MagpieSignInAlertStore(
+        path.join(params.storageDir, "signin-alerts.json"),
+      ),
       pluginId: text(params.pluginId, 64),
       accounts,
       providers: new Map(),
@@ -505,6 +511,7 @@ async function initialize(params, signal) {
       config: { provider: {} },
       defaultProvider: text(params.providerId),
       gatewayModules: [],
+      pluginReadsSkills: false,
     };
     host.pluginSettings = object(params.pluginSettings)
       ? clone(params.pluginSettings)
@@ -564,6 +571,9 @@ async function initialize(params, signal) {
         );
     }
     const magpie = object(manifest?.magpie) ? manifest.magpie : {};
+    host.pluginReadsSkills =
+      Array.isArray(magpie.permissions) &&
+      magpie.permissions.includes("skills:read");
     const piPackage = isPiManifest(manifest);
     let piHooks = [];
     if (piPackage) {
@@ -579,6 +589,10 @@ async function initialize(params, signal) {
             return selectedAccount
               ? authFor(provider, selectedAccount)
               : undefined;
+          },
+          account(provider) {
+            const current = scope.getStore();
+            return current?.provider === provider ? current.account : undefined;
           },
         },
       });
@@ -900,6 +914,7 @@ function pluginToolList() {
       name,
       description,
       inputSchema,
+      ...(host?.pluginReadsSkills ? { readsSkills: true } : {}),
     }),
   );
 }
@@ -1194,6 +1209,27 @@ async function callPluginTool(params, signal) {
   } else {
     validateToolValue(tool.inputSchema, args);
   }
+  const skillList =
+    host.pluginReadsSkills && Array.isArray(params.skills)
+      ? params.skills.slice(0, 512).flatMap((skill) => {
+          if (!object(skill)) return [];
+          const skillName = text(skill.name, 256);
+          const file = text(skill.file, 4096);
+          if (!skillName || !path.isAbsolute(file)) return [];
+          return [
+            {
+              name: skillName,
+              description: text(skill.description, 2048),
+              source: text(skill.source, 2048),
+              manual: skill.manual === true,
+              file,
+            },
+          ];
+        })
+      : null;
+  const skillFiles = new Map(
+    (skillList ?? []).map((skill) => [skill.name, skill.file]),
+  );
   const context = {
     abort: signal,
     signal,
@@ -1206,6 +1242,46 @@ async function callPluginTool(params, signal) {
     metadata: object(params.context?.metadata)
       ? clone(params.context.metadata)
       : {},
+    ...(host.pluginReadsSkills
+      ? {
+          skills:
+            skillList?.map(({ file: _file, ...skill }) =>
+              Object.freeze(skill),
+            ) ?? null,
+          skillsError: skillList
+            ? ""
+            : text(params.skillsError, 1024) ||
+              "the Library's skills couldn't be read",
+          async readSkill(skillName) {
+            if (!skillList) {
+              throw new Error(
+                text(params.skillsError, 1024) ||
+                  "the Library's skills couldn't be read",
+              );
+            }
+            const file = skillFiles.get(String(skillName));
+            if (!file)
+              throw new Error(
+                `no skill ${String(skillName)} is given to this agent`,
+              );
+            const expectedRoot = text(params.skillsRoot, 4096);
+            if (!path.isAbsolute(expectedRoot))
+              throw new Error("the Library's skills directory is unavailable");
+            const root = await fs.promises.realpath(expectedRoot);
+            const real = await fs.promises.realpath(file);
+            if (!real.startsWith(`${root}${path.sep}`))
+              throw new Error(
+                `${String(skillName)}'s SKILL.md is outside the Library skills directory`,
+              );
+            const stat = await fs.promises.stat(real);
+            if (!stat.isFile() || stat.size > 1 << 20)
+              throw new Error(
+                `${String(skillName)}'s SKILL.md is over 1 MB or unreadable`,
+              );
+            return fs.promises.readFile(real, "utf8");
+          },
+        }
+      : {}),
   };
   const result = await bounded(
     Promise.resolve().then(() => tool.definition.execute(args, context)),
@@ -1355,7 +1431,12 @@ async function magpieGatewayOnRequest(params, signal) {
 
 async function magpieGatewayHook(params, signal, hookName) {
   if (!host.gatewayModules.length) return { results: [] };
-  const hookPayload = hookName === "onSignIn" ? params.event : params.payload;
+  const signInEvent =
+    hookName === "onSignIn"
+      ? normalizeMagpieSignInEvent(params.event)
+      : undefined;
+  if (hookName === "onSignIn" && !signInEvent) return { results: [] };
+  const hookPayload = hookName === "onSignIn" ? signInEvent : params.payload;
   const payload =
     hookPayload === null ? null : object(hookPayload) ? clone(hookPayload) : {};
   const context = object(params.context) ? clone(params.context) : {};
@@ -1682,6 +1763,7 @@ function info() {
             ? ["keepAlive"]
             : []),
           ...(typeof entry.auth.checkin === "function" ? ["checkin"] : []),
+          ...(typeof entry.auth.calls === "function" ? ["calls"] : []),
         ],
       };
     }),
@@ -2056,6 +2138,9 @@ async function models(params, signal) {
           providerHook(given, {
             auth: authFor(context.provider, context.account),
             signal,
+            account: context.account,
+            force: params.force === true,
+            allowNetwork: params.allowNetwork !== false,
           }),
         )
       : typeof authHook === "function"
@@ -2063,7 +2148,12 @@ async function models(params, signal) {
             authHook(
               async () => authFor(context.provider, context.account),
               given,
-              { signal },
+              {
+                signal,
+                account: context.account,
+                force: params.force === true,
+                allowNetwork: params.allowNetwork !== false,
+              },
             ),
           )
         : given.models;
@@ -2102,6 +2192,42 @@ function normalizeUsageActions(actions) {
   return normalized;
 }
 
+function gatewaySignInHooksAvailable() {
+  return host.gatewayModules.some(
+    (module) =>
+      module.kind === "gateway" && typeof module.hooks.onSignIn === "function",
+  );
+}
+
+function emitKnownSignInState(context, state, endsAt) {
+  if (!gatewaySignInHooksAvailable()) return false;
+  const event = normalizeMagpieSignInEvent({
+    provider: context.provider,
+    providerName:
+      text(providerData(context.provider).name, 200) || context.provider,
+    account: context.account,
+    state,
+    ...(endsAt ? { endsAt } : {}),
+  });
+  const due = event && host.signInAlerts?.observe(event);
+  if (!due) return false;
+  const signal = AbortSignal.timeout(
+    magpieGatewayChainTimeout(
+      host.gatewayModules
+        .filter((module) => module.kind === "gateway")
+        .map((module) => magpieGatewayHookTimeout(module.options)),
+    ),
+  );
+  void magpieGatewayHook({ event: due }, signal, "onSignIn").catch((error) => {
+    void send({
+      event: "log",
+      level: "warn",
+      message: `Magpie gateway onSignIn failed: ${publicError(error)}`,
+    }).catch(() => {});
+  });
+  return true;
+}
+
 async function usage(params, signal) {
   const context = contextFor(params);
   await refresh(context, signal);
@@ -2117,6 +2243,11 @@ async function usage(params, signal) {
   );
   if (!object(result))
     throw new Error("Provider plugin returned invalid usage");
+  if (result.signIn === "expired") {
+    emitKnownSignInState(context, "signed-out");
+  } else if (!result.error) {
+    host.signInAlerts?.markUsable(context.provider, context.account);
+  }
   const actions = normalizeUsageActions(result.actions);
   usageActions.set(context.key, new Set(actions.map((action) => action.id)));
   if (Array.isArray(result.tiers) && typeof result.success === "boolean")
@@ -2240,6 +2371,59 @@ async function checkin(params, signal) {
     message: text(result?.message, 512),
     until,
   };
+}
+
+async function calls(params, signal) {
+  const context = contextFor(params);
+  if (!authFor(context.provider, context.account))
+    throw new Error("Provider plugin account is not signed in");
+  await refresh(context, signal);
+  const hook = context.registration.auth.calls;
+  if (typeof hook !== "function")
+    throw new Error("Provider plugin has no calls hook");
+  const rawSince = Number(params.since);
+  const since = Number.isFinite(rawSince)
+    ? Math.max(0, Math.floor(rawSince))
+    : 0;
+  const result = await inAccount(context, signal, () =>
+    hook(
+      async () => authFor(context.provider, context.account),
+      providerData(context.provider),
+      { since, signal },
+    ),
+  );
+  const rawCalls = Array.isArray(result?.calls) ? result.calls : [];
+  const callText = (value, max) =>
+    typeof value === "string" ? value.slice(0, max) : "";
+  const normalized = [];
+  for (const item of rawCalls.slice(0, 2000)) {
+    if (!object(item)) continue;
+    const rid = callText(item.rid, 200);
+    const timestamp =
+      typeof item.t === "number" && Number.isFinite(item.t) ? item.t : 0;
+    if (!rid || timestamp <= 0) continue;
+    const count = (value) =>
+      typeof value === "number" && Number.isFinite(value)
+        ? Math.min(1_000_000_000_000, Math.max(0, Math.round(value)))
+        : 0;
+    normalized.push({
+      rid,
+      t: Math.min(Number.MAX_SAFE_INTEGER, Math.round(timestamp)),
+      model: callText(item.model, 200),
+      in: count(item.in),
+      out: count(item.out),
+      cache_read: count(item.cache_read),
+      cache_write: count(item.cache_write),
+      cost:
+        typeof item.cost === "number" &&
+        Number.isFinite(item.cost) &&
+        item.cost >= 0
+          ? Math.min(item.cost, 1_000_000_000_000)
+          : null,
+      session: callText(item.session, 500),
+    });
+  }
+  return { calls: normalized };
 }
 
 function createUpload(id) {
@@ -2522,6 +2706,7 @@ const handlers = {
   },
   "provider.keepAlive": keepAlive,
   "provider.checkin": checkin,
+  "provider.calls": calls,
   "provider.models": models,
   "provider.usage": usage,
 };

@@ -4,6 +4,7 @@ import {
   piContext,
   resolvePiConfiguredApiKey,
   responseFromPi,
+  refreshPiProviderModels,
   validatePiProviderRegistration,
 } from "../../src-tauri/src/proxy/magpie_pi_provider.mjs";
 
@@ -105,7 +106,7 @@ describe("Magpie Pi Provider adapter", () => {
     expect(context.tools[0].name).toBe("lookup");
   });
 
-  it("rejects unsupported OAuth, native transport, and dynamic model providers explicitly", () => {
+  it("rejects unsupported OAuth, native transport, and dynamic models without a refresh hook", () => {
     const streamSimple = async function* () {};
     expect(() =>
       validatePiProviderRegistration("oauth-only", {
@@ -121,13 +122,141 @@ describe("Magpie Pi Provider adapter", () => {
     ).toThrow(/native Pi provider transport is not supported/);
     expect(() =>
       validatePiProviderRegistration("dynamic", { streamSimple, models: [] }),
-    ).toThrow(/static model list/);
+    ).toThrow(/register models or provide refreshModels/);
     expect(() =>
       validatePiProviderRegistration("duplicate", {
         streamSimple,
         models: [{ id: "same" }, { id: "same" }],
       }),
     ).toThrow(/duplicate model ids/);
+  });
+
+  it("loads dynamic Pi catalogs returned from refreshModels and forwards scoped refresh context", async () => {
+    let models = [];
+    let received;
+    const result = await refreshPiProviderModels({
+      providerId: "dynamic",
+      config: {
+        apiKey: "configured-key",
+        baseUrl: "https://provider.example.test/v1",
+        refreshModels: async (context) => {
+          received = context;
+          return [
+            {
+              id: "remote-model",
+              name: "Remote model",
+              api: "anthropic-messages",
+              reasoning: false,
+            },
+          ];
+        },
+      },
+      getAuth: async () => ({ key: "account-key" }),
+      options: {
+        signal: new AbortController().signal,
+        allowNetwork: true,
+        force: true,
+      },
+      getModels: () => models,
+      setModels: (value) => {
+        models = value;
+      },
+    });
+    expect(result.map((model) => model.id)).toEqual(["remote-model"]);
+    expect(received).toMatchObject({
+      credential: { type: "api_key", key: "account-key" },
+      allowNetwork: true,
+      force: true,
+      baseUrl: "https://provider.example.test/v1",
+      stored: { models: [] },
+    });
+    expect(received.signal).toBeInstanceOf(AbortSignal);
+    expect(models).toEqual(result);
+  });
+
+  it("keeps prior dynamic models when refresh is aborted or returns malformed data", async () => {
+    let models = [{ id: "cached-model" }];
+    const config = {
+      refreshModels: async () => [
+        { id: "refreshed-model" },
+        { id: "refreshed-model" },
+      ],
+    };
+    const controller = new AbortController();
+    controller.abort();
+    expect(
+      (
+        await refreshPiProviderModels({
+          providerId: "dynamic",
+          config,
+          options: { signal: controller.signal },
+          getModels: () => models,
+          setModels: (value) => {
+            models = value;
+          },
+        })
+      ).map((model) => model.id),
+    ).toEqual(["cached-model"]);
+    await expect(
+      refreshPiProviderModels({
+        providerId: "dynamic",
+        config,
+        options: { signal: new AbortController().signal },
+        getModels: () => models,
+        setModels: (value) => {
+          models = value;
+        },
+      }),
+    ).rejects.toThrow(/duplicate model ids/);
+    expect(models.map((model) => model.id)).toEqual(["cached-model"]);
+  });
+
+  it("accepts Pi catalog publication and presents stored models with the provider id", async () => {
+    let models = [{ id: "cached-model" }];
+    let stored;
+    const next = await refreshPiProviderModels({
+      providerId: "published",
+      config: {
+        refreshModels: async (context) => {
+          stored = context.stored.models;
+          await context.publish({
+            persist: { models: [{ id: "published-model" }] },
+            update() {},
+          });
+          return undefined;
+        },
+      },
+      options: { signal: new AbortController().signal },
+      getModels: () => models,
+      setModels: (value) => {
+        models = value;
+      },
+    });
+    expect(stored).toEqual([{ id: "cached-model", provider: "published" }]);
+    expect(next).toEqual([{ id: "published-model" }]);
+  });
+
+  it("keeps dynamic catalogs isolated by account", async () => {
+    const catalogs = new Map();
+    const initial = [{ id: "shared-default" }];
+    const config = {
+      refreshModels: async ({ credential }) => [
+        { id: `model-${credential.key}` },
+      ],
+    };
+    const refreshFor = (account, key) =>
+      refreshPiProviderModels({
+        providerId: "dynamic",
+        config,
+        getAuth: async () => ({ key }),
+        options: { account, signal: new AbortController().signal },
+        getModels: () => catalogs.get(account) ?? initial,
+        setModels: (value) => catalogs.set(account, value),
+      });
+    expect((await refreshFor("account-a", "key-a"))[0].id).toBe("model-key-a");
+    expect((await refreshFor("account-b", "key-b"))[0].id).toBe("model-key-b");
+    expect(catalogs.get("account-a")[0].id).toBe("model-key-a");
+    expect(catalogs.get("account-b")[0].id).toBe("model-key-b");
   });
 
   it("resolves Pi literal and explicit environment-variable API keys without shell execution", () => {

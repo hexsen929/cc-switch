@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { MagpiePackageExtensions } from "@/lib/api/providerPlugins";
 
 const api = vi.hoisted(() => ({ load: vi.fn(), call: vi.fn() }));
+const external = vi.hoisted(() => ({ open: vi.fn() }));
+const clipboard = vi.hoisted(() => ({ copy: vi.fn() }));
 
 vi.mock("@/lib/api/magpiePackageHtml", () => ({
   magpiePackageHtmlApi: api,
@@ -10,6 +12,10 @@ vi.mock("@/lib/api/magpiePackageHtml", () => ({
 vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: () => "http://assets.local/plugin/",
 }));
+vi.mock("@/lib/api/settings", () => ({
+  settingsApi: { openExternal: external.open },
+}));
+vi.mock("@/lib/clipboard", () => ({ copyText: clipboard.copy }));
 
 import { MagpiePackageViewer } from "@/components/proxy/MagpiePackageViewer";
 
@@ -153,5 +159,98 @@ describe("Magpie package menu actions", () => {
 
     expect(await screen.findByTitle("Usage details")).toBeTruthy();
     expect(api.load).toHaveBeenCalledWith("example", "page/usage.html");
+  });
+
+  it("allows Magpie page open and clipboard APIs only for a focused user action", async () => {
+    api.load.mockResolvedValue({
+      pluginId: "example",
+      relativePath: "page/index.html",
+      html: "<html><head></head><body></body></html>",
+      assetDirectory: "/plugin/page",
+    });
+    external.open.mockResolvedValue(undefined);
+    clipboard.copy.mockResolvedValue(undefined);
+    const { unmount } = render(
+      <MagpiePackageViewer
+        pluginId="example"
+        extensions={extensions}
+        pageMode
+      />,
+    );
+    const frame = (await screen.findByTitle("Page")) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const previousActiveElement = Object.getOwnPropertyDescriptor(
+      document,
+      "activeElement",
+    );
+    const previousUserActivation = Object.getOwnPropertyDescriptor(
+      navigator,
+      "userActivation",
+    );
+    Object.defineProperty(document, "activeElement", {
+      configurable: true,
+      get: () => frame,
+    });
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: false },
+    });
+    const send = (
+      method: string,
+      params: Record<string, unknown>,
+      userActivated?: boolean,
+    ) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            magpie: 1,
+            event: "request",
+            id: method,
+            method,
+            params,
+            userActivated,
+          },
+        }),
+      );
+    hasFocus.mockReturnValue(false);
+    send("url.open", { url: "https://example.com/ignored" });
+    expect(external.open).not.toHaveBeenCalled();
+    hasFocus.mockReturnValue(true);
+    send("url.open", { url: "https://example.com/forged" }, true);
+    expect(external.open).not.toHaveBeenCalled();
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: true },
+    });
+    send("text.copy", { text: "ignored" }, false);
+    expect(clipboard.copy).not.toHaveBeenCalled();
+    send("text.copy", { text: "ignored" }, undefined);
+    expect(clipboard.copy).not.toHaveBeenCalled();
+    send("url.open", { url: "javascript:alert(1)" });
+    expect(external.open).not.toHaveBeenCalled();
+    send("url.open", { url: "https://example.com/path" }, true);
+    send("text.copy", { text: "copied" }, true);
+    await waitFor(() => {
+      expect(external.open).toHaveBeenCalledWith("https://example.com/path");
+      expect(clipboard.copy).toHaveBeenCalledWith("copied");
+    });
+    hasFocus.mockRestore();
+    if (previousActiveElement) {
+      Object.defineProperty(document, "activeElement", previousActiveElement);
+    } else {
+      Reflect.deleteProperty(document, "activeElement");
+    }
+    if (previousUserActivation) {
+      Object.defineProperty(
+        navigator,
+        "userActivation",
+        previousUserActivation,
+      );
+    } else {
+      Reflect.deleteProperty(navigator, "userActivation");
+    }
+    unmount();
   });
 });

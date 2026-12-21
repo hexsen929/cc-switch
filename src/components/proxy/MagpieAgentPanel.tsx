@@ -26,6 +26,8 @@ export function MagpieAgentPanel() {
   const [gatewayKey, setGatewayKey] = useState("");
   const [model, setModel] = useState("");
   const [modelsText, setModelsText] = useState("[]");
+  const [decisionModelsText, setDecisionModelsText] = useState("[]");
+  const [launchPlain, setLaunchPlain] = useState("");
   const [preview, setPreview] = useState<MagpieAgentPreview | null>(null);
   const [receipt, setReceipt] = useState<MagpieAgentApplyReceipt | null>(null);
   const [busy, setBusy] = useState(false);
@@ -102,41 +104,55 @@ export function MagpieAgentPanel() {
 
   const buildInput = (): MagpieAgentConnectInput => {
     if (!selected) throw new Error(t("proxy.magpieAgent.notSelected"));
-    let models: Array<{ id: string; name: string; [key: string]: unknown }>;
-    try {
-      const parsed: unknown = JSON.parse(modelsText);
-      if (
-        !Array.isArray(parsed) ||
-        parsed.length > 512 ||
-        parsed.some(
-          (item) =>
-            !item ||
-            typeof item !== "object" ||
-            !("id" in item) ||
-            typeof (item as { id?: unknown }).id !== "string" ||
-            !(item as { id: string }).id.trim() ||
-            ("name" in item &&
-              typeof (item as { name?: unknown }).name !== "string"),
-        )
-      ) {
-        throw new Error(t("proxy.magpieAgent.modelsInvalid"));
+    const parseModelList = (
+      source: string,
+      fieldLabel: string,
+    ): Array<{ id: string; name: string; [key: string]: unknown }> => {
+      try {
+        const parsed: unknown = JSON.parse(source);
+        if (
+          !Array.isArray(parsed) ||
+          parsed.length > 512 ||
+          parsed.some(
+            (item) =>
+              !item ||
+              typeof item !== "object" ||
+              !("id" in item) ||
+              typeof (item as { id?: unknown }).id !== "string" ||
+              !(item as { id: string }).id.trim() ||
+              ("name" in item &&
+                typeof (item as { name?: unknown }).name !== "string"),
+          )
+        ) {
+          throw new Error(t("proxy.magpieAgent.modelsInvalid"));
+        }
+        return parsed.map((item) => {
+          const model = item as Record<string, unknown> & {
+            id: string;
+            name?: string;
+          };
+          return {
+            ...model,
+            id: model.id.trim(),
+            name: typeof model.name === "string" ? model.name.trim() : "",
+          };
+        });
+      } catch (cause) {
+        throw new Error(
+          `${fieldLabel}: ${t("proxy.magpieAgent.modelsParseFailed", {
+            error: String(cause),
+          })}`,
+        );
       }
-      models = parsed.map((item) => {
-        const model = item as Record<string, unknown> & {
-          id: string;
-          name?: string;
-        };
-        return {
-          ...model,
-          id: model.id.trim(),
-          name: typeof model.name === "string" ? model.name.trim() : "",
-        };
-      });
-    } catch (cause) {
-      throw new Error(
-        t("proxy.magpieAgent.modelsParseFailed", { error: String(cause) }),
-      );
-    }
+    };
+    const models = parseModelList(
+      modelsText,
+      t("proxy.magpieAgent.modelListLabel"),
+    );
+    const decisionModels = parseModelList(
+      decisionModelsText,
+      t("proxy.magpieAgent.decisionModelListLabel"),
+    );
     return {
       agentId: selected.agent.id,
       packageName: selected.packageName,
@@ -150,6 +166,8 @@ export function MagpieAgentPanel() {
       },
       model: model.trim(),
       models,
+      decisionModels,
+      launchPlain,
     };
   };
 
@@ -191,6 +209,18 @@ export function MagpieAgentPanel() {
       await magpieAgentApi.rollback(receipt);
       setReceipt(null);
       setError(t("proxy.magpieAgent.rollbackDone"));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const launch = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await magpieAgentApi.launch(buildInput());
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -249,6 +279,7 @@ export function MagpieAgentPanel() {
           value={selectedKey}
           onChange={(event) => {
             setSelectedKey(event.target.value);
+            setLaunchPlain("");
             setPreview(null);
             setReceipt(null);
           }}
@@ -330,9 +361,51 @@ export function MagpieAgentPanel() {
           spellCheck={false}
         />
       </label>
+      <label className="block space-y-1 text-xs text-fg-2">
+        <span>{t("proxy.magpieAgent.decisionModelListLabel")}</span>
+        <textarea
+          className={textAreaClassName}
+          rows={2}
+          value={decisionModelsText}
+          onChange={(event) => setDecisionModelsText(event.target.value)}
+          spellCheck={false}
+        />
+      </label>
+      {selected &&
+        (selected.agent.bin ||
+          selected.agent.dir ||
+          selected.agent.ua.length > 0) && (
+          <p className="break-words text-[11px] text-fg-3">
+            {selected.agent.bin &&
+              `${t("proxy.magpieAgent.binaryLabel")}: ${selected.agent.bin}`}
+            {selected.agent.dir &&
+              ` · ${t("proxy.magpieAgent.directoryLabel")}: ${selected.agent.dir}`}
+            {selected.agent.ua.length > 0 &&
+              ` · UA: ${selected.agent.ua.join(", ")}`}
+          </p>
+        )}
       {selected?.agent.notice && (
         <p className="text-xs text-fg-2">{selected.agent.notice}</p>
       )}
+      {selected?.agent.launch?.plain.length ? (
+        <label className="block space-y-1 text-xs text-fg-2">
+          <span>{t("proxy.magpieAgent.nativeCommandLabel")}</span>
+          <select
+            className={fieldClassName}
+            value={launchPlain}
+            onChange={(event) => setLaunchPlain(event.target.value)}
+          >
+            <option value="">
+              {t("proxy.magpieAgent.gatewayLaunchOption")}
+            </option>
+            {selected.agent.launch.plain.map((argument) => (
+              <option key={argument} value={argument}>
+                {argument}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       {selected && (
         <p className="break-all text-[11px] text-fg-3">
           {t("proxy.magpieAgent.descriptorPath", {
@@ -361,6 +434,18 @@ export function MagpieAgentPanel() {
             onClick={() => void rollback()}
           >
             {t("proxy.magpieAgent.rollback")}
+          </Button>
+        )}
+        {selected?.agent.launch && (
+          <Button
+            variant="neutral"
+            disabled={
+              busy ||
+              (!launchPlain && !receipt && preview?.changes.length !== 0)
+            }
+            onClick={() => void launch()}
+          >
+            {t("proxy.magpieAgent.launchAgent")}
           </Button>
         )}
       </div>

@@ -32,6 +32,8 @@ export interface MagpieProviderActions {
 export interface MagpiePreparedPagePlugin {
   pluginId: string;
   extensions: MagpiePackageExtensions;
+  contentSha256: string;
+  pageIconPath?: string | null;
 }
 
 export type MagpieActionContext =

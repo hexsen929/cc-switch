@@ -10,7 +10,7 @@ use rquickjs::{Context, Function, Runtime, Value as JsValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -62,6 +62,31 @@ pub struct MagpieAgentDescriptor {
     pub merge: Vec<String>,
     #[serde(default)]
     pub base: String,
+    #[serde(default)]
+    pub launch: Option<MagpieAgentLaunchDescriptor>,
+}
+
+/// Magpie Agent launch metadata. Values are argv entries and environment
+/// templates, never shell fragments. `{config}` is supported in args, while
+/// `{url}`, `{v1}` and `{key}` are supported in environment values.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentLaunchDescriptor {
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub args: BTreeMap<String, String>,
+    #[serde(default)]
+    pub plain: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagpieAgentLaunchPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +136,12 @@ pub struct MagpieAgentConnectInput {
     pub model: String,
     #[serde(default)]
     pub models: Vec<MagpieModelInput>,
+    /// Magpie's decision/classifier models are passed separately from models
+    /// an Agent may expose for ordinary conversations.
+    #[serde(default)]
+    pub decision_models: Vec<MagpieModelInput>,
+    #[serde(default)]
+    pub launch_plain: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -305,6 +336,91 @@ pub fn merge_discovered_packages(
 /// modifying the target file.
 pub fn preview(input: &MagpieAgentConnectInput) -> Result<MagpieAgentPreview, String> {
     Ok(build_plan(input)?.preview)
+}
+
+/// Build an executable launch plan for a Magpie Agent whose gateway route is
+/// provided by environment variables and command-line arguments.
+///
+/// The plan is available only after the current config already matches the
+/// selected preview. This keeps Launch from silently connecting or overwriting
+/// edits made since the user reviewed the config.
+pub fn launch_plan(input: &MagpieAgentConnectInput) -> Result<MagpieAgentLaunchPlan, String> {
+    let agent = find_agent(input)?;
+    let descriptor = &agent.info.agent;
+    let launch = descriptor
+        .launch
+        .as_ref()
+        .ok_or_else(|| "Selected Magpie Agent does not declare launch support".to_owned())?;
+    if descriptor.bin.trim().is_empty() {
+        return Err("Magpie Agent launch needs a binary name".into());
+    }
+    if !input.launch_plain.trim().is_empty() {
+        let plain = input.launch_plain.trim();
+        if !launch.plain.iter().any(|allowed| {
+            plain == allowed
+                || plain
+                    .strip_prefix(allowed)
+                    .is_some_and(|rest| rest.starts_with('='))
+        }) {
+            return Err("Selected native Agent command was not declared by this plugin".into());
+        }
+        return Ok(MagpieAgentLaunchPlan {
+            program: descriptor.bin.trim().to_owned(),
+            args: vec![plain.to_owned()],
+            env: Vec::new(),
+        });
+    }
+
+    let plan = build_plan(input)?;
+    if !plan.preview.changes.is_empty() {
+        return Err("Apply the Magpie Agent config preview before launching this Agent".into());
+    }
+    let applied_config = parse_config_bytes(
+        &plan.next_bytes,
+        is_jsonc_path(&descriptor.config, &descriptor.format),
+    )?;
+    let selected_model = if !input.model.trim().is_empty() {
+        format!("{}{}", descriptor.prefix, input.model.trim())
+    } else if !descriptor.model.trim().is_empty() {
+        get_dotted(&applied_config, descriptor.model.trim())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    if !launch.model.trim().is_empty() && selected_model.trim().is_empty() {
+        return Err("Choose and apply a model before launching this Magpie Agent".into());
+    }
+
+    let gateway_url = input.gateway.url.trim().trim_end_matches('/');
+    let gateway_v1 = if input.gateway.v1.trim().is_empty() {
+        format!("{gateway_url}/v1")
+    } else {
+        input.gateway.v1.trim().trim_end_matches('/').to_owned()
+    };
+    let mut env = Vec::with_capacity(launch.env.len());
+    for (name, template) in &launch.env {
+        let value = template
+            .replace("{url}", gateway_url)
+            .replace("{v1}", &gateway_v1)
+            .replace("{key}", &input.gateway.key);
+        env.push((name.clone(), value));
+    }
+    let mut args = Vec::with_capacity(launch.args.len() * 2 + 2);
+    for (flag, template) in &launch.args {
+        args.push(flag.clone());
+        args.push(template.replace("{config}", &plan.target_path.to_string_lossy()));
+    }
+    if !launch.model.trim().is_empty() {
+        args.push(launch.model.clone());
+        args.push(selected_model);
+    }
+    Ok(MagpieAgentLaunchPlan {
+        program: descriptor.bin.trim().to_owned(),
+        args,
+        env,
+    })
 }
 
 fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
@@ -715,6 +831,63 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
     if agent.merge.len() > 32 || agent.merge.iter().any(|path| !valid_dotted_path(path)) {
         return Err("Magpie Agent merge paths are invalid".into());
     }
+    validate_launch_descriptor(agent)?;
+    Ok(())
+}
+
+fn validate_launch_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
+    let Some(launch) = &agent.launch else {
+        return Ok(());
+    };
+    if agent.bin.trim().is_empty()
+        || agent.bin.len() > 512
+        || agent.bin.chars().any(char::is_control)
+        || launch.env.len() > 64
+        || launch.args.len() > 64
+        || launch.plain.len() > 64
+        || launch.model.len() > 128
+        || launch.model.chars().any(char::is_control)
+    {
+        return Err("Magpie Agent launch metadata exceeds its supported limits".into());
+    }
+    if !launch.model.is_empty()
+        && (!launch.model.starts_with('-')
+            || launch.model.len() < 2
+            || launch
+                .model
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))))
+    {
+        return Err("Magpie Agent launch model flag is invalid".into());
+    }
+    for (name, value) in &launch.env {
+        if name.is_empty()
+            || name.len() > 128
+            || !name.bytes().enumerate().all(|(index, byte)| {
+                byte == b'_'
+                    || byte.is_ascii_alphanumeric() && (index > 0 || !byte.is_ascii_digit())
+            })
+            || value.len() > 4096
+            || value.chars().any(char::is_control)
+        {
+            return Err("Magpie Agent launch environment metadata is invalid".into());
+        }
+    }
+    for (flag, value) in &launch.args {
+        if flag.len() > 128
+            || !flag.starts_with('-')
+            || flag.chars().any(char::is_control)
+            || value.len() > 4096
+            || value.chars().any(char::is_control)
+        {
+            return Err("Magpie Agent launch arguments are invalid".into());
+        }
+    }
+    for value in &launch.plain {
+        if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+            return Err("Magpie Agent plain launch arguments are invalid".into());
+        }
+    }
     Ok(())
 }
 
@@ -966,33 +1139,12 @@ fn connect_json(
     } else {
         input.gateway.v1.trim_end_matches('/').to_owned()
     };
-    let models: Vec<Value> = input
-        .models
-        .iter()
-        .map(|model| {
-            let mut entry = model.properties.clone();
-            entry.insert("id".into(), Value::String(model.id.clone()));
-            entry.insert(
-                "name".into(),
-                Value::String(if model.name.trim().is_empty() {
-                    model.id.clone()
-                } else {
-                    model.name.clone()
-                }),
-            );
-            entry.entry("context").or_insert_with(|| Value::from(0));
-            entry.entry("output").or_insert_with(|| Value::from(0));
-            entry.entry("images").or_insert(Value::Bool(false));
-            entry
-                .entry("efforts")
-                .or_insert_with(|| Value::Array(Vec::new()));
-            Value::Object(entry)
-        })
-        .collect();
+    let models: Vec<Value> = input.models.iter().map(model_json).collect();
+    let decision_models: Vec<Value> = input.decision_models.iter().map(model_json).collect();
     let mut input_json = serde_json::json!({
         "gateway": {"url": url, "v1": v1, "key": input.gateway.key},
         "models": models,
-        "decisionModels": [],
+        "decisionModels": decision_models,
         "agent": {
             "id": descriptor.id,
             "config": config_path.to_string_lossy(),
@@ -1007,25 +1159,7 @@ fn connect_json(
             .models
             .iter()
             .find(|model| model.id == input.model.trim())
-            .map(|model| {
-                let mut entry = model.properties.clone();
-                entry.insert("id".into(), Value::String(model.id.clone()));
-                entry.insert(
-                    "name".into(),
-                    Value::String(if model.name.trim().is_empty() {
-                        model.id.clone()
-                    } else {
-                        model.name.clone()
-                    }),
-                );
-                entry.entry("context").or_insert_with(|| Value::from(0));
-                entry.entry("output").or_insert_with(|| Value::from(0));
-                entry.entry("images").or_insert(Value::Bool(false));
-                entry
-                    .entry("efforts")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-                Value::Object(entry)
-            })
+            .map(model_json)
             .unwrap_or_else(|| {
                 serde_json::json!({
                     "id": input.model,
@@ -1041,6 +1175,26 @@ fn connect_json(
     input_json
 }
 
+fn model_json(model: &MagpieModelInput) -> Value {
+    let mut entry = model.properties.clone();
+    entry.insert("id".into(), Value::String(model.id.clone()));
+    entry.insert(
+        "name".into(),
+        Value::String(if model.name.trim().is_empty() {
+            model.id.clone()
+        } else {
+            model.name.clone()
+        }),
+    );
+    entry.entry("context").or_insert_with(|| Value::from(0));
+    entry.entry("output").or_insert_with(|| Value::from(0));
+    entry.entry("images").or_insert(Value::Bool(false));
+    entry
+        .entry("efforts")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    Value::Object(entry)
+}
+
 fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String> {
     if input.agent_id.trim().is_empty()
         || input.agent_id.len() > 96
@@ -1052,10 +1206,11 @@ fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String>
         || input.gateway.key.len() > 4096
         || input.model.len() > 256
         || input.models.len() > 512
+        || input.decision_models.len() > 512
     {
         return Err("Magpie Agent connection input exceeds its supported limits".into());
     }
-    for model in &input.models {
+    for model in input.models.iter().chain(&input.decision_models) {
         if model.id.trim().is_empty()
             || model.id.len() > 256
             || model.id.chars().any(char::is_control)
@@ -1830,9 +1985,174 @@ mod jsonc_tests {
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
+            launch: None,
         };
         assert!(validate_descriptor(&descriptor).is_ok());
         assert_eq!(config_format(Path::new("settings.jsonc"), ""), "jsonc");
         assert_eq!(config_format(Path::new("settings.jsonc"), "jsonc"), "jsonc");
+    }
+}
+
+#[cfg(test)]
+mod agent_launch_tests {
+    use super::*;
+
+    #[test]
+    fn connect_input_keeps_decision_models_separate_and_preserves_properties() {
+        let input = MagpieAgentConnectInput {
+            agent_id: "fixture".into(),
+            package_name: "fixture-agent".into(),
+            plugins_root: String::new(),
+            package_root: String::new(),
+            provider_plugin_id: String::new(),
+            gateway: MagpieGatewayInput {
+                url: "http://127.0.0.1:3425".into(),
+                v1: String::new(),
+                key: "key".into(),
+            },
+            model: String::new(),
+            models: vec![],
+            decision_models: vec![MagpieModelInput {
+                id: "classify".into(),
+                name: "Classifier".into(),
+                properties: Map::from_iter([("kind".into(), Value::String("classifier".into()))]),
+            }],
+            launch_plain: String::new(),
+        };
+        let descriptor = MagpieAgentDescriptor {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        };
+        let json = connect_json(&input, &descriptor, Path::new("/tmp/agent.json"), None);
+        assert_eq!(json["models"], serde_json::json!([]));
+        assert_eq!(json["decisionModels"][0]["id"], "classify");
+        assert_eq!(json["decisionModels"][0]["kind"], "classifier");
+        assert_eq!(json["decisionModels"][0]["context"], 0);
+        assert_eq!(json["decisionModels"][0]["efforts"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn magpie_agent_launch_uses_descriptor_argv_and_only_runs_after_apply() {
+        let package = tempfile::tempdir().unwrap();
+        let home = crate::config::get_home_dir();
+        let config_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-launch-")
+            .tempdir_in(&home)
+            .unwrap();
+        let config_relative = config_dir.path().strip_prefix(&home).unwrap();
+        let config = format!("~/{}", config_relative.join("agent.json").display());
+        std::fs::write(
+            package.path().join("package.json"),
+            r#"{"name":"fixture-agent","version":"1.0.0","magpie":{"agent":"./fixture.agent.js"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.path().join("fixture.agent.js"),
+            format!(
+                "export const agent = {{ id: 'fixture', name: 'Fixture Agent', config: {config:?}, format: 'json', model: 'model', prefix: 'magpie/', bin: 'fixture-agent', launch: {{ env: {{ API_KEY: '{{key}}', BASE_URL: '{{v1}}' }}, model: '--model', args: {{ '--settings': '{{config}}' }}, plain: ['remote-control'] }} }};\nexport function connect() {{ return {{}}; }}"
+            ),
+        )
+        .unwrap();
+        let mut input = MagpieAgentConnectInput {
+            agent_id: "fixture".into(),
+            package_name: "fixture-agent".into(),
+            plugins_root: package.path().to_string_lossy().into_owned(),
+            package_root: String::new(),
+            provider_plugin_id: String::new(),
+            gateway: MagpieGatewayInput {
+                url: "http://127.0.0.1:3425/".into(),
+                v1: String::new(),
+                key: "local-gateway-key".into(),
+            },
+            model: "openai/gpt-test".into(),
+            models: vec![MagpieModelInput {
+                id: "openai/gpt-test".into(),
+                name: "Test model".into(),
+                properties: Map::new(),
+            }],
+            decision_models: vec![],
+            launch_plain: String::new(),
+        };
+
+        assert!(launch_plan(&input).unwrap_err().contains("Apply"));
+        let preview = preview(&input).unwrap();
+        let receipt = apply(&input, &preview.plan_token).unwrap();
+        let plan = launch_plan(&input).unwrap();
+        assert_eq!(plan.program, "fixture-agent");
+        assert_eq!(
+            plan.args,
+            vec![
+                "--settings",
+                config_dir
+                    .path()
+                    .join("agent.json")
+                    .to_string_lossy()
+                    .as_ref(),
+                "--model",
+                "openai/gpt-test",
+            ]
+        );
+        assert_eq!(
+            plan.env,
+            vec![
+                ("API_KEY".into(), "local-gateway-key".into()),
+                ("BASE_URL".into(), "http://127.0.0.1:3425/v1".into()),
+            ]
+        );
+        let applied_path = config_dir.path().join("agent.json");
+        let applied_bytes = std::fs::read(&applied_path).unwrap();
+        let mut without_final_newline = applied_bytes.clone();
+        if without_final_newline.ends_with(b"\n") {
+            without_final_newline.pop();
+        }
+        std::fs::write(&applied_path, without_final_newline).unwrap();
+        assert!(launch_plan(&input).is_ok());
+        std::fs::write(&applied_path, applied_bytes).unwrap();
+        input.launch_plain = "remote-control".into();
+        let native = launch_plan(&input).unwrap();
+        assert_eq!(native.program, "fixture-agent");
+        assert_eq!(native.args, vec!["remote-control"]);
+        assert!(native.env.is_empty());
+        input.launch_plain = "not-declared".into();
+        assert!(launch_plan(&input)
+            .unwrap_err()
+            .contains("was not declared"));
+        rollback(&receipt).unwrap();
+    }
+
+    #[test]
+    fn launch_metadata_rejects_shell_operators_in_flag_names() {
+        let descriptor = MagpieAgentDescriptor {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            config: "~/.config/fixture/settings.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: "fixture".into(),
+            dir: String::new(),
+            ua: Vec::new(),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: Some(MagpieAgentLaunchDescriptor {
+                env: BTreeMap::new(),
+                model: "--model".into(),
+                args: BTreeMap::from([("--settings; touch /tmp/bad".into(), "{config}".into())]),
+                plain: Vec::new(),
+            }),
+        };
+        assert!(validate_descriptor(&descriptor).is_err());
     }
 }

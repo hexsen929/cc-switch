@@ -67,6 +67,10 @@ pub struct MagpieProviderActions {
 pub struct MagpiePreparedPagePlugin {
     pub plugin_id: String,
     pub extensions: PackageExtensions,
+    /// A frontend cache key so updating a package reloads its page iframe.
+    pub content_sha256: String,
+    /// Resolved package icon file, if the page declares one.
+    pub page_icon_path: Option<String>,
 }
 
 /// Enumerates already-prepared, enabled Page packages without installing npm
@@ -109,10 +113,17 @@ pub async fn list_prepared_magpie_page_plugins(
         let Ok(extensions) = crate::proxy::magpie_extensions::read_package_extensions(&root) else {
             continue;
         };
-        if !extensions.panels.is_empty() {
+        if extensions.page.is_some() || !extensions.panels.is_empty() {
+            let page_icon_path = extensions
+                .page
+                .as_ref()
+                .and_then(|page| page.icon.as_ref())
+                .map(|icon| icon.resolved.to_string_lossy().into_owned());
             result.push(MagpiePreparedPagePlugin {
                 plugin_id,
                 extensions,
+                content_sha256: plugin.content_sha256,
+                page_icon_path,
             });
         }
     }

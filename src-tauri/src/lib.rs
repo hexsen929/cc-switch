@@ -1447,6 +1447,8 @@ pub fn run() {
             // 且开启故障转移时才刷额度，否则一个网络请求都不发（不选额度路由即零影响）。
             crate::services::quota_refresh::start_worker(app.handle().clone());
             log::info!("✓ Quota-aware routing refresher started (gated on smart/pace)");
+            crate::services::magpie_checkin::start_worker(app.handle().clone());
+            log::info!("✓ Magpie check-in worker started (per-account opt-in required)");
 
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
@@ -2010,6 +2012,7 @@ pub fn run() {
             commands::discover_provider_plugin_magpie_agents,
             commands::preview_magpie_agent_config,
             commands::apply_magpie_agent_config,
+            commands::launch_magpie_agent,
             commands::rollback_magpie_agent_config,
             commands::discover_provider_plugin_magpie_extensions,
             commands::load_magpie_plugin_html,
@@ -2021,6 +2024,7 @@ pub fn run() {
             commands::save_provider_plugin_account_settings,
             commands::install_provider_plugin,
             commands::set_provider_plugin_enabled,
+            commands::set_provider_plugin_checkin_account,
             commands::save_provider_plugin_settings,
             commands::save_provider_plugin_privacy_models,
             commands::probe_provider_plugin_privacy_model,

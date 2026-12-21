@@ -661,13 +661,63 @@ fn privacy_model_fingerprint(
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(package_fingerprint(root, plugin, extensions).as_bytes());
+    hasher.update(privacy_model_version_generation(version, weights_stamp).as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Magpie keeps a running helper and its classification cache when only the
+/// display name or score threshold changes. Those fields are read on every
+/// request. Launcher identity, revision, path, and the current weights stamp
+/// determine whether a new model generation is required.
+fn privacy_model_version_generation(version: &PrivacyModelOption, weights_stamp: &str) -> String {
+    let mut hasher = Sha256::new();
     hasher.update(version.id.as_bytes());
-    hasher.update(version.name.as_bytes());
     hasher.update(version.revision.as_bytes());
     hasher.update(version.path.as_bytes());
-    hasher.update(version.min_score.to_le_bytes());
     hasher.update(weights_stamp.as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+fn changed_privacy_model_version_ids(
+    previous: &[PrivacyModelOption],
+    next: &[PrivacyModelOption],
+) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|old| {
+            !next
+                .iter()
+                .any(|new| new.id == old.id && new.path == old.path && new.revision == old.revision)
+        })
+        .map(|model| model.id.clone())
+        .collect()
+}
+
+/// Retire model processes whose configured version was removed or whose
+/// revision/path changed. Name and threshold edits keep the process and cache,
+/// matching Magpie's external privacy model generation semantics.
+pub async fn invalidate_changed_plugin_model_processes(
+    plugin_id: &str,
+    previous_settings: &serde_json::Value,
+    next_settings: &serde_json::Value,
+) {
+    let previous = match parse_privacy_model_options(previous_settings) {
+        Ok(models) => models,
+        Err(_) => {
+            stop_plugin_model_process(plugin_id, None).await;
+            return;
+        }
+    };
+    let next = match parse_privacy_model_options(next_settings) {
+        Ok(models) => models,
+        Err(_) => {
+            stop_plugin_model_process(plugin_id, None).await;
+            return;
+        }
+    };
+    for model_id in changed_privacy_model_version_ids(&previous, &next) {
+        stop_plugin_model_process(plugin_id, Some(&model_id)).await;
+    }
 }
 
 fn validate_span(text: &str, span: &MagpiePrivacySpan) -> Result<(), String> {
@@ -870,6 +920,80 @@ mod tests {
         }
         let parsed = parse_privacy_model_options(&valid).unwrap();
         assert_eq!(parsed[0].min_score, 0.0);
+    }
+
+    fn test_privacy_model_option(
+        id: &str,
+        name: &str,
+        path: &str,
+        revision: &str,
+        min_score: f64,
+    ) -> PrivacyModelOption {
+        PrivacyModelOption {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            revision: revision.into(),
+            min_score,
+        }
+    }
+
+    #[test]
+    fn privacy_model_generation_ignores_display_name_and_threshold() {
+        let original =
+            test_privacy_model_option("local-v1", "Local model", "/models/pii.gguf", "r1", 0.6);
+        let renamed_and_rethresholded =
+            test_privacy_model_option("local-v1", "Renamed model", "/models/pii.gguf", "r1", 0.85);
+        assert_eq!(
+            privacy_model_version_generation(&original, "weights-a"),
+            privacy_model_version_generation(&renamed_and_rethresholded, "weights-a")
+        );
+    }
+
+    #[test]
+    fn privacy_model_generation_changes_with_revision_path_or_weights() {
+        let original =
+            test_privacy_model_option("local-v1", "Local model", "/models/pii.gguf", "r1", 0.6);
+        let generation = privacy_model_version_generation(&original, "weights-a");
+        let changed_revision =
+            test_privacy_model_option("local-v1", "Local model", "/models/pii.gguf", "r2", 0.6);
+        let changed_path =
+            test_privacy_model_option("local-v1", "Local model", "/models/updated.gguf", "r1", 0.6);
+        assert_ne!(
+            generation,
+            privacy_model_version_generation(&changed_revision, "weights-a")
+        );
+        assert_ne!(
+            generation,
+            privacy_model_version_generation(&changed_path, "weights-a")
+        );
+        assert_ne!(
+            generation,
+            privacy_model_version_generation(&original, "weights-b")
+        );
+    }
+
+    #[test]
+    fn privacy_model_option_edits_only_retire_removed_or_revised_versions() {
+        let previous = vec![
+            test_privacy_model_option("stable", "Old name", "/models/stable", "r1", 0.5),
+            test_privacy_model_option("moved", "Moved", "/models/old", "r1", 0.5),
+            test_privacy_model_option("revised", "Revised", "/models/revised", "r1", 0.5),
+            test_privacy_model_option("removed", "Removed", "/models/gone", "r1", 0.5),
+        ];
+        let next = vec![
+            test_privacy_model_option("stable", "New name", "/models/stable", "r1", 0.8),
+            test_privacy_model_option("moved", "Moved", "/models/new", "r1", 0.5),
+            test_privacy_model_option("revised", "Revised", "/models/revised", "r2", 0.5),
+        ];
+        assert_eq!(
+            changed_privacy_model_version_ids(&previous, &next),
+            vec![
+                "moved".to_owned(),
+                "revised".to_owned(),
+                "removed".to_owned()
+            ]
+        );
     }
 
     #[test]

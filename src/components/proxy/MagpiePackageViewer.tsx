@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { settingsApi } from "@/lib/api/settings";
+import { copyText } from "@/lib/clipboard";
 import type { MagpiePackageExtensions } from "@/lib/api/providerPlugins";
 import {
   magpiePackageHtmlApi,
@@ -15,6 +17,10 @@ interface MagpiePackageViewerProps {
   onActionResult?: (success: boolean) => void;
   panelSlot?: MagpiePanelSlot;
   context?: MagpiePageContext;
+  pageMode?: boolean;
+  visible?: boolean;
+  onBusyChange?: (busy: boolean) => void;
+  pageTitle?: string;
 }
 
 export type MagpiePanelSlot = "agents" | "usage" | "settings" | "provider";
@@ -74,9 +80,10 @@ function isolatedDocument(
       try{Promise.resolve(fn(data)).then(()=>finish(requestId,true),()=>finish(requestId,false))}
       catch{finish(requestId,false)}
     };
-    const call=(method,params)=>new Promise((resolve,reject)=>{
+    const call=(method,params,userActivated=false)=>new Promise((resolve,reject)=>{
       const id=String(++next);
-      const send=()=>parent.postMessage({magpie:1,event:"request",id,method,params},"*");
+      const activation=userActivated===true&&navigator.userActivation?.isActive===true;
+      const send=()=>parent.postMessage({magpie:1,event:"request",id,method,params,userActivated:activation},"*");
       const handler=(event)=>{
         if(event.source!==parent||event.data?.magpie!==1||event.data?.event!=="response"||event.data?.id!==id)return;
         removeEventListener("message",handler);
@@ -107,9 +114,9 @@ function isolatedDocument(
       },
       onTheme(fn){if(typeof fn==="function")themed.push(fn)},
       onVisibility(fn){if(typeof fn==="function")visibility.push(fn)},
-      busy(){},
+      busy(on){parent.postMessage({magpie:1,method:"busy",params:{busy:!!on}},"*")},
       options:{get:()=>call("options.get"),set:(options)=>call("options.set",{options})},
-      read:(name,params)=>call("read",{name,params}),open:unavailable,copy:unavailable,
+      read:(name,params)=>call("read",{name,params}),open:(url)=>call("url.open",{url},true),copy:(text)=>call("text.copy",{text},true),
       openPlugin:(name)=>{
         if(!api.visible)return Promise.reject(new Error("Magpie plugins can only be opened while the page is visible"));
         return call("plugin.open",{name});
@@ -193,6 +200,9 @@ function PackageFrame({
   context,
   onActionResult,
   panelSlot,
+  pageMode,
+  visible = true,
+  onBusyChange,
 }: {
   pluginId: string;
   item: ViewItem;
@@ -200,6 +210,9 @@ function PackageFrame({
   context?: MagpiePageContext;
   onActionResult?: (success: boolean) => void;
   panelSlot?: MagpiePanelSlot;
+  pageMode?: boolean;
+  visible?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [document, setDocument] = useState<MagpiePluginHtmlDocument | null>(
@@ -323,6 +336,15 @@ function PackageFrame({
     };
   }, [document, pluginId, item.relative]);
 
+  useEffect(() => {
+    const target = frameRef.current?.contentWindow;
+    if (!document || !target || !pageMode) return;
+    target.postMessage(
+      { magpie: 1, event: "visibility", data: { visible } },
+      "*",
+    );
+  }, [document, pageMode, visible]);
+
   if (error) {
     return <p className="p-3 text-xs text-danger">{error}</p>;
   }
@@ -339,9 +361,17 @@ function PackageFrame({
       className={
         panelSlot
           ? "w-full bg-transparent"
-          : "h-[min(72vh,720px)] min-h-[320px] w-full bg-white"
+          : pageMode
+            ? "h-full min-h-0 w-full bg-transparent"
+            : "h-[min(72vh,720px)] min-h-[320px] w-full bg-white"
       }
-      style={panelSlot ? { height: panelHeight } : undefined}
+      style={
+        panelSlot
+          ? { height: panelHeight }
+          : pageMode
+            ? { width: "100%", height: "100%" }
+            : undefined
+      }
       title={item.title}
       srcDoc={isolatedDocument(document, context)}
       sandbox="allow-scripts"
@@ -363,7 +393,19 @@ function PackageFrame({
             magpie?: unknown;
             method?: unknown;
             params?: unknown;
+            userActivated?: unknown;
           };
+          if (
+            envelope.magpie === 1 &&
+            envelope.method === "busy" &&
+            pageMode &&
+            envelope.params &&
+            typeof envelope.params === "object" &&
+            typeof (envelope.params as { busy?: unknown }).busy === "boolean"
+          ) {
+            onBusyChange?.((envelope.params as { busy: boolean }).busy);
+            return;
+          }
           if (
             envelope.magpie === 1 &&
             envelope.method === "size" &&
@@ -388,6 +430,7 @@ function PackageFrame({
             id?: unknown;
             method?: unknown;
             params?: unknown;
+            userActivated?: unknown;
           };
           if (
             request.magpie !== 1 ||
@@ -396,6 +439,84 @@ function PackageFrame({
             typeof request.method !== "string"
           )
             return;
+          if (request.method === "url.open" || request.method === "text.copy") {
+            if (
+              request.userActivated !== true ||
+              globalThis.navigator.userActivation?.isActive !== true ||
+              !globalThis.document.hasFocus() ||
+              globalThis.document.visibilityState === "hidden" ||
+              globalThis.document.activeElement !== frame ||
+              (pageMode && !visible)
+            ) {
+              frame.contentWindow?.postMessage(
+                {
+                  magpie: 1,
+                  event: "response",
+                  id: request.id,
+                  error:
+                    "Magpie page APIs require a visible page and a user action",
+                },
+                "*",
+              );
+              return;
+            }
+            const params =
+              request.params && typeof request.params === "object"
+                ? (request.params as Record<string, unknown>)
+                : {};
+            let safeUrl: string | null = null;
+            if (
+              request.method === "url.open" &&
+              typeof params.url === "string"
+            ) {
+              try {
+                const url = new URL(params.url);
+                if (
+                  url.href.length <= 4096 &&
+                  (url.protocol === "http:" || url.protocol === "https:") &&
+                  !url.username &&
+                  !url.password
+                ) {
+                  safeUrl = url.href;
+                }
+              } catch {
+                safeUrl = null;
+              }
+            }
+            const operation =
+              request.method === "url.open"
+                ? safeUrl
+                  ? settingsApi.openExternal(safeUrl)
+                  : Promise.reject(new Error("Magpie page URL is invalid"))
+                : typeof params.text === "string" &&
+                    params.text.length <= 1_000_000
+                  ? copyText(params.text)
+                  : Promise.reject(new Error("Magpie page text is invalid"));
+            void operation
+              .then((result) => {
+                frame.contentWindow?.postMessage(
+                  {
+                    magpie: 1,
+                    event: "response",
+                    id: request.id,
+                    result: result ?? { ok: true },
+                  },
+                  "*",
+                );
+              })
+              .catch((reason: unknown) => {
+                frame.contentWindow?.postMessage(
+                  {
+                    magpie: 1,
+                    event: "response",
+                    id: request.id,
+                    error: String(reason),
+                  },
+                  "*",
+                );
+              });
+            return;
+          }
           if (pendingBridgeRequests.current.has(request.id)) return;
           pendingBridgeRequests.current.add(request.id);
           const post = (result?: unknown, error?: unknown) => {
@@ -508,6 +629,10 @@ export function MagpiePackageViewer({
   onActionResult,
   panelSlot,
   context,
+  pageMode = false,
+  visible = true,
+  onBusyChange,
+  pageTitle,
 }: MagpiePackageViewerProps) {
   const { t } = useTranslation();
   const items: ViewItem[] = [
@@ -515,14 +640,17 @@ export function MagpiePackageViewer({
       ? [
           {
             key: "page",
-            title: extensions.page.title || t("proxy.magpieAgent.pluginPage"),
+            title:
+              pageTitle ||
+              extensions.page.title ||
+              t("proxy.magpieAgent.pluginPage"),
             slot: "page",
             relative: extensions.page.file.relative,
           },
         ]
       : []),
     ...extensions.panels
-      .filter((panel) => !panelSlot || panel.slot === panelSlot)
+      .filter((panel) => !pageMode && (!panelSlot || panel.slot === panelSlot))
       .map((panel, index) => ({
         key: `panel-${index}-${panel.slot}`,
         title:
@@ -551,6 +679,28 @@ export function MagpiePackageViewer({
   ]);
   if (!items.length) return null;
   const selected = items.find((item) => item.key === selectedKey) ?? items[0];
+
+  if (pageMode) {
+    const page = items.find((item) => item.key === "page");
+    if (!page) return null;
+    return (
+      <section
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        style={visible ? undefined : { display: "none" }}
+        aria-hidden={!visible}
+      >
+        <PackageFrame
+          key={`${pluginId}:${page.key}:route`}
+          pluginId={pluginId}
+          item={page}
+          context={context}
+          pageMode
+          visible={visible}
+          onBusyChange={onBusyChange}
+        />
+      </section>
+    );
+  }
 
   if (panelSlot) {
     return (

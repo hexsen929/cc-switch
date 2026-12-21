@@ -186,6 +186,18 @@ pub async fn apply_magpie_agent_config(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn launch_magpie_agent(
+    state: State<'_, crate::store::AppState>,
+    mut input: MagpieAgentConnectInput,
+) -> Result<(), String> {
+    validated_package_root(&state, &mut input).await?;
+    let plan = tauri::async_runtime::spawn_blocking(move || magpie_agent::launch_plan(&input))
+        .await
+        .map_err(|error| format!("Magpie Agent launch plan failed: {error}"))??;
+    crate::commands::terminal_launch::launch_magpie_agent_in_terminal(&plan)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn rollback_magpie_agent_config(receipt: MagpieAgentApplyReceipt) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || magpie_agent::rollback(&receipt))
         .await

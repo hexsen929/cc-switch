@@ -314,6 +314,9 @@ export function ProviderPluginsPanel() {
   const runtimeProvider = runtimeInfo?.providers.find(
     (item) => item.id === runtimeProviderId,
   );
+  const checkinAccounts = runtimeProvider?.capabilities?.includes("checkin")
+    ? (runtimeProvider.accounts ?? [])
+    : [];
   const declaredCapabilities =
     selectedPlugin?.bundle.manifest.capabilities ?? [];
   const availableCapabilities =
@@ -495,6 +498,7 @@ export function ProviderPluginsPanel() {
     try {
       const next = await operation();
       setRegistry(next);
+      window.dispatchEvent(new Event("magpie-page-plugins-changed"));
       if (pluginId && !next.plugins[pluginId]) setPluginId("");
     } catch (error) {
       toast.error(String(error));
@@ -888,7 +892,13 @@ export function ProviderPluginsPanel() {
     }
   };
   const accountAction = async (
-    operation: "import" | "logout" | "refresh" | "checkin" | "keepAlive",
+    operation:
+      | "import"
+      | "logout"
+      | "refresh"
+      | "checkin"
+      | "calls"
+      | "keepAlive",
   ) => {
     if (
       operationBusy ||
@@ -906,14 +916,20 @@ export function ProviderPluginsPanel() {
       const params =
         operation === "import"
           ? { auth: JSON.parse(importText) as unknown }
-          : {};
+          : operation === "calls"
+            ? { since: Date.now() - 30 * 24 * 60 * 60 * 1000 }
+            : {};
       const raw = await runLogin({ operation, ...params });
       if (operation === "logout") {
         if (generation !== selectionGeneration.current) return;
         setOutput(displayResult(raw));
         setProviders(await providersApi.getAll(app));
         await refreshRuntimeInfo(generation);
-      } else if (operation === "checkin" || operation === "keepAlive") {
+      } else if (
+        operation === "checkin" ||
+        operation === "calls" ||
+        operation === "keepAlive"
+      ) {
         if (generation === selectionGeneration.current)
           setOutput(displayResult(raw));
       } else {
@@ -1259,6 +1275,22 @@ export function ProviderPluginsPanel() {
                     onClick={() => void accountAction("checkin")}
                   >
                     {t("providerPlugins.checkin")}
+                  </Button>
+                )}
+              {selectedPlugin?.bundle.manifest.runtime?.package &&
+                runtimeProvider?.capabilities?.includes("calls") && (
+                  <Button
+                    variant="neutral"
+                    disabled={
+                      operationBusy ||
+                      !boundToPlugin ||
+                      !bindingPermissionsConfirmed ||
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
+                    }
+                    onClick={() => void accountAction("calls")}
+                  >
+                    {t("providerPlugins.outsideCalls")}
                   </Button>
                 )}
               {selectedPlugin?.bundle.manifest.runtime?.package &&
@@ -1826,6 +1858,49 @@ export function ProviderPluginsPanel() {
                 })}
               </p>
             ) : null}
+            {checkinAccounts.length > 0 && (
+              <fieldset className="space-y-2 rounded-md border border-border p-2">
+                <legend className="px-1 text-xs font-medium">
+                  {t("providerPlugins.scheduledCheckin")}
+                </legend>
+                <p className="text-xs text-fg-2">
+                  {t("providerPlugins.scheduledCheckinDescription")}
+                </p>
+                {checkinAccounts.map((account) => {
+                  const checked =
+                    selectedPlugin?.scheduledCheckinAccounts?.[
+                      runtimeProviderId
+                    ]?.includes(account.id) ?? false;
+                  return (
+                    <label
+                      key={`${runtimeProviderId}:${account.id}`}
+                      className="flex items-center gap-2 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={
+                          operationBusy ||
+                          !selectedPlugin?.enabled ||
+                          !selectedPlugin.grantedPermissions.processExecution
+                        }
+                        onChange={(event) =>
+                          void updateRegistry(() =>
+                            providerPluginsApi.setScheduledCheckinAccount(
+                              pluginId,
+                              runtimeProviderId,
+                              account.id,
+                              event.target.checked,
+                            ),
+                          )
+                        }
+                      />
+                      <span>{account.id}</span>
+                    </label>
+                  );
+                })}
+              </fieldset>
+            )}
             {boundToPlugin && providerId && (
               <Button
                 variant="neutral"
