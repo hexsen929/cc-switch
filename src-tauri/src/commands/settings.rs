@@ -960,10 +960,10 @@ pub async fn set_privacy_filter_config(
         .get_privacy_filter_config()
         .map_err(|error| error.to_string())?;
     state.db.set_privacy_filter_config(&config)?;
-    if (!config.enabled
+    if !config.enabled
         || previous.magpie_rule_plugin_id != config.magpie_rule_plugin_id
         || previous.magpie_model_plugin_id != config.magpie_model_plugin_id
-        || previous.magpie_model_id != config.magpie_model_id)
+        || previous.magpie_model_id != config.magpie_model_id
     {
         for plugin_id in [
             previous.magpie_rule_plugin_id.as_str(),

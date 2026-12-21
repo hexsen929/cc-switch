@@ -68,10 +68,12 @@ impl std::ops::Deref for MagpieGatewayRun {
 
 impl Drop for MagpieGatewayRunInner {
     fn drop(&mut self) {
+        let plugin_id = self.plugin_id.clone();
         let host = self.host.clone();
         let request_id = self.request_id.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                log::debug!("[Magpie hooks] finishing request run for {plugin_id}");
                 let _ = tokio::time::timeout(
                     std::time::Duration::from_secs(1),
                     host.call(

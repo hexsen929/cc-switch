@@ -4640,7 +4640,7 @@
       "panelTitle": "Magpie {{slot}} panel",
       "pagePreview": "Plugin page preview",
       "pageOrPanel": "Magpie page or panel",
-      "previewLimit": "The isolated preview supports menu action notifications. Other Magpie page APIs and network access remain unavailable.",
+      "previewLimit": "Önizleme yalıtılmıştır ve ağa erişmez. ready, tema/görünürlük geri çağrıları, eklenti seçenekleri ve istenen toplu okumalar desteklenir.",
       "pageLoading": "Loading plugin page…",
       "sectionTitle": "Magpie Agent connection",
       "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config.",
@@ -6993,7 +6993,7 @@
     "runtime": "JavaScript çalışma zamanı",
     "nodeRuntime": "Node.js (varsayılan)",
     "bunRuntime": "Bun",
-    "packageRuntimeHint": "OpenCode v1 uyumlu bir Magpie Provider npm paketi veya yerel dizin kullanılabilir. Bu bağdaştırıcı Provider ve kimlik doğrulama arayüzlerini ve bazı Magpie uzantılarını destekler, tüm Magpie eklenti türlerini desteklemez. Varsayılan Node.js'tir. Bun'a özel API kullanan eklentiler için Bun seçin. Çalışma zamanı indirilmez veya pakete eklenmez.",
+    "packageRuntimeHint": "OpenCode v1 uyumlu Magpie Provider npm paketi veya yerel dizin kullanılabilir. Provider, middleware, hooks, tools, search, Agent, Page/Panel/action ve privacyRules/models bağdaştırıcıları bulunur. Page hizmetleri, gerçek Panel yuvaları, görseller, keep-alive ve model kataloğu yönetimi henüz desteklenmez. Varsayılan Node.js’tir; Bun’a özel API’ler için Bun seçin. Çalışma zamanı indirilmez veya pakete eklenmez.",
     "packageSourcePinRequired": "npm paket kaynağı @scope/name@1.2.3 gibi kesin bir sürüme sabitlenmelidir.",
     "providerSelectionSaved": "Seçilen eklenti Provider'ı kaydedildi.",
     "saveProviderSelection": "Eklenti Provider seçimini kaydet",
@@ -7062,6 +7062,10 @@
     "accountObjectRequired": "Hesap ayarları bir JSON nesnesi olmalıdır",
     "settingsObjectRequired": "Eklenti ayarları bir JSON nesnesi olmalıdır",
     "magpieActionContext": "Bu eklenti eylemine yalnızca seçilen Provider kimliği ve adı iletilir.",
+    "magpieAgentActionContext": "Bu eylem yalnızca {{agent}} kimliği ve adını alır.",
+    "runMagpieAgentAction": "{{agent}} için çalıştır",
+    "magpieActionComplete": "Magpie eylemi tamamlandı.",
+    "magpieActionFailed": "Magpie eylemi başarısız oldu.",
     "providerCapabilityPermission": "Provider oturum açma, model, kota ve aktarım kancalarını ekler. Yalnızca Agent, Page, Tools, Search, middleware veya privacy içeren paketlerde kapatın.",
     "magpieExtensionsPermission": "Paketteki Magpie Agent, Page, Panel/Action ve Privacy bildirimlerini bulur. Bulunması her bildirimin çalıştırıldığı anlamına gelmez."
   }

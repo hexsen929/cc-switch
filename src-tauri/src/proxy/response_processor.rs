@@ -279,7 +279,9 @@ async fn run_magpie_response_hooks(
                 }),
             });
             if let Ok(Ok(result)) = tokio::time::timeout(
-                Duration::from_secs(5),
+                // Magpie async gateway hooks allow up to 30s per plugin.
+                // Middleware itself has a shorter 5s response-hook deadline.
+                Duration::from_secs(31),
                 run.host.call(
                     "plugin.gateway.onResponse",
                     serde_json::json!({

@@ -1399,7 +1399,8 @@ async function magpieGatewayHook(params, signal, hookName) {
     ]);
     Object.assign(sharedContext, context, { signal: hookSignal });
     if (hookName === "onAccount") sharedContext.account = clone(payload);
-    if (hookName === "onProvider") sharedContext.provider = clone(context);
+    if (hookName === "onProvider")
+      sharedContext.provider = clone(context.provider);
     try {
       const result = await bounded(
         Promise.resolve().then(() =>

@@ -4727,7 +4727,7 @@
       "panelTitle": "Magpie {{slot}} panel",
       "pagePreview": "Plugin page preview",
       "pageOrPanel": "Magpie page or panel",
-      "previewLimit": "The isolated preview supports menu action notifications. Other Magpie page APIs and network access remain unavailable.",
+      "previewLimit": "미리보기는 격리되어 네트워크에 연결되지 않습니다. ready, 테마/표시 상태 콜백, 플러그인 옵션, 요청된 집계 읽기를 지원합니다.",
       "pageLoading": "Loading plugin page…",
       "sectionTitle": "Magpie Agent connection",
       "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config.",
@@ -6993,7 +6993,7 @@
     "runtime": "JavaScript 런타임",
     "nodeRuntime": "Node.js(기본값)",
     "bunRuntime": "Bun",
-    "packageRuntimeHint": "OpenCode v1 호환 Magpie Provider npm 패키지 또는 로컬 디렉터리를 사용할 수 있습니다. 이 어댑터는 Provider와 인증 인터페이스 및 일부 Magpie 확장을 지원하며 모든 Magpie 플러그인 유형을 지원하지는 않습니다. 기본 런타임은 Node.js이며 Bun 전용 API를 쓰는 플러그인은 Bun을 선택하세요. 런타임은 내려받거나 번들에 포함하지 않습니다.",
+    "packageRuntimeHint": "OpenCode v1 호환 Magpie Provider npm 패키지 또는 로컬 디렉터리를 사용할 수 있습니다. Provider, middleware, hooks, tools, search, Agent, Page/Panel/action, privacyRules/models 어댑터를 제공합니다. Page 서비스, 실제 Panel 슬롯, 이미지, keep-alive, 모델 카탈로그 관리는 아직 지원하지 않습니다. 기본 런타임은 Node.js이며 Bun 전용 API에는 Bun을 선택하세요. 런타임은 내려받거나 번들에 포함하지 않습니다.",
     "packageSourcePinRequired": "npm 패키지 소스는 @scope/name@1.2.3처럼 정확한 버전으로 고정해야 합니다.",
     "providerSelectionSaved": "선택한 플러그인 Provider를 저장했습니다.",
     "saveProviderSelection": "플러그인 Provider 선택 저장",
@@ -7062,6 +7062,10 @@
     "accountObjectRequired": "계정 설정은 JSON 객체여야 합니다",
     "settingsObjectRequired": "플러그인 설정은 JSON 객체여야 합니다",
     "magpieActionContext": "이 플러그인 작업에는 선택한 Provider의 ID와 이름만 전달됩니다.",
+    "magpieAgentActionContext": "이 작업에는 {{agent}}의 ID와 이름만 전달됩니다.",
+    "runMagpieAgentAction": "{{agent}}에 대해 실행",
+    "magpieActionComplete": "Magpie 작업이 완료되었습니다.",
+    "magpieActionFailed": "Magpie 작업에 실패했습니다.",
     "providerCapabilityPermission": "Provider 로그인, 모델, 할당량, 전송 훅을 포함합니다. Agent, Page, Tools, Search, middleware 또는 privacy 확장만 있는 패키지는 끌 수 있습니다.",
     "magpieExtensionsPermission": "패키지의 Magpie Agent, Page, Panel/Action, Privacy 선언을 검색합니다. 검색은 모든 선언의 실행 지원을 의미하지 않습니다."
   }

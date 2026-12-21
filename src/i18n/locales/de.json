@@ -4727,7 +4727,7 @@
       "panelTitle": "Magpie {{slot}} panel",
       "pagePreview": "Plugin page preview",
       "pageOrPanel": "Magpie page or panel",
-      "previewLimit": "The isolated preview supports menu action notifications. Other Magpie page APIs and network access remain unavailable.",
+      "previewLimit": "Die Vorschau läuft isoliert und ohne Netzwerk. Unterstützt werden ready, Theme-/Sichtbarkeits-Callbacks, Plugin-Optionen und angeforderte aggregierte Lesezugriffe.",
       "pageLoading": "Loading plugin page…",
       "sectionTitle": "Magpie Agent connection",
       "sectionDescription": "Read installed magpie.agent packages, preview connect() output, then apply it to the Agent JSON config.",
@@ -6993,7 +6993,7 @@
     "runtime": "JavaScript-Laufzeit",
     "nodeRuntime": "Node.js (Standard)",
     "bunRuntime": "Bun",
-    "packageRuntimeHint": "Verwende ein mit OpenCode v1 kompatibles Magpie-Provider-npm-Paket oder ein lokales Verzeichnis. Dieser Adapter unterstützt Provider- und Authentifizierungs-Schnittstellen sowie ausgewählte Magpie-Erweiterungen, aber nicht alle Magpie-Plugin-Typen. Standard ist Node.js. Wähle Bun für Plugins mit Bun-spezifischen APIs. Die Laufzeit wird nicht heruntergeladen oder gebündelt.",
+    "packageRuntimeHint": "Verwende ein mit OpenCode v1 kompatibles Magpie-Provider-npm-Paket oder ein lokales Verzeichnis. Adapter für Provider, Middleware, Hooks, Tools, Search, Agent, Page/Panel/Actions sowie PrivacyRules/Models sind vorhanden. Page-Dienste, echte Panel-Slots, Bilder, Keep-alive und der Modellkatalog fehlen noch. Node.js ist Standard, Bun kann für Bun-APIs gewählt werden. Die Laufzeit wird nicht heruntergeladen oder gebündelt.",
     "packageSourcePinRequired": "npm-Paketquellen müssen auf eine genaue Version festgelegt sein, zum Beispiel @scope/name@1.2.3.",
     "providerSelectionSaved": "Der ausgewählte Plugin-Provider wurde gespeichert.",
     "saveProviderSelection": "Plugin-Provider-Auswahl speichern",
@@ -7062,6 +7062,10 @@
     "accountObjectRequired": "Kontoeinstellungen müssen ein JSON-Objekt sein",
     "settingsObjectRequired": "Plugineinstellungen müssen ein JSON-Objekt sein",
     "magpieActionContext": "Diese Plugin-Aktion erhält nur ID und Namen des ausgewählten Providers.",
+    "magpieAgentActionContext": "Diese Aktion erhält nur ID und Namen von {{agent}}.",
+    "runMagpieAgentAction": "Für {{agent}} ausführen",
+    "magpieActionComplete": "Magpie-Aktion abgeschlossen.",
+    "magpieActionFailed": "Magpie-Aktion fehlgeschlagen.",
     "providerCapabilityPermission": "Provider-Anmeldung, Modelle, Kontingente und Transport-Hooks einschließen. Für Pakete mit ausschließlich Agent-, Seiten-, Tool-, Search-, Middleware- oder Privacy-Erweiterungen deaktivieren.",
     "magpieExtensionsPermission": "Magpie-Agent-, Seiten-, Panel-/Action- und Privacy-Deklarationen dieses Pakets erkennen. Die Erkennung bedeutet nicht, dass jede Deklaration ausführbar ist."
   }

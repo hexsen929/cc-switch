@@ -417,11 +417,9 @@ async fn apply_magpie_gateway_request_hooks(
         };
         let input = serde_json::json!({"body":body,"context":context,"requestId":request_id});
         let output = match tokio::time::timeout(
-            // Magpie middleware request hooks have a 15s wall-clock limit.
-            // Async `magpie.hooks` enforce their smaller aggregate budget in
-            // the JS host itself, so this outer bound also accommodates the
-            // middleware contract without lengthening those hooks.
-            std::time::Duration::from_secs(16),
+            // Magpie middleware has a 15s request-hook bound. Async gateway
+            // hooks allow a 30s individual budget plus the RPC margin.
+            std::time::Duration::from_secs(31),
             host.call("plugin.gateway.onRequest", input),
         )
         .await
