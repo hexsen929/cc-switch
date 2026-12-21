@@ -402,6 +402,7 @@ async fn prepare_package(
         "providerId": package.provider_id,
         "options": package.options,
         "pluginSettings": plugin_settings,
+        "gatewayHooksGranted": plugin.granted_permissions.gateway_hooks,
         "pluginId": plugin_id,
         "bundleVersion": plugin.bundle.manifest.version
     });

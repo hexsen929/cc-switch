@@ -34,6 +34,10 @@ pub enum ProviderPluginCapability {
     Quota,
     /// OpenCode `tool` hooks exposed to clients through CC Switch's plugin MCP endpoint.
     Tools,
+    /// Magpie `magpie.hooks` gateway request callbacks.
+    GatewayHooks,
+    /// Magpie `search[id]` web-search and page-read APIs.
+    Search,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -57,6 +61,12 @@ pub struct ProviderPluginPermissions {
     /// contain prompts and tool arguments. This is separate from credentials.
     #[serde(default)]
     pub request_data_access: bool,
+    /// Magpie hooks can inspect or modify every routed request body.
+    #[serde(default)]
+    pub gateway_hooks: bool,
+    /// Magpie Search API hooks can receive queries, result URLs, and granted API keys.
+    #[serde(default)]
+    pub search: bool,
     /// Exact origins only. Wildcards, paths, credentials, queries, and fragments are rejected.
     #[serde(default)]
     pub network_origins: Vec<String>,
@@ -287,6 +297,8 @@ pub(crate) fn run_hook_with_permissions(
         ProviderPluginCapability::Transport => bundle.hooks.transport.as_deref(),
         ProviderPluginCapability::Quota => bundle.hooks.quota.as_deref(),
         ProviderPluginCapability::Tools => None,
+        ProviderPluginCapability::GatewayHooks => None,
+        ProviderPluginCapability::Search => None,
     }
     .ok_or(ProviderPluginError::HookNotFound)?
     .to_owned();
@@ -565,13 +577,46 @@ impl ProviderPluginBundle {
             .manifest
             .capabilities
             .contains(&ProviderPluginCapability::Tools)
-            && !self
+            && self
+                .manifest
+                .runtime
+                .as_ref()
+                .is_none_or(|runtime| runtime.package.is_none())
+        {
+            return Err(ProviderPluginError::HookCapabilityMismatch);
+        }
+        if self
+            .manifest
+            .capabilities
+            .contains(&ProviderPluginCapability::GatewayHooks)
+            && (!self
                 .manifest
                 .runtime
                 .as_ref()
                 .is_some_and(|runtime| runtime.package.is_some())
+                || !self.manifest.permissions.gateway_hooks)
         {
             return Err(ProviderPluginError::HookCapabilityMismatch);
+        }
+        if self
+            .manifest
+            .capabilities
+            .contains(&ProviderPluginCapability::Search)
+            && self
+                .manifest
+                .runtime
+                .as_ref()
+                .is_none_or(|runtime| runtime.package.is_none())
+        {
+            return Err(ProviderPluginError::HookCapabilityMismatch);
+        }
+        if self
+            .manifest
+            .capabilities
+            .contains(&ProviderPluginCapability::Search)
+            && !self.manifest.permissions.search
+        {
+            return Err(ProviderPluginError::InvalidGrant);
         }
         for (capability, hook) in [
             (ProviderPluginCapability::Login, &self.hooks.login),
@@ -603,6 +648,8 @@ impl ProviderPluginBundle {
                     | ProviderPluginCapability::Models
                     | ProviderPluginCapability::Transport
                     | ProviderPluginCapability::Quota
+                    | ProviderPluginCapability::GatewayHooks
+                    | ProviderPluginCapability::Search
             )
         });
         if needs_network && self.manifest.permissions.network_origins.is_empty() {
@@ -723,6 +770,9 @@ impl ProviderPluginRegistry {
                 && bundle.manifest.permissions.process_execution,
             request_data_access: old.granted_permissions.request_data_access
                 && bundle.manifest.permissions.request_data_access,
+            gateway_hooks: old.granted_permissions.gateway_hooks
+                && bundle.manifest.permissions.gateway_hooks,
+            search: old.granted_permissions.search && bundle.manifest.permissions.search,
             network_origins: old
                 .granted_permissions
                 .network_origins
@@ -771,6 +821,8 @@ impl ProviderPluginRegistry {
         let requested = &bundle.manifest.permissions;
         let permission_expansion = (requested.process_execution && !old_grants.process_execution)
             || (requested.request_data_access && !old_grants.request_data_access)
+            || (requested.gateway_hooks && !old_grants.gateway_hooks)
+            || (requested.search && !old_grants.search)
             || requested
                 .network_origins
                 .iter()
@@ -786,6 +838,8 @@ impl ProviderPluginRegistry {
                 process_execution: old_grants.process_execution && requested.process_execution,
                 request_data_access: old_grants.request_data_access
                     && requested.request_data_access,
+                gateway_hooks: old_grants.gateway_hooks && requested.gateway_hooks,
+                search: old_grants.search && requested.search,
                 network_origins: old_grants
                     .network_origins
                     .iter()
@@ -1022,6 +1076,8 @@ mod tests {
         let permissions = ProviderPluginPermissions {
             process_execution: false,
             request_data_access: capabilities.contains(&ProviderPluginCapability::Transport),
+            gateway_hooks: false,
+            search: capabilities.contains(&ProviderPluginCapability::Search),
             network_origins: if capabilities.iter().any(|capability| {
                 matches!(
                     capability,

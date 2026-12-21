@@ -1757,6 +1757,7 @@ pub fn run() {
             crate::search_mcp::get_search_mcp_quotas,
             crate::search_mcp::set_search_mcp_config,
             crate::search_mcp::add_search_mcp_to_apps,
+            crate::search_mcp::discover_plugin_search_apis,
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,

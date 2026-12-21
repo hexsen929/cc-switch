@@ -1,5 +1,5 @@
 use crate::{
-    app_config::{AppType, McpApps, McpServer},
+    app_config::{AppType, McpServer},
     provider::Provider,
     proxy::provider_plugins::{
         ProviderPluginBundle, ProviderPluginCapability, ProviderPluginError, ProviderPluginRegistry,
@@ -51,20 +51,35 @@ pub async fn set_plugin_tools_mcp_for_app(
     } else if existing.is_none() {
         return Ok(());
     }
-    let status = state.proxy_service.get_status().await?;
-    let (address, port) = if status.running {
-        (status.address, status.port)
-    } else if enabled {
-        let started = state.proxy_service.start().await?;
-        (started.address, started.port)
+    let previous_server = existing.as_ref().map(|server| server.server.clone());
+    let server_config = if enabled {
+        let status = state.proxy_service.get_status().await?;
+        let (address, port) = if status.running {
+            (status.address, status.port)
+        } else {
+            let started = state.proxy_service.start().await?;
+            (started.address, started.port)
+        };
+        if address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.is_unspecified() && !crate::proxy::gateway_auth::is_loopback_ip(ip))
+        {
+            return Err("Managed plugin-tools MCP requires a loopback-bound gateway. For LAN clients add the URL manually with a scoped gateway key.".into());
+        }
+        let host = match address.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_string(),
+            Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+            Ok(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+            _ => address,
+        };
+        serde_json::json!({
+            "type": "http",
+            "url": format!("http://{host}:{port}/mcp/cc-switch/plugin-tools")
+        })
+    } else if let Some(server) = previous_server {
+        server
     } else {
         return Ok(());
-    };
-    let host = match address.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_string(),
-        Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
-        Ok(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
-        _ => address,
     };
     let mut apps = existing
         .as_ref()
@@ -76,10 +91,7 @@ pub async fn set_plugin_tools_mcp_for_app(
         McpServer {
             id: "cc-switch-magpie-plugin-tools".into(),
             name: "CC Switch Magpie Plugin Tools".into(),
-            server: serde_json::json!({
-                "type": "http",
-                "url": format!("http://{host}:{port}/mcp/cc-switch/plugin-tools")
-            }),
+            server: server_config,
             apps,
             description: Some("Tools exported by enabled Magpie/OpenCode plugins".into()),
             homepage: None,

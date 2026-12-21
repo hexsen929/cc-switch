@@ -163,6 +163,9 @@ export function ProviderPluginsPanel() {
   );
   const [bundleText, setBundleText] = useState("");
   const [approved, setApproved] = useState(false);
+  const [gatewayHooksApproved, setGatewayHooksApproved] = useState(false);
+  const [searchApproved, setSearchApproved] = useState(false);
+  const [pluginToolsApproved, setPluginToolsApproved] = useState(false);
   const [bindingPermissionsConfirmed, setBindingPermissionsConfirmed] =
     useState(false);
   const [accountSettings, setAccountSettings] = useState("{}");
@@ -236,10 +239,20 @@ export function ProviderPluginsPanel() {
               : {}),
           },
         },
-        capabilities: ["login", "models", "transport", "quota", "tools"],
+        capabilities: [
+          "login",
+          "models",
+          "transport",
+          "quota",
+          ...(pluginToolsApproved ? (["tools"] as const) : []),
+          ...(gatewayHooksApproved ? (["gatewayHooks"] as const) : []),
+          ...(searchApproved ? (["search"] as const) : []),
+        ],
         permissions: {
           processExecution: true,
           requestDataAccess: true,
+          gatewayHooks: gatewayHooksApproved,
+          search: searchApproved,
           networkOrigins: [
             baseUrl.origin,
             ...(!isLocalPackageSource(packageSource)
@@ -260,6 +273,9 @@ export function ProviderPluginsPanel() {
     packageVersion,
     packageRuntime,
     packageProvider,
+    pluginToolsApproved,
+    gatewayHooksApproved,
+    searchApproved,
     packageBaseUrl,
   ]);
   const installed = Object.values(registry.plugins);
@@ -457,6 +473,7 @@ export function ProviderPluginsPanel() {
     const needsApproval =
       permissions?.processExecution ||
       permissions?.requestDataAccess ||
+      permissions?.gatewayHooks ||
       Boolean(permissions?.networkOrigins?.length) ||
       Boolean(permissions?.secretScopes?.length);
     if (needsApproval && !approved) {
@@ -1036,6 +1053,45 @@ export function ProviderPluginsPanel() {
             className="font-mono text-xs"
           />
         )}
+        {bundle?.manifest.runtime?.package && (
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={searchApproved}
+              onChange={(event) => {
+                setSearchApproved(event.target.checked);
+                setApproved(false);
+              }}
+            />
+            <span>{t("providerPlugins.searchCapabilityPermission")}</span>
+          </label>
+        )}
+        {bundle?.manifest.runtime?.package && (
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={pluginToolsApproved}
+              onChange={(event) => {
+                setPluginToolsApproved(event.target.checked);
+                setApproved(false);
+              }}
+            />
+            <span>{t("providerPlugins.toolsCapabilityPermission")}</span>
+          </label>
+        )}
+        {bundle?.manifest.runtime?.package && (
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={gatewayHooksApproved}
+              onChange={(event) => {
+                setGatewayHooksApproved(event.target.checked);
+                setApproved(false);
+              }}
+            />
+            <span>{t("providerPlugins.gatewayHooksPermission")}</span>
+          </label>
+        )}
         {bundle && (
           <label className="flex items-start gap-2 text-xs">
             <input
@@ -1052,6 +1108,12 @@ export function ProviderPluginsPanel() {
               {bundle.manifest.permissions?.secretScopes?.join(", ")} ·{" "}
               {bundle.manifest.permissions?.requestDataAccess
                 ? t("providerPlugins.requestData")
+                : ""}{" "}
+              {bundle.manifest.permissions?.gatewayHooks
+                ? t("providerPlugins.gatewayHooksPermission")
+                : ""}{" "}
+              {bundle.manifest.capabilities.includes("search")
+                ? t("providerPlugins.searchCapabilityPermission")
                 : ""}{" "}
               · {t("providerPlugins.confirmPermissions")}
             </span>
@@ -1191,8 +1253,9 @@ export function ProviderPluginsPanel() {
             </div>
           </div>
         ))}
-        {installed.some((item) =>
-          item.bundle.manifest.capabilities.includes("tools"),
+        {installed.some(
+          (item) =>
+            item.enabled && item.bundle.manifest.capabilities.includes("tools"),
         ) && (
           <div className="space-y-2 border-t border-border pt-3">
             <p className="text-xs text-fg-2">

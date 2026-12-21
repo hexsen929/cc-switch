@@ -32,7 +32,6 @@ const NAMESPACE_SEPARATOR: &str = "::";
 
 #[derive(Clone)]
 struct ExposedTool {
-    plugin_id: String,
     plugin_tool_name: String,
     exposed_name: String,
     description: String,
@@ -101,7 +100,6 @@ fn validate_tool_entry(plugin_id: &str, value: &Value) -> Option<ExposedTool> {
         .take(MAX_TOOL_DESCRIPTION_BYTES)
         .collect::<String>();
     Some(ExposedTool {
-        plugin_id: plugin_id.to_owned(),
         plugin_tool_name: tool_name.to_owned(),
         exposed_name: namespaced_name(plugin_id, tool_name),
         description,

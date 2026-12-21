@@ -6,7 +6,9 @@ export type ProviderPluginCapability =
   | "models"
   | "transport"
   | "quota"
-  | "tools";
+  | "tools"
+  | "gatewayHooks"
+  | "search";
 export interface ProviderPluginBundle {
   manifest: {
     id: string;
@@ -29,6 +31,8 @@ export interface ProviderPluginBundle {
     permissions?: {
       processExecution?: boolean;
       requestDataAccess?: boolean;
+      gatewayHooks?: boolean;
+      search?: boolean;
       networkOrigins?: string[];
       secretScopes?: string[];
     };

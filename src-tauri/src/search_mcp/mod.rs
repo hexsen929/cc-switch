@@ -28,6 +28,17 @@ static CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchSource {
     pub engine: String,
+    /// Magpie Search API identity, set when engine == "plugin".
+    pub plugin_id: String,
+    pub search_id: String,
+    pub plugin_name: String,
+    pub search_name: String,
+    pub key_optional: bool,
+    pub need_url: bool,
+    pub reads: bool,
+    /// Auth-bound Search APIs are discovered but held disabled until the
+    /// plugin-account binding path can safely select a card per call.
+    pub auth_provider: String,
     pub enabled: bool,
     /// Optional user-configured relay. SearXNG requires one.
     pub base_url: String,
@@ -43,6 +54,14 @@ impl Default for SearchSource {
     fn default() -> Self {
         Self {
             engine: "tavily".into(),
+            plugin_id: String::new(),
+            search_id: String::new(),
+            plugin_name: String::new(),
+            search_name: String::new(),
+            key_optional: false,
+            need_url: false,
+            reads: false,
+            auth_provider: String::new(),
             enabled: false,
             base_url: String::new(),
             keys: Vec::new(),
@@ -97,7 +116,7 @@ impl SearchMcpConfig {
         if !(5..=120).contains(&self.timeout_seconds)
             || !(1000..=100_000).contains(&self.max_result_chars)
             || self.daily_call_limit > 1_000_000
-            || self.sources.len() > 6
+            || self.sources.len() > 32
         {
             return Err(AppError::InvalidInput(
                 "搜索超时、响应长度或配额超出允许范围".into(),
@@ -105,10 +124,28 @@ impl SearchMcpConfig {
         }
         let mut engines = HashSet::new();
         for source in &mut self.sources {
-            if !["tavily", "brave", "exa", "firecrawl", "you", "searxng"]
+            let source_id = if source.engine == "plugin" {
+                if source.plugin_id.is_empty()
+                    || source.plugin_id.len() > 64
+                    || source.plugin_id.chars().any(char::is_control)
+                    || source.search_id.is_empty()
+                    || source.search_id.len() > 32
+                    || !source
+                        .search_id
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                {
+                    return Err(AppError::InvalidInput("插件搜索源标识无效".into()));
+                }
+                format!("plugin:{}:{}", source.plugin_id, source.search_id)
+            } else if ["tavily", "brave", "exa", "firecrawl", "you", "searxng"]
                 .contains(&source.engine.as_str())
-                || !engines.insert(source.engine.clone())
             {
+                source.engine.clone()
+            } else {
+                return Err(AppError::InvalidInput("搜索源无效或重复".into()));
+            };
+            if !engines.insert(source_id.clone()) {
                 return Err(AppError::InvalidInput("搜索源无效或重复".into()));
             }
             source.base_url = source.base_url.trim().trim_end_matches('/').into();
@@ -122,13 +159,28 @@ impl SearchMcpConfig {
             if source.engine == "searxng" && source.enabled && source.base_url.is_empty() {
                 return Err(AppError::InvalidInput("SearXNG 需要实例地址".into()));
             }
+            if source.engine == "plugin" && source.need_url && source.base_url.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "该插件 Search API 需要填写地址".into(),
+                ));
+            }
+            if source.engine == "plugin" && source.enabled && !source.auth_provider.is_empty() {
+                return Err(AppError::InvalidInput(
+                    "需要 Magpie Provider 登录的插件搜索暂未支持；请改用 API Key 型搜索源".into(),
+                ));
+            }
             if source.clear_keys {
                 source.keys.clear();
             } else if source.keys.is_empty() {
                 source.keys = previous
                     .sources
                     .iter()
-                    .find(|old| old.engine == source.engine)
+                    .find(|old| {
+                        old.engine == source.engine
+                            && (source.engine != "plugin"
+                                || (old.plugin_id == source.plugin_id
+                                    && old.search_id == source.search_id))
+                    })
                     .map(|old| old.keys.clone())
                     .unwrap_or_default();
             }
@@ -154,10 +206,15 @@ impl SearchMcpConfig {
             if source.enabled
                 && source.keys.is_empty()
                 && !["searxng", "you"].contains(&source.engine.as_str())
+                && !(source.engine == "plugin" && source.key_optional)
             {
                 return Err(AppError::InvalidInput(format!(
                     "{} 需要 API 密钥",
-                    source.engine
+                    if source.engine == "plugin" {
+                        source.search_name.clone()
+                    } else {
+                        source.engine.clone()
+                    }
                 )));
             }
         }
@@ -171,6 +228,96 @@ pub struct SearchMcpView {
     config: SearchMcpConfig,
     endpoint: String,
     running: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSearchDefinition {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub id: String,
+    pub name: String,
+    pub keys_url: Option<String>,
+    pub key_optional: bool,
+    pub need_url: bool,
+    pub reads: bool,
+    pub auth: Option<String>,
+}
+
+#[tauri::command]
+pub async fn discover_plugin_search_apis(
+    state: tauri::State<'_, AppState>,
+    plugin_id: String,
+) -> Result<Vec<PluginSearchDefinition>, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&plugin_id)
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin.granted_permissions.process_execution
+                && plugin
+                    .bundle
+                    .manifest
+                    .capabilities
+                    .contains(&crate::proxy::provider_plugins::ProviderPluginCapability::Search)
+                && plugin
+                    .bundle
+                    .manifest
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.package.is_some())
+        })
+        .ok_or_else(|| "启用一个获准运行且声明 Search 能力的插件包后再发现搜索 API".to_string())?;
+    let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+        .host_for(&plugin_id, plugin)
+        .await
+        .map_err(|error| error.to_string())?;
+    let result = host
+        .call("plugin.search.list", serde_json::json!({}))
+        .await
+        .map_err(|error| error.to_string())?;
+    let searches = result
+        .get("searches")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "插件没有返回有效的 search API 列表".to_string())?;
+    Ok(searches
+        .iter()
+        .filter_map(|search| {
+            let id = search.get("id")?.as_str()?.to_string();
+            let name = search.get("name")?.as_str()?.to_string();
+            Some(PluginSearchDefinition {
+                plugin_id: plugin_id.clone(),
+                plugin_name: plugin.bundle.manifest.name.clone(),
+                id,
+                name,
+                keys_url: search
+                    .get("keysURL")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                key_optional: search
+                    .get("keyOptional")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                need_url: search
+                    .get("needURL")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                reads: search
+                    .get("reads")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                auth: search
+                    .get("auth")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+            })
+        })
+        .take(64)
+        .collect())
 }
 
 fn endpoint(address: &str, port: u16) -> String {
@@ -443,9 +590,12 @@ pub async fn handle_mcp(State(state): State<ProxyState>, request: Request) -> Re
                 Ok(()) => {
                     let operation = async {
                         if name == "web_search" {
-                            sources::search(&config, text, count).await
+                            sources::search(&state, &config, text, count).await
                         } else {
-                            network::fetch(text).await
+                            match sources::plugin_read(&state, &config, text).await {
+                                Some(result) => result,
+                                None => network::fetch(text).await,
+                            }
                         }
                     };
                     tokio::time::timeout(

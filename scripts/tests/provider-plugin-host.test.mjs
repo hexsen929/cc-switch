@@ -154,6 +154,24 @@ export default async function fixture(input, options) {
         }),
       },
     },
+    search: {
+      fixture: {
+        name: "Fixture Search",
+        keysURL: "https://search.example.invalid/keys",
+        keyOptional: false,
+        url: true,
+        execute: async ({ query, count, key, url }) => [{
+          title: query + " (" + count + ")",
+          url: url + "/result?q=" + encodeURIComponent(query),
+          text: "key:" + key,
+        }],
+        read: async ({ url, key, base }) => ({
+          title: "Read fixture",
+          url,
+          text: "read:" + key + ":" + base,
+        }),
+      },
+    },
   };
 }
 `;
@@ -274,9 +292,23 @@ async function fixture(t) {
     type: "module",
     main: "wrong-main.mjs",
     exports: { "./server": { import: "./server.mjs" } },
+    magpie: { hooks: "gateway.mjs", middleware: "middleware.mjs" },
   }));
   await writeFile(path.join(target, "wrong-main.mjs"), 'throw new Error("main must not beat exports ./server")\n');
   await writeFile(path.join(target, "server.mjs"), fixtureSource);
+  await writeFile(path.join(target, "gateway.mjs"), `export default {
+    onRequest(body, ctx) {
+      if (body.model === "reject") ctx.reject(403, "blocked by fixture");
+      if (ctx.model === "rewrite-me") return { ...body, model: "rewritten" };
+      return undefined;
+    }
+  }\n`);
+  await writeFile(path.join(target, "middleware.mjs"), `export default {
+    onRequest(body, ctx) {
+      if (body.model === "rewritten") return { ...body, middlewareSeen: ctx.protocol };
+      return undefined;
+    }
+  }\n`);
   const clients = new Set();
   const launch = async () => {
     const client = new RpcClient(spawn(process.execPath, [hostPath], {
@@ -288,6 +320,7 @@ async function fixture(t) {
       target,
       storageDir,
       providerId: "fixture",
+      gatewayHooksGranted: true,
       options: { value: "from-options" },
     });
     return { client, initialized };
@@ -350,6 +383,53 @@ test("loads the package server export and isolates API-key accounts", async (t) 
     }),
     { text: "hello", agent: "claude" },
   );
+  const searches = await client.call("plugin.search.list");
+  assert.deepEqual(searches, {
+    searches: [
+      {
+        id: "fixture",
+        name: "Fixture Search",
+        keysURL: "https://search.example.invalid/keys",
+        keyOptional: false,
+        needURL: true,
+        reads: true,
+      },
+    ],
+  });
+  assert.deepEqual(
+    await client.call("plugin.search.execute", {
+      searchId: "fixture",
+      query: "test",
+      count: 2,
+      key: "search-key",
+      url: "https://search.example.invalid",
+    }),
+    {
+      pages: [
+        {
+          title: "test (2)",
+          url: "https://search.example.invalid/result?q=test",
+          text: "key:search-key",
+          age: "",
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.search.read", {
+      searchId: "fixture",
+      page: "https://page.example.invalid",
+      key: "search-key",
+      url: "https://search.example.invalid",
+    }),
+    {
+      page: {
+        title: "Read fixture",
+        url: "https://page.example.invalid",
+        text: "read:search-key:https://search.example.invalid",
+      },
+    },
+  );
   const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A", inputs: { label: "Account A" } });
   assert.equal(accountA.authenticated, true);
   assert.equal(Object.hasOwn(accountA, "accountCredentials"), false);
@@ -385,6 +465,28 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   await client.call("provider.logout", { account: "card-A" });
   await assert.rejects(client.call("provider.models", { account: "card-A" }));
   assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));
+});
+
+test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
+  const { launch } = await fixture(t);
+  const { client } = await launch();
+  assert.deepEqual(
+    await client.call("plugin.gateway.onRequest", {
+      body: { model: "rewrite-me", messages: [] },
+      context: { model: "rewrite-me", protocol: "claude" },
+    }),
+    {
+      action: "continue",
+      body: { model: "rewritten", messages: [], middlewareSeen: "claude" },
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onRequest", {
+      body: { model: "reject" },
+      context: { model: "reject" },
+    }),
+    { action: "reject", status: 403, message: "blocked by fixture" },
+  );
 });
 
 test("supports code and automatic OAuth callbacks and cancels late credentials", async (t) => {

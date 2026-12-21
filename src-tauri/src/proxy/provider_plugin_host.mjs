@@ -34,6 +34,7 @@ const MAX_AUTH_BYTES = 1024 * 1024;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_GATEWAY_REQUEST_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_WRITES = 8 * 1024 * 1024;
 const MAX_CREDIT = 1024 * 1024;
 const CHUNK_BYTES = 32 * 1024;
@@ -339,7 +340,7 @@ async function initialize(params, signal) {
       accounts = stored.accounts;
       if (process.platform !== "win32") fs.chmodSync(accountPath, 0o600);
     } catch (error) { if (error.code !== "ENOENT") throw error; }
-    host = { storageDir: params.storageDir, accounts, providers: new Map(), hooks: [], config: { provider: {} }, defaultProvider: text(params.providerId) };
+    host = { storageDir: params.storageDir, accounts, providers: new Map(), hooks: [], config: { provider: {} }, defaultProvider: text(params.providerId), gatewayOnRequests: [] };
     host.pluginSettings = object(params.pluginSettings) ? clone(params.pluginSettings) : {};
     const input = {
       client: makeClient(),
@@ -363,6 +364,39 @@ async function initialize(params, signal) {
       ...(object(params.options) ? clone(params.options) : {}),
       ...(object(params.pluginSettings) ? clone(params.pluginSettings) : {}),
     };
+    let gatewayLoaded = false;
+    if (params.gatewayHooksGranted === true) {
+      let packageRoot = params.target;
+      try {
+        if (!fs.statSync(packageRoot).isDirectory()) packageRoot = path.dirname(packageRoot);
+      } catch (error) {
+        throw new Error(`Could not inspect the package directory for Magpie hooks (${publicError(error)})`);
+      }
+      packageRoot = fs.realpathSync(packageRoot);
+      const packageJson = path.join(packageRoot, "package.json");
+      let manifest;
+      try { manifest = JSON.parse(fs.readFileSync(packageJson, "utf8")); }
+      catch (error) { if (error.code !== "ENOENT") throw new Error(`Magpie hook package metadata is invalid (${publicError(error)})`); }
+      const entries = [
+        { kind: "gateway", relative: typeof manifest?.magpie?.hooks === "string" ? manifest.magpie.hooks.trim() : "" },
+        { kind: "middleware", relative: typeof manifest?.magpie?.middleware === "string" ? manifest.magpie.middleware.trim() : (typeof manifest?.magpie?.gateway === "string" ? manifest.magpie.gateway.trim() : "") },
+      ].filter((entry) => entry.relative);
+      for (const entry of entries) {
+        const relative = entry.relative;
+        if (path.isAbsolute(relative)) throw new Error("Magpie hook entry must be relative to the installed package");
+        const file = fs.realpathSync(path.resolve(packageRoot, relative));
+        if (file === packageRoot || !file.startsWith(packageRoot + path.sep)) throw new Error("Magpie hook entry must stay inside the installed package");
+        const module = await import(pathToFileURL(file).href);
+        const exported = object(module.default) ? module.default : module;
+        if (typeof exported.onRequest !== "function") throw new Error("Magpie hooks package exports no onRequest hook");
+        host.gatewayOnRequests.push({
+          kind: entry.kind,
+          onRequest: exported.onRequest,
+          options: object(manifest?.magpie?.options) ? clone(manifest.magpie.options) : {},
+        });
+        gatewayLoaded = true;
+      }
+    }
     let loaded = false;
     let lastError;
     for (const candidate of entryCandidates(params.target)) {
@@ -386,7 +420,7 @@ async function initialize(params, signal) {
       loaded = true;
       break;
     }
-    if (!loaded) throw new Error(`Provider plugin exports no loadable OpenCode v1 function${lastError ? ` (${publicError(lastError)})` : ""}`);
+    if (!loaded && !gatewayLoaded) throw new Error(`Provider plugin exports no loadable OpenCode v1 or granted Magpie gateway hook${lastError ? ` (${publicError(lastError)})` : ""}`);
     for (const hooks of host.hooks) {
       if (typeof hooks.config === "function") await bounded(hooks.config(host.config), signal);
       const auth = hooks.auth;
@@ -399,8 +433,13 @@ async function initialize(params, signal) {
         host.providers.set(hooks.provider.id, old);
       }
     }
-    if (!host.providers.size && !pluginToolDefinitions().size) {
-      throw new Error("Provider package exports no Provider or Tool hooks");
+    if (
+      !host.providers.size &&
+      !pluginToolDefinitions().size &&
+      !pluginSearchDefinitions().size &&
+      host.gatewayOnRequests.length === 0
+    ) {
+      throw new Error("Package exports no Provider, Tool, or granted Gateway hooks");
     }
     if (!host.defaultProvider && host.providers.size === 1) host.defaultProvider = host.providers.keys().next().value;
     if (host.defaultProvider && !host.providers.has(host.defaultProvider)) throw new Error("The configured provider id is not exported by this plugin");
@@ -510,6 +549,146 @@ function pluginToolList() {
   }));
 }
 
+const SEARCH_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+function pluginSearchDefinitions() {
+  const definitions = new Map();
+  for (const hooks of host?.hooks ?? []) {
+    if (!object(hooks.search)) continue;
+    for (const [id, definition] of Object.entries(hooks.search)) {
+      if (!SEARCH_ID.test(id) || !object(definition) || typeof definition.execute !== "function") continue;
+      definitions.set(id, definition);
+    }
+  }
+  return definitions;
+}
+
+function pluginSearchList() {
+  return [...pluginSearchDefinitions()].map(([id, definition]) => ({
+    id,
+    name: text(definition.name, 160) || id,
+    ...(typeof definition.keysURL === "string" && /^https?:\/\//i.test(definition.keysURL)
+      ? { keysURL: definition.keysURL.slice(0, 2048) }
+      : {}),
+    keyOptional: definition.keyOptional === true,
+    needURL: definition.url === true,
+    reads: typeof definition.read === "function",
+    ...(typeof definition.auth === "string" && definition.auth.trim()
+      ? { auth: text(definition.auth, 128) }
+      : {}),
+  }));
+}
+
+function pluginSearchContext(signal) {
+  return {
+    directory: host.storageDir,
+    worktree: host.storageDir,
+    abort: signal,
+  };
+}
+
+async function pluginSearchExecute(params, signal) {
+  const id = text(params.searchId, 32);
+  const definition = pluginSearchDefinitions().get(id);
+  if (!definition) throw new Error("Plugin search API is unavailable");
+  if (definition.auth) throw new Error("Plugin search APIs using a signed-in Provider account are not supported yet");
+  const query = text(params.query, 2000);
+  const count = Number.isSafeInteger(params.count) ? Math.min(10, Math.max(1, params.count)) : 6;
+  const key = text(params.key, 4096);
+  const url = text(params.url, 2048);
+  if (!query) throw new Error("Plugin search query is empty");
+  if (!definition.keyOptional && !key) throw new Error("Plugin search API key is required");
+  if (definition.url && !url) throw new Error("Plugin search API address is required");
+  const result = await bounded(
+    Promise.resolve().then(() => definition.execute({ query, count, key, url }, pluginSearchContext(signal))),
+    signal,
+  );
+  const pages = Array.isArray(result) ? result : Array.isArray(result?.results) ? result.results : undefined;
+  if (!pages) throw new Error("Plugin search returned no result list");
+  return {
+    pages: pages.slice(0, count).flatMap((page) => {
+      if (!object(page) || typeof page.url !== "string") return [];
+      return [{
+        title: text(page.title, 512),
+        url: page.url.slice(0, 4096),
+        text: text(page.text ?? page.content ?? page.snippet, 20_000),
+        age: text(page.age ?? page.date, 128),
+      }];
+    }),
+  };
+}
+
+async function pluginSearchRead(params, signal) {
+  const id = text(params.searchId, 32);
+  const definition = pluginSearchDefinitions().get(id);
+  if (!definition || typeof definition.read !== "function") throw new Error("Plugin search API does not read pages");
+  if (definition.auth) throw new Error("Plugin search APIs using a signed-in Provider account are not supported yet");
+  const pageURL = text(params.page, 4096);
+  const url = text(params.url, 2048);
+  const key = text(params.key, 4096);
+  if (!pageURL) throw new Error("Plugin search page URL is empty");
+  if (!definition.keyOptional && !key) throw new Error("Plugin search API key is required");
+  if (definition.url && !url) throw new Error("Plugin search API address is required");
+  const result = await bounded(
+    Promise.resolve().then(() => definition.read({ url: pageURL, key, base: url }, pluginSearchContext(signal))),
+    signal,
+  );
+  if (typeof result === "string") return { page: { title: "", url: pageURL, text: result.slice(0, 100_000) } };
+  if (!object(result)) throw new Error("Plugin page reader returned invalid content");
+  return {
+    page: {
+      title: text(result.title, 512),
+      url: typeof result.url === "string" && /^https?:\/\//i.test(result.url) ? result.url.slice(0, 4096) : pageURL,
+      text: text(result.text ?? result.content ?? result.markdown, 100_000),
+    },
+  };
+}
+
+function validateToolValue(schema, value, pathName = "arguments", depth = 0) {
+  if (!object(schema) || depth > 32) throw new Error(`${pathName} schema is invalid`);
+  const fail = () => { throw new Error(`${pathName} does not match the plugin tool schema`); };
+  if (Array.isArray(schema.enum) && !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))) fail();
+  if (Object.hasOwn(schema, "const") && JSON.stringify(schema.const) !== JSON.stringify(value)) fail();
+  if (Array.isArray(schema.anyOf)) {
+    let valid = false;
+    for (const candidate of schema.anyOf.slice(0, 32)) {
+      try { validateToolValue(candidate, value, pathName, depth + 1); valid = true; break; } catch {}
+    }
+    if (!valid) fail();
+    return;
+  }
+  const type = schema.type;
+  if (type === "object") {
+    if (!object(value)) fail();
+    const properties = object(schema.properties) ? schema.properties : {};
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    if (required.some((key) => typeof key !== "string" || !Object.hasOwn(value, key))) fail();
+    if (schema.additionalProperties === false && Object.keys(value).some((key) => !Object.hasOwn(properties, key))) fail();
+    for (const [key, child] of Object.entries(properties).slice(0, 256)) {
+      if (Object.hasOwn(value, key)) validateToolValue(child, value[key], `${pathName}.${key}`, depth + 1);
+    }
+  } else if (type === "array") {
+    if (!Array.isArray(value) || value.length > (schema.maxItems ?? 4096) || value.length < (schema.minItems ?? 0)) fail();
+    if (schema.items) value.forEach((item, index) => validateToolValue(schema.items, item, `${pathName}[${index}]`, depth + 1));
+  } else if (type === "string") {
+    if (typeof value !== "string" || [...value].length < (schema.minLength ?? 0) || [...value].length > (schema.maxLength ?? 65536)) fail();
+  } else if (type === "integer") {
+    if (!Number.isSafeInteger(value)) fail();
+  } else if (type === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value)) fail();
+  } else if (type === "boolean") {
+    if (typeof value !== "boolean") fail();
+  } else if (type === "null") {
+    if (value !== null) fail();
+  } else if (type !== undefined) {
+    fail();
+  }
+  if (typeof value === "number") {
+    if (Number.isFinite(schema.minimum) && value < schema.minimum) fail();
+    if (Number.isFinite(schema.maximum) && value > schema.maximum) fail();
+  }
+}
+
 async function callPluginTool(params, signal) {
   const name = text(params.name, 48);
   const tool = pluginToolDefinitions().get(name);
@@ -521,6 +700,8 @@ async function callPluginTool(params, signal) {
     args = tool.definition.args.parse(args);
   } else if (typeof tool.definition.parameters?.parse === "function") {
     args = tool.definition.parameters.parse(args);
+  } else {
+    validateToolValue(tool.inputSchema, args);
   }
   const context = {
     abort: signal,
@@ -539,6 +720,52 @@ async function callPluginTool(params, signal) {
     throw new Error("Plugin tool result exceeded its size limit");
   }
   return output;
+}
+
+async function magpieGatewayOnRequest(params, signal) {
+  if (!host.gatewayOnRequests.length) {
+    throw new Error("Magpie gateway hooks were not installed or approved");
+  }
+  if (!object(params.body) || Buffer.byteLength(JSON.stringify(params.body)) > MAX_GATEWAY_REQUEST_BYTES) {
+    throw new Error("Gateway hook request body is invalid or exceeds its size limit");
+  }
+  let body = clone(params.body);
+  const baseContext = object(params.context) ? clone(params.context) : {};
+  for (const hook of host.gatewayOnRequests) {
+    let rejection;
+    const context = {
+      ...clone(baseContext),
+      options: clone(hook.options),
+      state: {},
+      reject: (status, message) => {
+        if (!Number.isInteger(status) || status < 400 || status > 599) {
+          throw new Error("Gateway hook rejection status must be 400–599");
+        }
+        rejection = { status, message: text(message, 512) || "Request rejected by a Magpie gateway hook" };
+        throw new Error("gateway hook rejected the request");
+      },
+    };
+    let result;
+    try {
+      result = await bounded(Promise.resolve().then(() => hook.onRequest(body, context)), signal);
+    } catch (error) {
+      if (rejection) return { action: "reject", ...rejection };
+      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest failed: ${publicError(error, { body })}` }).catch(() => {});
+      continue;
+    }
+    if (rejection) return { action: "reject", ...rejection };
+    if (result === undefined) continue;
+    if (!object(result)) {
+      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest returned a non-object body; result ignored` }).catch(() => {});
+      continue;
+    }
+    if (Buffer.byteLength(JSON.stringify(result)) > MAX_GATEWAY_REQUEST_BYTES) {
+      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest output exceeds its size limit; result ignored` }).catch(() => {});
+      continue;
+    }
+    body = clone(result);
+  }
+  return { action: "continue", body };
 }
 
 function optionSchema(option) {
@@ -1012,6 +1239,10 @@ async function fetchProvider(id, params, record) {
 const handlers = {
   "provider.init": initialize,
   "provider.providers": async () => info(),
+  "plugin.search.list": async () => ({ searches: pluginSearchList() }),
+  "plugin.search.execute": pluginSearchExecute,
+  "plugin.search.read": pluginSearchRead,
+  "plugin.gateway.onRequest": magpieGatewayOnRequest,
   "plugin.tools.list": async () => ({ tools: pluginToolList() }),
   "plugin.tools.call": callPluginTool,
   "provider.authorize": authorize,

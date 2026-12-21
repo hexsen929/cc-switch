@@ -8,15 +8,39 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/lib/toast";
 import { MCP_APP_IDS } from "@/config/appConfig";
+import {
+  providerPluginsApi,
+  type InstalledProviderPlugin,
+} from "@/lib/api/providerPlugins";
 
 interface SearchSource {
   engine: string;
+  pluginId: string;
+  searchId: string;
+  pluginName: string;
+  searchName: string;
+  keyOptional: boolean;
+  needUrl: boolean;
+  reads: boolean;
+  authProvider: string;
   enabled: boolean;
   baseUrl: string;
   keys: string[];
   orderedKeys: boolean;
   keyCount: number;
   clearKeys: boolean;
+}
+
+interface PluginSearchDefinition {
+  pluginId: string;
+  pluginName: string;
+  id: string;
+  name: string;
+  keysUrl?: string;
+  keyOptional: boolean;
+  needUrl: boolean;
+  reads: boolean;
+  auth?: string;
 }
 
 interface SearchMcpConfig {
@@ -62,6 +86,13 @@ export function SearchMcpPanel() {
   const [error, setError] = useState("");
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [quotas, setQuotas] = useState<SearchQuota[] | null>(null);
+  const [searchPlugins, setSearchPlugins] = useState<InstalledProviderPlugin[]>(
+    [],
+  );
+  const [searchPluginId, setSearchPluginId] = useState("");
+  const [pluginSearches, setPluginSearches] = useState<
+    PluginSearchDefinition[]
+  >([]);
 
   const load = async () => {
     const next = await invoke<SearchMcpView>("get_search_mcp_config");
@@ -89,6 +120,21 @@ export function SearchMcpPanel() {
     };
   }, []);
 
+  useEffect(() => {
+    void providerPluginsApi
+      .getRegistry()
+      .then((registry) =>
+        setSearchPlugins(
+          Object.values(registry.plugins).filter(
+            (plugin) =>
+              plugin.enabled &&
+              plugin.bundle.manifest.capabilities.includes("search"),
+          ),
+        ),
+      )
+      .catch(() => setSearchPlugins([]));
+  }, []);
+
   const update = (patch: Partial<SearchMcpConfig>) => {
     setView((current) =>
       current
@@ -113,6 +159,74 @@ export function SearchMcpPanel() {
       sources[index],
     ];
     update({ sources });
+  };
+  const discoverPluginSearches = async () => {
+    if (!searchPluginId) return;
+    setBusy(true);
+    try {
+      const found = await invoke<PluginSearchDefinition[]>(
+        "discover_plugin_search_apis",
+        { pluginId: searchPluginId },
+      );
+      setPluginSearches(found);
+      if (found.length === 0) {
+        toast.error(
+          t("settings.searchMcp.pluginNoSearches", {
+            defaultValue: "该插件没有提供可用的 Search API",
+          }),
+        );
+      }
+    } catch (reason) {
+      toast.error(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addPluginSearch = (definition: PluginSearchDefinition) => {
+    if (!view) return;
+    if (definition.auth) {
+      toast.error(
+        t("settings.searchMcp.pluginAuthUnsupported", {
+          defaultValue:
+            "当前仅支持由 API Key 或自定义 URL 认证的插件 Search API",
+        }),
+      );
+      return;
+    }
+    const pluginKey = `plugin:${definition.pluginId}:${definition.id}`;
+    const exists = view.config.sources.some(
+      (source) =>
+        source.engine === "plugin" &&
+        source.pluginId === definition.pluginId &&
+        source.searchId === definition.id,
+    );
+    if (exists) return;
+    update({
+      sources: [
+        ...view.config.sources,
+        {
+          engine: "plugin",
+          pluginId: definition.pluginId,
+          searchId: definition.id,
+          pluginName: definition.pluginName,
+          searchName: definition.name,
+          keyOptional: definition.keyOptional,
+          needUrl: definition.needUrl,
+          reads: definition.reads,
+          authProvider: definition.auth ?? "",
+          enabled: false,
+          baseUrl: "",
+          keys: [],
+          orderedKeys: false,
+          keyCount: 0,
+          clearKeys: false,
+        },
+      ],
+    });
+    setKeyDrafts((current) => ({
+      ...current,
+      [pluginKey]: "",
+    }));
   };
   const save = async (install: boolean) => {
     if (!view) return;
@@ -246,116 +360,227 @@ export function SearchMcpPanel() {
         </p>
       </div>
 
-      {config.sources.map((source, index) => (
-        <div
-          key={source.engine}
-          className="rounded-lg border border-border-default p-3 space-y-3"
-        >
-          <div className="flex items-center gap-2">
-            <Switch
-              aria-label={ENGINES[source.engine]}
-              checked={source.enabled}
-              disabled={busy}
-              onCheckedChange={(enabled) => updateSource(index, { enabled })}
-            />
-            <span className="text-sm font-medium flex-1">
-              {index + 1}. {ENGINES[source.engine] || source.engine}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy || index === 0}
-              aria-label={t("settings.searchMcp.moveUp", {
-                defaultValue: "提高优先级",
-              })}
-              onClick={() => move(index, -1)}
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy || index === config.sources.length - 1}
-              aria-label={t("settings.searchMcp.moveDown", {
-                defaultValue: "降低优先级",
-              })}
-              onClick={() => move(index, 1)}
-            >
-              <ArrowDown className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-          <Input
-            disabled={busy}
-            value={source.baseUrl}
-            placeholder={
-              source.engine === "searxng"
-                ? t("settings.searchMcp.instanceUrl", {
-                    defaultValue: "SearXNG 实例地址（必填）",
-                  })
-                : t("settings.searchMcp.baseUrl", {
-                    defaultValue: "自定义 API 地址（留空使用官方地址）",
-                  })
-            }
-            aria-label={`${ENGINES[source.engine]} ${t("settings.searchMcp.baseUrlLabel", { defaultValue: "搜索源地址" })}`}
-            onChange={(event) =>
-              updateSource(index, { baseUrl: event.target.value })
-            }
-          />
-          <Input
-            type="password"
-            autoComplete="new-password"
-            disabled={busy || source.clearKeys}
-            value={keyDrafts[source.engine] || ""}
-            aria-label={`${ENGINES[source.engine]} ${t("settings.searchMcp.keys", { defaultValue: "API 密钥" })}`}
-            placeholder={t("settings.searchMcp.keysPlaceholder", {
-              defaultValue: "已保存 {{count}} 个密钥；留空保持，多个用逗号分隔",
-              count: source.keyCount,
+      {searchPlugins.length > 0 && (
+        <div className="space-y-2 rounded-lg border border-border-default p-3">
+          <Label>
+            {t("settings.searchMcp.pluginSearchApis", {
+              defaultValue: "Magpie 插件 Search API",
             })}
-            onChange={(event) => {
-              const raw = event.target.value;
-              setKeyDrafts((current) => ({ ...current, [source.engine]: raw }));
-              updateSource(index, {
-                keys: raw.split(/[\s,]+/).filter(Boolean),
-              });
-            }}
-          />
-          <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-fg-2">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={source.orderedKeys}
-                disabled={busy}
-                onChange={(event) =>
-                  updateSource(index, { orderedKeys: event.target.checked })
-                }
-              />
-              {t("settings.searchMcp.orderedKeys", {
-                defaultValue: "按顺序使用密钥（关闭则轮询）",
+          </Label>
+          <div className="flex flex-wrap gap-2">
+            <select
+              aria-label={t("settings.searchMcp.pluginSearchApis", {
+                defaultValue: "Magpie 插件 Search API",
               })}
-            </label>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={source.clearKeys}
-                disabled={busy}
-                onChange={(event) => {
-                  setKeyDrafts((current) => ({
-                    ...current,
-                    [source.engine]: "",
-                  }));
-                  updateSource(index, {
-                    clearKeys: event.target.checked,
-                    keys: [],
-                  });
-                }}
-              />
-              {t("settings.searchMcp.clearKeys", {
-                defaultValue: "清除已保存密钥",
+              value={searchPluginId}
+              disabled={busy}
+              onChange={(event) => {
+                setSearchPluginId(event.target.value);
+                setPluginSearches([]);
+              }}
+            >
+              <option value="">
+                {t("settings.searchMcp.selectSearchPlugin", {
+                  defaultValue: "选择已启用的搜索插件",
+                })}
+              </option>
+              {searchPlugins.map((plugin) => (
+                <option
+                  key={plugin.bundle.manifest.id}
+                  value={plugin.bundle.manifest.id}
+                >
+                  {plugin.bundle.manifest.name}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="neutral"
+              disabled={busy || !searchPluginId}
+              onClick={() => void discoverPluginSearches()}
+            >
+              {t("settings.searchMcp.discoverPluginSearches", {
+                defaultValue: "发现搜索 API",
               })}
-            </label>
+            </Button>
           </div>
+          {pluginSearches.map((definition) => (
+            <div
+              key={`${definition.pluginId}:${definition.id}`}
+              className="flex flex-wrap items-center gap-2 text-sm"
+            >
+              <span className="min-w-0 flex-1">
+                {definition.pluginName} · {definition.name}
+                {definition.reads ? " · web_fetch" : ""}
+              </span>
+              {definition.auth ? (
+                <span className="text-xs text-fg-2">
+                  {t("settings.searchMcp.pluginAuthUnsupported", {
+                    defaultValue: "此搜索 API 使用 Provider 登录，当前暂不支持",
+                  })}
+                </span>
+              ) : (
+                <Button
+                  variant="neutral"
+                  disabled={
+                    busy ||
+                    config.sources.some(
+                      (source) =>
+                        source.engine === "plugin" &&
+                        source.pluginId === definition.pluginId &&
+                        source.searchId === definition.id,
+                    )
+                  }
+                  onClick={() => addPluginSearch(definition)}
+                >
+                  {t("settings.searchMcp.addPluginSearch", {
+                    defaultValue: "添加",
+                  })}
+                </Button>
+              )}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
+
+      {config.sources.map((source, index) => {
+        const identity =
+          source.engine === "plugin"
+            ? `plugin:${source.pluginId}:${source.searchId}`
+            : source.engine;
+        const sourceName =
+          source.engine === "plugin"
+            ? `${source.pluginName} · ${source.searchName}`
+            : ENGINES[source.engine] || source.engine;
+        return (
+          <div
+            key={identity}
+            className="rounded-lg border border-border-default p-3 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <Switch
+                aria-label={sourceName}
+                checked={source.enabled}
+                disabled={busy}
+                onCheckedChange={(enabled) => updateSource(index, { enabled })}
+              />
+              <span className="text-sm font-medium flex-1">
+                {index + 1}. {sourceName}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy || index === 0}
+                aria-label={t("settings.searchMcp.moveUp", {
+                  defaultValue: "提高优先级",
+                })}
+                onClick={() => move(index, -1)}
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy || index === config.sources.length - 1}
+                aria-label={t("settings.searchMcp.moveDown", {
+                  defaultValue: "降低优先级",
+                })}
+                onClick={() => move(index, 1)}
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            <Input
+              disabled={busy}
+              value={source.baseUrl}
+              placeholder={
+                source.engine === "plugin" && !source.needUrl
+                  ? t("settings.searchMcp.pluginBaseUrlOptional", {
+                      defaultValue: "插件 API 地址（选填）",
+                    })
+                  : source.engine === "searxng"
+                    ? t("settings.searchMcp.instanceUrl", {
+                        defaultValue: "SearXNG 实例地址（必填）",
+                      })
+                    : t("settings.searchMcp.baseUrl", {
+                        defaultValue: "自定义 API 地址（留空使用官方地址）",
+                      })
+              }
+              aria-label={`${sourceName} ${t("settings.searchMcp.baseUrlLabel", { defaultValue: "搜索源地址" })}`}
+              onChange={(event) =>
+                updateSource(index, { baseUrl: event.target.value })
+              }
+              required={source.engine === "plugin" && source.needUrl}
+            />
+            <Input
+              type="password"
+              autoComplete="new-password"
+              disabled={busy || source.clearKeys}
+              value={keyDrafts[identity] || ""}
+              aria-label={`${sourceName} ${t("settings.searchMcp.keys", { defaultValue: "API 密钥" })}`}
+              placeholder={t("settings.searchMcp.keysPlaceholder", {
+                defaultValue: source.keyOptional
+                  ? "已保存 {{count}} 个密钥；此 API 可选 Key"
+                  : "已保存 {{count}} 个密钥；留空保持，多个用逗号分隔",
+                count: source.keyCount,
+              })}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setKeyDrafts((current) => ({ ...current, [identity]: raw }));
+                updateSource(index, {
+                  keys: raw.split(/[\s,]+/).filter(Boolean),
+                });
+              }}
+              required={source.engine === "plugin" && !source.keyOptional}
+            />
+            <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-fg-2">
+              {source.engine === "plugin" && (
+                <span>
+                  {source.reads
+                    ? t("settings.searchMcp.pluginReadsPage", {
+                        defaultValue: "此 API 也可用于 web_fetch",
+                      })
+                    : t("settings.searchMcp.pluginSearchOnly", {
+                        defaultValue: "仅用于 web_search",
+                      })}
+                </span>
+              )}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={source.orderedKeys}
+                  disabled={busy}
+                  onChange={(event) =>
+                    updateSource(index, { orderedKeys: event.target.checked })
+                  }
+                />
+                {t("settings.searchMcp.orderedKeys", {
+                  defaultValue: "按顺序使用密钥（关闭则轮询）",
+                })}
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={source.clearKeys}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setKeyDrafts((current) => ({
+                      ...current,
+                      [identity]: "",
+                    }));
+                    updateSource(index, {
+                      clearKeys: event.target.checked,
+                      keys: [],
+                    });
+                  }}
+                />
+                {t("settings.searchMcp.clearKeys", {
+                  defaultValue: "清除已保存密钥",
+                })}
+              </label>
+            </div>
+          </div>
+        );
+      })}
 
       <div className="flex items-center justify-between gap-4">
         <Label>
