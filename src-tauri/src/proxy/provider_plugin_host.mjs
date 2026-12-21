@@ -568,7 +568,9 @@ async function refresh(context, signal, force = false) {
   const renewal = inAccount(context, signal, async () => {
     const result = await hook(clone(auth), providerData(context.provider));
     assertActive(signal);
-    const next = hasAuthCredentials(result) ? result : authFor(context.provider, context.account);
+    const next = hasAuthCredentials(result)
+      ? normalizeAuth(result, auth)
+      : authFor(context.provider, context.account);
     if (!validAuth(next)) throw new Error("Provider plugin did not return refreshed credentials");
     if (next !== auth) keepAuth(context.provider, context.account, next, { signal, expected: auth, merge: true });
   });
