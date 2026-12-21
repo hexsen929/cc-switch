@@ -46,7 +46,11 @@ export default async function fixture(input, options) {
             },
           }),
         },
-        { type: "api", label: "API key" },
+        {
+          type: "api", label: "API key",
+          prompts: [{ type: "text", key: "label", message: "Account label" }],
+          authorize: async (inputs) => ({ type: "success", key: inputs.key, label: inputs.label }),
+        },
         {
           type: "oauth", label: "Automatic callback",
           authorize: async () => ({
@@ -100,6 +104,10 @@ export default async function fixture(input, options) {
         refreshes++;
         await wait(60);
         return { access: "refreshed-" + refreshes, refresh: auth.refresh, expires: Date.now() + 3600000 };
+      },
+      checkin: async (getAuth) => {
+        if (!(await getAuth())) throw new Error("fixture account is missing");
+        return { outcome: "claimed", credit: 5, streak: 3, message: "checked in", until: Date.now() + 86400000 };
       },
       usage: async (getAuth) => {
         if (!(await getAuth())) throw new Error("fixture account is missing");
@@ -283,7 +291,11 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   const { client, initialized } = await launch();
   assert.equal(initialized.protocolVersion, 1);
   assert.ok(initialized.providers.some((provider) => provider.id === "fixture"));
-  const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A" });
+  const schema = initialized.providers.find((provider) => provider.id === "fixture");
+  assert.equal(schema.methods[1].prompts[0].label, "Account label");
+  assert.ok(schema.capabilities.includes("keepAlive"));
+  assert.ok(schema.capabilities.includes("checkin"));
+  const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A", inputs: { label: "Account A" } });
   assert.equal(accountA.authenticated, true);
   assert.equal(Object.hasOwn(accountA, "accountCredentials"), false);
   await client.call("provider.apiKey", { account: "card-B", method: 1, key: "key-B" });
@@ -294,6 +306,9 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   assert.equal(usage.credentialStatus, "valid");
   assert.equal(usage.planName, "Fixture Plan");
   assert.equal(usage.tiers[0].utilization, 42);
+  const checkin = await client.call("provider.checkin", { account: "card-A" });
+  assert.equal(checkin.outcome, "claimed");
+  assert.equal(checkin.credit, 5);
   await client.call("provider.logout", { account: "card-A" });
   await assert.rejects(client.call("provider.models", { account: "card-A" }));
   assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));
@@ -353,6 +368,15 @@ test("persists private accounts across restarts and refreshes an account once", 
   const models = modelIds(await client.call("provider.models", { account: "persisted-account" }));
   assert.ok(models.includes("model-refreshed-1"));
   assert.ok(models.includes("refresh-count-1"));
+  const notDue = await client.call("provider.keepAlive", { account: "persisted-account" });
+  assert.equal(notDue.due, false);
+  await client.call("provider.import", {
+    account: "expiring-account",
+    auth: { type: "oauth", access: "expiring-access", refresh: "expiring-refresh", expires: Date.now() - 1000 },
+  });
+  const renewed = await client.call("provider.keepAlive", { account: "expiring-account" });
+  assert.deepEqual(renewed, { due: true, renewed: true, waiting: false, gone: false, error: "" });
+  assert.ok(modelIds(await client.call("provider.models", { account: "expiring-account" })).includes("model-refreshed-2"));
 });
 
 test("streams the loader fetch with zero initial credit and isolates abort by request id", async (t) => {

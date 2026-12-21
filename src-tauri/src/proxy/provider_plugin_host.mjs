@@ -425,6 +425,8 @@ function info() {
           ...((entry.providerHook?.models || entry.auth.models || Object.keys(data.models).length) ? ["models"] : []),
           "transport",
           ...(typeof entry.auth.usage === "function" ? ["quota"] : []),
+          ...(typeof entry.auth.refresh === "function" && entry.auth.keepAlive !== false ? ["keepAlive"] : []),
+          ...(typeof entry.auth.checkin === "function" ? ["checkin"] : []),
         ],
       };
     }),
@@ -510,16 +512,18 @@ async function cancelSignIn(params) {
 async function apiKey(params, signal) {
   const context = contextFor(params);
   const { method, inputs } = getMethod(context, params, "api");
+  const suppliedKey = text(params.key, 4096) || text(inputs.key, 4096);
+  if (suppliedKey) inputs.key = suppliedKey;
   let result = typeof method.authorize === "function"
     ? await inAccount(context, signal, () => method.authorize(inputs, { signal }))
-    : { type: "success", key: String(params.key ?? "") };
+    : { type: "success", key: suppliedKey };
   if (result?.type === "success" && !("key" in result) && !("access" in result) && !("refresh" in result)) {
     const current = authFor(context.provider, context.account);
     if (validAuth(current)) return saved(context);
   }
   if (result?.type !== "success" && validAuth(authFor(context.provider, context.account))) return saved(context);
   if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin API key sign-in failed");
-  if (!("key" in result) && !("access" in result) && !("refresh" in result)) result = { ...result, key: String(params.key ?? "") };
+  if (!("key" in result) && !("access" in result) && !("refresh" in result)) result = { ...result, key: suppliedKey };
   if (validAuth(result)) keepAuth(context.provider, context.account, result, { signal });
   else if (!validAuth(authFor(context.provider, context.account))) throw new Error("Provider plugin API key sign-in completed without saving credentials");
   return saved(context);
@@ -564,6 +568,27 @@ async function refresh(context, signal, force = false) {
   });
   refreshes.set(context.key, renewal);
   try { await renewal; } finally { if (refreshes.get(context.key) === renewal) refreshes.delete(context.key); }
+}
+
+async function keepAlive(params, signal) {
+  const context = contextFor(params);
+  const auth = authFor(context.provider, context.account);
+  if (!auth) throw new Error("Provider plugin account is not signed in");
+  const hook = context.registration.auth.refresh;
+  const expires = Number(auth.expires ?? auth.expiresAt);
+  const expiresAt = Number.isFinite(expires) ? (expires < 1e11 ? expires * 1000 : expires) : undefined;
+  const lead = Number.isFinite(context.registration.auth.refreshLead) ? Math.max(0, context.registration.auth.refreshLead) : 5 * 60 * 1000;
+  const due = typeof hook === "function" && context.registration.auth.keepAlive !== false && Number.isFinite(expiresAt) && Date.now() + lead >= expiresAt;
+  if (!due) return { due: false, renewed: false, waiting: false, gone: false, error: "" };
+  try {
+    await refresh(context, signal, true);
+    const current = authFor(context.provider, context.account);
+    const renewed = JSON.stringify(current) !== JSON.stringify(auth);
+    return { due: true, renewed, waiting: false, gone: false, error: "" };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { due: true, renewed: false, waiting: false, gone: false, error: publicError(error) };
+  }
 }
 
 async function optionsFor(context, signal) {
@@ -636,6 +661,26 @@ async function usage(params, signal) {
     tiers.push({ name, utilization: Math.min(100, Math.max(0, window.used)), resetsAt: timestamp(window.resetsAt) ?? (Number.isFinite(window.resetSecs) ? new Date(Date.now() + window.resetSecs * 1000).toISOString() : null), ...(Number.isFinite(window.span) && window.span > 0 ? { paceWindow: { seconds: Math.round(window.span) } } : {}) });
   }
   return { tool: context.provider, credentialStatus: result.signIn === "expired" ? "expired" : "valid", credentialMessage: result.error ? text(result.error, 512) : null, success: !result.error, tiers, extraUsage: null, planName: text(result.plan, 200) || undefined, error: result.error ? text(result.error, 512) : null, queriedAt: Date.now() };
+}
+
+async function checkin(params, signal) {
+  const context = contextFor(params);
+  if (!authFor(context.provider, context.account)) throw new Error("Provider plugin account is not signed in");
+  await refresh(context, signal);
+  const hook = context.registration.auth.checkin;
+  if (typeof hook !== "function") throw new Error("Provider plugin has no checkin hook");
+  const result = await inAccount(context, signal, () => hook(async () => authFor(context.provider, context.account), providerData(context.provider)));
+  const outcomes = new Set(["claimed", "done", "ineligible", "inactive", "captcha", "failed"]);
+  const outcome = outcomes.has(result?.outcome) ? result.outcome : "failed";
+  const untilNumber = typeof result?.until === "number" ? result.until : typeof result?.until === "string" ? Date.parse(result.until) : NaN;
+  const until = Number.isFinite(untilNumber) && untilNumber > 0 ? new Date(untilNumber).toISOString() : "";
+  return {
+    outcome,
+    credit: Number.isFinite(result?.credit) ? Math.max(0, result.credit) : 0,
+    streak: Number.isFinite(result?.streak) ? Math.max(0, Math.round(result.streak)) : 0,
+    message: text(result?.message, 512),
+    until,
+  };
 }
 
 function createUpload(id) {
@@ -799,6 +844,8 @@ const handlers = {
   "provider.import": importAccounts,
   "provider.logout": async (params) => { const context = contextFor(params); removeAuth(context.provider, context.account); return { ok: true, provider: context.provider, account: context.account, authenticated: false }; },
   "provider.refresh": async (params, signal) => { const context = contextFor(params); await refresh(context, signal, true); return saved(context); },
+  "provider.keepAlive": keepAlive,
+  "provider.checkin": checkin,
   "provider.models": models,
   "provider.usage": usage,
 };
