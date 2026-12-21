@@ -338,7 +338,6 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         return Err("Magpie Agent config must remain a JSON object".into());
     }
     let after_bytes = encode_config(
-        &target_path,
         &old_bytes,
         &old_config,
         &next,
@@ -1154,7 +1153,6 @@ fn parse_config_bytes(bytes: &[u8], jsonc: bool) -> Result<Value, String> {
 }
 
 fn encode_config(
-    target: &Path,
     old_bytes: &[u8],
     before: &Value,
     after: &Value,
@@ -1798,7 +1796,6 @@ mod jsonc_tests {
     #[test]
     fn jsonc_patch_handles_empty_files_and_removes_agent_owned_keys() {
         let empty = encode_config(
-            Path::new("agent.jsonc"),
             &[],
             &Value::Object(Map::new()),
             &serde_json::json!({"model":"vendor/model"}),
