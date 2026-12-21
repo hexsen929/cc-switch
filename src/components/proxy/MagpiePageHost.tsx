@@ -9,12 +9,14 @@ export const MAGPIE_PAGE_IDLE_MS = 10 * 60 * 1000;
 interface MagpiePageHostProps {
   plugins: MagpiePreparedPagePlugin[];
   activePluginId: string | null;
+  onOpenPlugin?: (packageName: string) => boolean | void;
 }
 
 /** Keeps visited Page iframes hidden while they are idle, as Magpie does. */
 export function MagpiePageHost({
   plugins,
   activePluginId,
+  onOpenPlugin,
 }: MagpiePageHostProps) {
   const { i18n } = useTranslation();
   const pages = plugins.filter((plugin) => plugin.extensions.page);
@@ -38,6 +40,7 @@ export function MagpiePageHost({
   const busyRef = useRef(new Set<string>());
   const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const signaturesRef = useRef(new Map<string, string>());
+  const pluginOpenTimesRef = useRef(new Map<string, number>());
   pagesRef.current = pageById;
 
   const clearTimer = (pluginId: string) => {
@@ -130,6 +133,19 @@ export function MagpiePageHost({
     if (activeRef.current !== pluginId) scheduleIdleRelease(pluginId);
   };
 
+  const openPluginDetails = (sourcePluginId: string, packageName: string) => {
+    const now = Date.now();
+    const last = pluginOpenTimesRef.current.get(sourcePluginId);
+    if (
+      (last !== undefined && now - last < 1500) ||
+      activeRef.current !== sourcePluginId
+    ) {
+      return false;
+    }
+    pluginOpenTimesRef.current.set(sourcePluginId, now);
+    return onOpenPlugin?.(packageName) ?? true;
+  };
+
   return (
     <div
       className={
@@ -154,6 +170,9 @@ export function MagpiePageHost({
             pageMode
             visible={plugin.pluginId === validActiveId}
             onBusyChange={(busy) => reportBusy(plugin.pluginId, busy)}
+            onOpenPlugin={(packageName) =>
+              openPluginDetails(plugin.pluginId, packageName)
+            }
           />
         ))}
     </div>

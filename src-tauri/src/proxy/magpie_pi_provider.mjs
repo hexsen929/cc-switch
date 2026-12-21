@@ -207,6 +207,7 @@ function startPiOAuthLogin(oauth, signal) {
   const run = {
     url: "",
     instructions: "",
+    methodHint: "",
     prompt: null,
     answer: null,
     authReported: false,
@@ -252,6 +253,8 @@ function startPiOAuthLogin(oauth, signal) {
       if (!value || typeof value !== "object") return;
       run.url = text(value.url, 4096);
       run.instructions = text(value.instructions, 4096);
+      if (value.method === "auto" || value.method === "code")
+        run.methodHint = value.method;
       notify();
     },
     onPrompt: ask,
@@ -268,6 +271,7 @@ function startPiOAuthLogin(oauth, signal) {
             value.verificationUrl ??
             "",
           instructions: value.userCode ? `Enter code ${value.userCode}` : "",
+          method: "auto",
         });
       else if (value.type === "info" && typeof value.message === "string")
         run.instructions = [run.instructions, text(value.message, 1024)]
@@ -318,7 +322,10 @@ async function resumePiOAuthLogin(run, answer) {
       ...(run.url ? { url: run.url } : {}),
       ...(run.instructions ? { instructions: run.instructions } : {}),
       ...(run.url
-        ? { method: loopbackRedirect(run.url) ? "auto" : "code" }
+        ? {
+            method:
+              run.methodHint || (loopbackRedirect(run.url) ? "auto" : "code"),
+          }
         : {}),
     };
   if (run.url && !run.authReported) {
@@ -327,7 +334,7 @@ async function resumePiOAuthLogin(run, answer) {
       type: "auth",
       url: run.url,
       instructions: run.instructions,
-      method: loopbackRedirect(run.url) ? "auto" : "code",
+      method: run.methodHint || (loopbackRedirect(run.url) ? "auto" : "code"),
     };
   }
   await run.promise;
@@ -1107,7 +1114,8 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
         const url = run.url;
         if (url) run.authReported = true;
         const method =
-          run.prompt || (run.url && !loopbackRedirect(run.url))
+          run.prompt ||
+          (run.url && run.methodHint !== "auto" && !loopbackRedirect(run.url))
             ? "code"
             : "auto";
         return {

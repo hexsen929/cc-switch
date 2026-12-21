@@ -51,6 +51,7 @@ import {
 interface RoutingSectionProps {
   /** 「前往」打开这个应用的供应商页 */
   onOpenApp: (app: AppId) => void;
+  magpiePackageInstallSource?: { packageName: string; version: string } | null;
 }
 
 const isValidListenAddress = (address: string): boolean => {
@@ -100,7 +101,10 @@ function formatUptime(seconds: number, t: TFunction) {
  * 设置 → 本地路由（v7）：服务（状态、统计、启停、监听地址、请求日志）→ 正在使用路由的应用
  * → 全部回到直连 → 故障转移参数 → 整流与优化。进出路由在各应用页的模式 tab 里。
  */
-export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
+export function RoutingSection({
+  onOpenApp,
+  magpiePackageInstallSource,
+}: RoutingSectionProps) {
   const { t } = useTranslation();
   const { data: status } = useProxyStatusQuery();
   const running = status?.running ?? false;
@@ -486,7 +490,9 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
         }}
       >
         <div className="rounded-panel border border-border bg-surface p-5">
-          <ProviderPluginsPanel />
+          <ProviderPluginsPanel
+            magpiePackageInstallSource={magpiePackageInstallSource}
+          />
         </div>
       </SettingsBlock>
 

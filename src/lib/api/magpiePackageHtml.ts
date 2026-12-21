@@ -36,6 +36,18 @@ export interface MagpiePreparedPagePlugin {
   pageIconPath?: string | null;
 }
 
+export interface MagpieNpmPackageDetails {
+  name: string;
+  version?: string | null;
+  description?: string | null;
+  license?: string | null;
+  homepage?: string | null;
+  repository?: string | null;
+  publisher?: string | null;
+  readme?: string | null;
+  readmeTruncated: boolean;
+}
+
 export type MagpieActionContext =
   | { id: string; provider: { id: string; name: string } }
   | { id: string; agent: { id: string; name: string } };
@@ -52,6 +64,10 @@ export const magpiePackageHtmlApi = {
     }),
   preparedPagePlugins: () =>
     invoke<MagpiePreparedPagePlugin[]>("list_prepared_magpie_page_plugins"),
+  npmPackageDetails: (packageName: string) =>
+    invoke<MagpieNpmPackageDetails>("get_magpie_npm_package_details", {
+      packageName,
+    }),
   call: (
     pluginId: string,
     method: string,

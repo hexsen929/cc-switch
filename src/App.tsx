@@ -121,6 +121,7 @@ import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
 import { proxyApi } from "@/lib/api/proxy";
 import { magpiePackageHtmlApi } from "@/lib/api/magpiePackageHtml";
 import { MagpiePageHost } from "@/components/proxy/MagpiePageHost";
+import { MagpiePluginDetailsDialog } from "@/components/proxy/MagpiePluginDetailsDialog";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
@@ -257,6 +258,13 @@ function App() {
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
   const sharedFeatureApp = sharedFeatureAppOf(activeApp);
   const [currentView, setCurrentView] = useState<View>(readStoredView);
+  const [magpiePluginDetails, setMagpiePluginDetails] = useState<string | null>(
+    null,
+  );
+  const [magpiePackageInstallSource, setMagpiePackageInstallSource] = useState<{
+    packageName: string;
+    version: string;
+  } | null>(null);
   const { data: magpiePagePlugins = [], isFetched: magpiePagePluginsFetched } =
     useQuery({
       queryKey: ["magpiePreparedPagePlugins"],
@@ -1113,6 +1121,19 @@ function App() {
     if (confirmLeave(() => openMagpiePage(pluginId))) return;
     closeProviderPanels();
     setCurrentView(page);
+  };
+  const openMagpiePluginDetails = (packageName: string) => {
+    if (document.querySelector('[role="dialog"]')) return false;
+    setMagpiePluginDetails(packageName);
+    return true;
+  };
+  const continueMagpiePluginInstall = (
+    packageName: string,
+    version: string,
+  ) => {
+    setMagpiePluginDetails(null);
+    setMagpiePackageInstallSource({ packageName, version });
+    openSettings("routing");
   };
   useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
 
@@ -2040,6 +2061,7 @@ function App() {
         <SettingsPage
           section={settingsSection}
           appConfigScrollTarget={appConfigScrollTarget}
+          magpiePackageInstallSource={magpiePackageInstallSource}
           onImportSuccess={handleImportSuccess}
           onOpenApps={() => setCurrentView("apps")}
           onOpenApp={selectApp}
@@ -2121,6 +2143,14 @@ function App() {
           <MagpiePageHost
             plugins={magpiePagePlugins}
             activePluginId={currentMagpiePluginId}
+            onOpenPlugin={openMagpiePluginDetails}
+          />
+          <MagpiePluginDetailsDialog
+            packageName={magpiePluginDetails}
+            onOpenChange={(open) => {
+              if (!open) setMagpiePluginDetails(null);
+            }}
+            onInstallRequest={continueMagpiePluginInstall}
           />
           <AutoUpdatePrompt />
         </main>

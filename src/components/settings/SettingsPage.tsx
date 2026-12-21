@@ -86,6 +86,7 @@ interface SettingsPageProps {
   onOpenApps: () => void;
   /** 本地路由 →「正在使用路由的应用」的「前往」 */
   onOpenApp: (app: AppId) => void;
+  magpiePackageInstallSource?: { packageName: string; version: string } | null;
 }
 
 /**
@@ -98,6 +99,7 @@ export function SettingsPage({
   onImportSuccess,
   onOpenApps,
   onOpenApp,
+  magpiePackageInstallSource,
 }: SettingsPageProps) {
   const { t, i18n } = useTranslation();
   const {
@@ -545,7 +547,12 @@ export function SettingsPage({
           />
         );
       case "routing":
-        return <RoutingSection onOpenApp={onOpenApp} />;
+        return (
+          <RoutingSection
+            onOpenApp={onOpenApp}
+            magpiePackageInstallSource={magpiePackageInstallSource}
+          />
+        );
       case "network":
         return (
           <>

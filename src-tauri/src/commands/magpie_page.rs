@@ -30,6 +30,8 @@ const MAX_MAGPIE_SERVICE_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MAGPIE_SERVICE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MAGPIE_SERVICE_HEADERS: usize = 64;
 const MAX_MAGPIE_SERVICE_HEADER_BYTES: usize = 32 * 1024;
+const MAX_MAGPIE_NPM_METADATA_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MAGPIE_NPM_README_BYTES: usize = 96 * 1024;
 static MAGPIE_PAGE_OPTIONS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static MAGPIE_PAGE_PACKAGE_OPENS: LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, Instant>>,
@@ -71,6 +73,143 @@ pub struct MagpiePreparedPagePlugin {
     pub content_sha256: String,
     /// Resolved package icon file, if the page declares one.
     pub page_icon_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieNpmPackageDetails {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub license: Option<String>,
+    pub homepage: Option<String>,
+    pub repository: Option<String>,
+    pub publisher: Option<String>,
+    pub readme: Option<String>,
+    pub readme_truncated: bool,
+}
+
+/// Read bounded public npm metadata using CC Switch's proxy-aware client.
+/// This never resolves or executes a package dependency.
+#[tauri::command]
+pub async fn get_magpie_npm_package_details(
+    package_name: String,
+) -> Result<MagpieNpmPackageDetails, String> {
+    if !valid_npm_package_name(&package_name) {
+        return Err("Magpie Page openPlugin needs a valid npm package name".into());
+    }
+    let encoded_name =
+        url::form_urlencoded::byte_serialize(package_name.as_bytes()).collect::<String>();
+    let url = format!("https://registry.npmjs.org/{encoded_name}");
+    let client = crate::proxy::http_client::no_redirect()?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(12),
+        client
+            .get(&url)
+            .header(
+                reqwest::header::ACCEPT,
+                "application/vnd.npm.install-v1+json",
+            )
+            .send(),
+    )
+    .await
+    .map_err(|_| "npm package metadata request timed out".to_owned())?
+    .map_err(|_| "npm package metadata is unavailable".to_owned())?;
+    if response.url().scheme() != "https" || response.url().host_str() != Some("registry.npmjs.org")
+    {
+        return Err("npm package metadata response used an unexpected host".into());
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("npm package was not found".into());
+    }
+    if !response.status().is_success() {
+        return Err("npm package metadata is unavailable".into());
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_MAGPIE_NPM_METADATA_BYTES as u64)
+    {
+        return Err("npm package metadata exceeds the 4 MiB limit".into());
+    }
+    let body = tokio::time::timeout(Duration::from_secs(12), async move {
+        let mut response = response;
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "npm package metadata is unavailable".to_owned())?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_MAGPIE_NPM_METADATA_BYTES {
+                return Err("npm package metadata exceeds the 4 MiB limit".to_owned());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok::<_, String>(body)
+    })
+    .await
+    .map_err(|_| "npm package metadata request timed out".to_owned())??;
+    let metadata: Value =
+        serde_json::from_slice(&body).map_err(|_| "npm package metadata is invalid".to_owned())?;
+    let latest = metadata
+        .get("dist-tags")
+        .and_then(|tags| tags.get("latest"))
+        .and_then(Value::as_str);
+    let version = latest.and_then(|version| {
+        metadata
+            .get("versions")
+            .and_then(|versions| versions.get(version))
+    });
+    let repository = |value: Option<&Value>| {
+        value
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .or_else(|| value.get("url").and_then(Value::as_str))
+            })
+            .map(str::to_owned)
+    };
+    let readme = metadata.get("readme").and_then(Value::as_str);
+    let readme_truncated = readme.is_some_and(|text| text.len() > MAX_MAGPIE_NPM_README_BYTES);
+    Ok(MagpieNpmPackageDetails {
+        name: metadata
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&package_name)
+            .to_owned(),
+        version: latest.map(str::to_owned),
+        description: version
+            .and_then(|value| value.get("description"))
+            .and_then(Value::as_str)
+            .or_else(|| metadata.get("description").and_then(Value::as_str))
+            .map(str::to_owned),
+        license: version
+            .and_then(|value| value.get("license"))
+            .and_then(Value::as_str)
+            .or_else(|| metadata.get("license").and_then(Value::as_str))
+            .map(str::to_owned),
+        homepage: version
+            .and_then(|value| value.get("homepage"))
+            .and_then(Value::as_str)
+            .or_else(|| metadata.get("homepage").and_then(Value::as_str))
+            .map(str::to_owned),
+        repository: repository(version.and_then(|value| value.get("repository")))
+            .or_else(|| repository(metadata.get("repository"))),
+        publisher: version
+            .and_then(|value| value.get("_npmUser"))
+            .and_then(|value| value.get("name"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                metadata
+                    .get("maintainers")
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.first())
+                    .and_then(|item| item.get("name"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_owned),
+        readme: readme.map(|text| text.chars().take(MAX_MAGPIE_NPM_README_BYTES).collect()),
+        readme_truncated,
+    })
 }
 
 /// Enumerates already-prepared, enabled Page packages without installing npm

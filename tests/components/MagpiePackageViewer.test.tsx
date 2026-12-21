@@ -253,4 +253,58 @@ describe("Magpie package menu actions", () => {
     }
     unmount();
   });
+
+  it("opens an in-app plugin detail sheet from a visible Page only", async () => {
+    api.load.mockResolvedValue({
+      pluginId: "example",
+      relativePath: "page/index.html",
+      html: "<html><head></head><body></body></html>",
+      assetDirectory: "/plugin/page",
+    });
+    const onOpenPlugin = vi.fn(() => true);
+    const { unmount } = render(
+      <MagpiePackageViewer
+        pluginId="example"
+        extensions={extensions}
+        pageMode
+        onOpenPlugin={onOpenPlugin}
+      />,
+    );
+    const frame = (await screen.findByTitle("Page")) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const previousActiveElement = Object.getOwnPropertyDescriptor(
+      document,
+      "activeElement",
+    );
+    Object.defineProperty(document, "activeElement", {
+      configurable: true,
+      get: () => frame,
+    });
+    const send = (name: string) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            magpie: 1,
+            event: "request",
+            id: `plugin-${name}`,
+            method: "plugin.open",
+            params: { name },
+          },
+        }),
+      );
+    document.dispatchEvent(new Event("visibilitychange"));
+    send("@example/provider");
+    send("javascript:alert(1)");
+    expect(onOpenPlugin).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugin).toHaveBeenCalledWith("@example/provider");
+    if (previousActiveElement) {
+      Object.defineProperty(document, "activeElement", previousActiveElement);
+    } else {
+      Reflect.deleteProperty(document, "activeElement");
+    }
+    hasFocus.mockRestore();
+    unmount();
+  });
 });

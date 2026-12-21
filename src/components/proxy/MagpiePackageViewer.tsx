@@ -21,6 +21,7 @@ interface MagpiePackageViewerProps {
   visible?: boolean;
   onBusyChange?: (busy: boolean) => void;
   pageTitle?: string;
+  onOpenPlugin?: (packageName: string) => boolean | void;
 }
 
 export type MagpiePanelSlot = "agents" | "usage" | "settings" | "provider";
@@ -203,6 +204,7 @@ function PackageFrame({
   pageMode,
   visible = true,
   onBusyChange,
+  onOpenPlugin,
 }: {
   pluginId: string;
   item: ViewItem;
@@ -213,6 +215,7 @@ function PackageFrame({
   pageMode?: boolean;
   visible?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onOpenPlugin?: (packageName: string) => boolean | void;
 }) {
   const { t } = useTranslation();
   const [document, setDocument] = useState<MagpiePluginHtmlDocument | null>(
@@ -517,6 +520,56 @@ function PackageFrame({
               });
             return;
           }
+          if (request.method === "plugin.open") {
+            const name =
+              request.params && typeof request.params === "object"
+                ? (request.params as Record<string, unknown>).name
+                : undefined;
+            if (
+              !pageMode ||
+              !visible ||
+              globalThis.document.visibilityState === "hidden" ||
+              !globalThis.document.hasFocus() ||
+              globalThis.document.activeElement !== frame ||
+              typeof name !== "string" ||
+              name.length > 214 ||
+              !/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(name)
+            ) {
+              frame.contentWindow?.postMessage(
+                {
+                  magpie: 1,
+                  event: "response",
+                  id: request.id,
+                  error:
+                    "Magpie plugin details are unavailable for this request",
+                },
+                "*",
+              );
+              return;
+            }
+            if (onOpenPlugin?.(name) === false) {
+              frame.contentWindow?.postMessage(
+                {
+                  magpie: 1,
+                  event: "response",
+                  id: request.id,
+                  error: "Magpie plugin details could not be opened",
+                },
+                "*",
+              );
+              return;
+            }
+            frame.contentWindow?.postMessage(
+              {
+                magpie: 1,
+                event: "response",
+                id: request.id,
+                result: { opened: true },
+              },
+              "*",
+            );
+            return;
+          }
           if (pendingBridgeRequests.current.has(request.id)) return;
           pendingBridgeRequests.current.add(request.id);
           const post = (result?: unknown, error?: unknown) => {
@@ -633,6 +686,7 @@ export function MagpiePackageViewer({
   visible = true,
   onBusyChange,
   pageTitle,
+  onOpenPlugin,
 }: MagpiePackageViewerProps) {
   const { t } = useTranslation();
   const items: ViewItem[] = [
@@ -697,6 +751,7 @@ export function MagpiePackageViewer({
           pageMode
           visible={visible}
           onBusyChange={onBusyChange}
+          onOpenPlugin={onOpenPlugin}
         />
       </section>
     );

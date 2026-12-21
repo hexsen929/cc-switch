@@ -159,7 +159,11 @@ function nextPatch(version: string): string {
   return match ? `${match[1]}.${match[2]}.${Number(match[3]) + 1}` : version;
 }
 
-export function ProviderPluginsPanel() {
+export function ProviderPluginsPanel({
+  magpiePackageInstallSource,
+}: {
+  magpiePackageInstallSource?: { packageName: string; version: string } | null;
+}) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const baseLanguage = language.split("-")[0];
@@ -228,6 +232,7 @@ export function ProviderPluginsPanel() {
   const [outsideCallsSinceDays, setOutsideCallsSinceDays] = useState(30);
   const [busy, setBusy] = useState(false);
   const selectionGeneration = useRef(0);
+  const packageSourceInputRef = useRef<HTMLInputElement | null>(null);
   const rawLoginOutput = useRef<unknown>(null);
   const activeLogin = useRef<{
     plugin: string;
@@ -236,6 +241,24 @@ export function ProviderPluginsPanel() {
     provider: string;
     session: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!magpiePackageInstallSource) return;
+    const { packageName: name, version } = magpiePackageInstallSource;
+    setInstallMode("package");
+    setPackageSource(`${name}@${version}`);
+    setPackageId(packageSlug(name));
+    setPackageName(name);
+    setPackageVersion(version);
+    setApproved(false);
+    requestAnimationFrame(() => {
+      packageSourceInputRef.current?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "center",
+      });
+      packageSourceInputRef.current?.focus();
+    });
+  }, [magpiePackageInstallSource]);
 
   const bundle = useMemo<Bundle | null>(() => {
     if (installMode === "json") {
@@ -1176,6 +1199,7 @@ export function ProviderPluginsPanel() {
         {installMode === "package" ? (
           <div className="grid gap-2 sm:grid-cols-2">
             <Input
+              ref={packageSourceInputRef}
               aria-label={t("providerPlugins.packageSource")}
               placeholder="@scope/provider-plugin@1.0.0 / /absolute/path"
               value={packageSource}

@@ -2016,6 +2016,7 @@ pub fn run() {
             commands::rollback_magpie_agent_config,
             commands::discover_provider_plugin_magpie_extensions,
             commands::load_magpie_plugin_html,
+            commands::get_magpie_npm_package_details,
             commands::discover_magpie_provider_actions,
             commands::list_prepared_magpie_page_plugins,
             commands::magpie_page_call,
