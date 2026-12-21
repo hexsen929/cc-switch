@@ -12,10 +12,10 @@
 //!    Status 0 is followed by each input's spans: u32 count, then i32 start,
 //!    i32 end, f32 score, u8 label length, label bytes.
 //!
-//! This module deliberately only validates descriptors, starts/stops the
-//! helper and offers `find`. It does not connect detections to the privacy
-//! masking pipeline. The lifecycle is suitable for a later caller to own and
-//! stop when the package is disabled, updated or removed.
+//! This module validates descriptors, starts/stops the helper and offers
+//! `find`. The privacy manager owns selected processes and maps their spans
+//! into request masking. Package update/disable/remove paths stop cached
+//! processes through that manager.
 
 use std::{
     io,
@@ -26,7 +26,7 @@ use std::{
 };
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStderr, ChildStdin, ChildStdout, Command},
@@ -48,7 +48,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Verified Magpie `pf-serve` greeting. `gpuError` is diagnostic metadata;
 /// it does not mean the helper failed if CPU fallback loaded successfully.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MagpiePrivacyHello {
     pub device: String,
@@ -110,7 +110,6 @@ struct RunningPrivacyHelper {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     _stderr_drain: JoinHandle<()>,
-    #[allow(dead_code)] // Exposed by hello() when Privacy Models are wired.
     hello: MagpiePrivacyHello,
     stopped: bool,
 }
@@ -241,8 +240,8 @@ impl MagpiePrivacyModelProcess {
         self.child.lock().await.hello.clone()
     }
 
-    /// Runs Magpie's verified binary request/response protocol without
-    /// touching the CC Switch privacy masking pipeline.
+    /// Runs Magpie's verified binary request/response protocol. The privacy
+    /// manager applies the returned spans to its caller's selected text.
     pub async fn find(&self, texts: &[String]) -> Result<Vec<Vec<MagpiePrivacySpan>>, String> {
         if texts.len() > MAX_REQUEST_TEXTS {
             return Err("Magpie privacy request has too many texts".into());
@@ -602,9 +601,8 @@ async fn drain_stderr(stderr: Option<ChildStderr>) {
     }
 }
 
-/// Utility for launcher descriptor callers who hold separate `privacyModels`
-/// and `privacyRules` descriptors. Rules never append model weights.
-#[allow(dead_code)] // privacyModels launch exists, but no model-selection UI is wired yet.
+/// Start a `privacyModels` launcher with its selected local weights path
+/// appended after the manifest-declared arguments.
 pub async fn start_privacy_models(
     package_root: impl AsRef<Path>,
     descriptor: &PrivacyModelsDescriptor,

@@ -38,6 +38,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { toast } from "@/lib/toast";
 import {
   magpiePackageHtmlApi,
   type MagpieProviderActions,
@@ -337,6 +338,13 @@ export function ProviderCardActions({
                 action={{
                   id: activeMagpieAction.id,
                   provider: { id: providerId ?? "", name: providerName },
+                }}
+                onActionResult={(success) => {
+                  if (success) {
+                    toast.success(t("providerPlugins.magpieActionComplete"));
+                  } else {
+                    toast.error(t("providerPlugins.magpieActionFailed"));
+                  }
                 }}
               />
             </div>

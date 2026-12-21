@@ -22,6 +22,10 @@ pub const MAX_PAGE_PANELS: usize = 8;
 pub const MAX_PAGE_ACTIONS: usize = 8;
 pub const MAX_PRIVACY_CATEGORIES: usize = 64;
 
+/// Magpie's page bridge reads that contain no API keys, credentials, or
+/// account identifiers. Unknown permission names are ignored as Magpie does.
+pub const MAGPIE_PAGE_READS: [&str; 3] = ["usage:summary", "usage:day", "providers:list"];
+
 const MAX_PACKAGE_NAME_BYTES: usize = 256;
 const MAX_TITLE_BYTES: usize = 256;
 const MAX_PATH_BYTES: usize = 1024;
@@ -58,6 +62,11 @@ pub struct PackageExtensions {
     pub page: Option<PageDescriptor>,
     pub panels: Vec<PanelDescriptor>,
     pub actions: Vec<ActionDescriptor>,
+    /// Read-only Magpie Page APIs requested in `magpie.permissions`.
+    pub permissions: Vec<String>,
+    /// Declarative gateway middleware and asynchronous hook entry files.
+    pub middleware: Option<PackageFile>,
+    pub hooks: Option<PackageFile>,
     pub agent: Option<PackageFile>,
     pub privacy_models: Option<PrivacyModelsDescriptor>,
     pub privacy_rules: Option<PrivacyRulesDescriptor>,
@@ -240,6 +249,9 @@ pub fn parse_package_extensions(
             page: None,
             panels: Vec::new(),
             actions: Vec::new(),
+            permissions: Vec::new(),
+            middleware: None,
+            hooks: None,
             agent: None,
             privacy_models: None,
             privacy_rules: None,
@@ -253,6 +265,9 @@ pub fn parse_package_extensions(
             page: None,
             panels: Vec::new(),
             actions: Vec::new(),
+            permissions: Vec::new(),
+            middleware: None,
+            hooks: None,
             agent: None,
             privacy_models: None,
             privacy_rules: None,
@@ -269,6 +284,17 @@ pub fn parse_package_extensions(
         .transpose()?;
     let panels = parse_panels(&root, magpie.get("panels"))?;
     let actions = parse_actions(magpie.get("actions"), page.is_some())?;
+    let permissions = parse_page_permissions(magpie.get("permissions"))?;
+    let middleware = magpie
+        .get("middleware")
+        .filter(|value| !value.is_null())
+        .map(|value| resolve_script_file(&root, value, "magpie.middleware", false))
+        .transpose()?;
+    let hooks = magpie
+        .get("hooks")
+        .filter(|value| !value.is_null())
+        .map(|value| resolve_script_file(&root, value, "magpie.hooks", true))
+        .transpose()?;
     let agent = magpie
         .get("agent")
         .filter(|value| !value.is_null())
@@ -290,13 +316,6 @@ pub fn parse_package_extensions(
         .filter(|value| !value.is_null())
         .map(|value| parse_privacy_rules(&root, value))
         .transpose()?;
-    if privacy_models.is_some() && privacy_rules.is_some() {
-        return Err(invalid(
-            "magpie.privacyRules",
-            "privacyModels and privacyRules cannot be declared together",
-        ));
-    }
-
     Ok(PackageExtensions {
         package_name,
         package_version,
@@ -304,10 +323,40 @@ pub fn parse_package_extensions(
         page,
         panels,
         actions,
+        permissions,
+        middleware,
+        hooks,
         agent,
         privacy_models,
         privacy_rules,
     })
+}
+
+fn resolve_script_file(
+    root: &Path,
+    value: &Value,
+    field: &str,
+    allow_typescript: bool,
+) -> Result<PackageFile, MagpieExtensionError> {
+    let path = value
+        .as_str()
+        .ok_or_else(|| invalid(field, "must be a package-relative script path"))?;
+    let file = resolve_package_file(root, path, field)?;
+    let extension = file
+        .relative
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let valid = matches!(extension.as_str(), "js" | "mjs")
+        || (allow_typescript && matches!(extension.as_str(), "ts" | "mts"));
+    if !valid {
+        return Err(invalid(
+            field,
+            "must point to a JavaScript or TypeScript module",
+        ));
+    }
+    Ok(file)
 }
 
 fn parse_page(root: &Path, value: &Value) -> Result<PageDescriptor, MagpieExtensionError> {
@@ -506,6 +555,27 @@ fn parse_actions(
             title,
             titles,
         });
+    }
+    Ok(output)
+}
+
+fn parse_page_permissions(value: Option<&Value>) -> Result<Vec<String>, MagpieExtensionError> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let permissions = value
+        .as_array()
+        .ok_or_else(|| invalid("magpie.permissions", "must be an array of strings"))?;
+    let mut output = Vec::new();
+    for (index, permission) in permissions.iter().enumerate() {
+        let permission = permission
+            .as_str()
+            .ok_or_else(|| invalid(format!("magpie.permissions[{index}]"), "must be a string"))?;
+        if MAGPIE_PAGE_READS.contains(&permission)
+            && !output.iter().any(|known| known == permission)
+        {
+            output.push(permission.to_owned());
+        }
     }
     Ok(output)
 }
@@ -917,10 +987,18 @@ mod tests {
         let dir = tempdir().expect("temporary package directory");
         std::fs::create_dir_all(dir.path().join("page")).expect("page folder");
         std::fs::create_dir_all(dir.path().join("bin")).expect("bin folder");
+        std::fs::create_dir_all(dir.path().join("gateway")).expect("gateway folder");
         std::fs::write(dir.path().join("page/index.html"), "<!doctype html>").expect("page file");
         std::fs::write(dir.path().join("page/icon.svg"), "<svg/>").expect("icon file");
         std::fs::write(dir.path().join("page/panel.html"), "<p>panel</p>").expect("panel file");
         std::fs::write(dir.path().join("bin/privacy"), "launcher").expect("launcher file");
+        std::fs::write(
+            dir.path().join("gateway/middleware.js"),
+            "export default {}",
+        )
+        .expect("middleware file");
+        std::fs::write(dir.path().join("gateway/hooks.ts"), "export default {}")
+            .expect("hooks file");
         dir
     }
 
@@ -941,6 +1019,9 @@ mod tests {
                     "page":{"title":"Sample","titles":{"zh":"示例"},"file":"./page/index.html","icon":"page/icon.svg","replaces":"usage","service":{"port":3499,"option":"port"},"keepAlive":true},
                     "panels":[{"slot":"agents","title":"Agent details","file":"page/panel.html"}],
                     "actions":[{"id":"inspect","menu":"provider","title":"Inspect"}],
+                    "permissions":["usage:summary","unknown:read","providers:list","usage:summary"],
+                    "middleware":"./gateway/middleware.js",
+                    "hooks":"./gateway/hooks.ts",
                     "agent":"./bin/privacy",
                     "privacyRules":{"command":"./bin/privacy","args":["--stdio"],"name":{"en":"Privacy","zh":"隐私"},"categories":[{"id":"mail","name":"Email","label":"EMAIL","on":true}]}
                 }
@@ -963,9 +1044,34 @@ mod tests {
         assert!(page.keep_alive);
         assert_eq!(parsed.panels[0].slot, "agents");
         assert_eq!(parsed.actions[0].menu, ActionMenu::Provider);
+        assert_eq!(
+            parsed.middleware.as_ref().unwrap().relative,
+            "gateway/middleware.js"
+        );
+        assert_eq!(parsed.hooks.as_ref().unwrap().relative, "gateway/hooks.ts");
+        assert_eq!(
+            parsed.permissions,
+            vec!["usage:summary".to_owned(), "providers:list".to_owned()]
+        );
         assert_eq!(parsed.agent.unwrap().relative, "bin/privacy");
         assert_eq!(parsed.privacy_rules.unwrap().categories[0].label, "EMAIL");
         assert!(parsed.privacy_models.is_none());
+    }
+
+    #[test]
+    fn ignores_unknown_page_reads_and_rejects_non_string_entries() {
+        let dir = package();
+        assert!(parse(
+            dir.path(),
+            json!({"magpie":{"permissions":["provider:secret","usage:day"]}}),
+        )
+        .is_ok());
+        assert!(parse(
+            dir.path(),
+            json!({"magpie":{"permissions":["usage:day", 1]}}),
+        )
+        .is_err());
+        assert!(parse(dir.path(), json!({"magpie":{"permissions":"usage:day"}}),).is_err());
     }
 
     #[test]
@@ -1089,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_action_privacy_identifiers_and_exclusivity() {
+    fn validates_action_privacy_identifiers_and_combined_privacy_extensions() {
         let dir = package();
         let page = json!({"title":"Page","file":"page/index.html"});
         assert!(parse(
@@ -1104,7 +1210,13 @@ mod tests {
         .is_err());
         assert!(parse(dir.path(), json!({"magpie":{"privacyRules":{"command":"./bin/privacy","name":"PII","categories":[{"id":"bad id","name":"Bad","label":"PII"}]}}})).is_err());
         assert!(parse(dir.path(), json!({"magpie":{"privacyRules":{"command":"./bin/privacy","name":"PII","categories":[{"id":"mail","name":"Mail","label":"bad"}]}}})).is_err());
-        assert!(parse(dir.path(), json!({"magpie":{"privacyModels":{"command":"privacy"},"privacyRules":{"command":"./bin/privacy","name":"PII","categories":[{"id":"mail","name":"Mail","label":"MAIL"}]}}})).is_err());
+        let combined = parse(
+            dir.path(),
+            json!({"magpie":{"privacyModels":{"command":"privacy"},"privacyRules":{"command":"./bin/privacy","name":"PII","categories":[{"id":"mail","name":"Mail","label":"MAIL"}]}}}),
+        )
+        .unwrap();
+        assert!(combined.privacy_models.is_some());
+        assert!(combined.privacy_rules.is_some());
     }
 
     #[test]

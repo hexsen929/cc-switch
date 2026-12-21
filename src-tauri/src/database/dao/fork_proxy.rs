@@ -10,6 +10,8 @@ use super::super::{lock_conn, Database};
 impl Database {
     fn valid_routing_component(value: &str, max: usize) -> bool {
         !value.is_empty()
+            && value != "."
+            && value != ".."
             && value.len() <= max
             && value
                 .bytes()

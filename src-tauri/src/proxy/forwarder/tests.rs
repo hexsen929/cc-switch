@@ -782,6 +782,8 @@ async fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
         restore_reversible: false,
         magpie_rule_plugin_id: String::new(),
         magpie_rule_categories: Default::default(),
+        magpie_model_plugin_id: String::new(),
+        magpie_model_id: String::new(),
     });
     async fn id(fwd: &RequestForwarder, password: &str) -> String {
         let mut body = json!({
@@ -3751,6 +3753,8 @@ mod codex_stack {
             restore_reversible: false,
             magpie_rule_plugin_id: String::new(),
             magpie_rule_categories: Default::default(),
+            magpie_model_plugin_id: String::new(),
+            magpie_model_id: String::new(),
         };
         for api_format in ["openai_responses", "openai_chat", "anthropic"] {
             // 总开关打开、子开关关闭：只剩工具结果里的原文
@@ -3839,6 +3843,8 @@ mod codex_stack {
                     restore_reversible: false,
                     magpie_rule_plugin_id: String::new(),
                     magpie_rule_categories: Default::default(),
+                    magpie_model_plugin_id: String::new(),
+                    magpie_model_id: String::new(),
                 }),
                 &upstream,
                 provider,
@@ -5672,6 +5678,8 @@ mod bookkeeping {
             restore_reversible: false,
             magpie_rule_plugin_id: String::new(),
             magpie_rule_categories: Default::default(),
+            magpie_model_plugin_id: String::new(),
+            magpie_model_id: String::new(),
         });
 
         let result = send(
@@ -6279,6 +6287,8 @@ mod bookkeeping {
             restore_reversible: false,
             magpie_rule_plugin_id: String::new(),
             magpie_rule_categories: Default::default(),
+            magpie_model_plugin_id: String::new(),
+            magpie_model_id: String::new(),
         });
         let body = json!({
             "model": "claude-sonnet-4-5",

@@ -257,14 +257,15 @@ pub async fn handle_streaming(
 async fn run_magpie_response_hooks(
     ctx: &RequestContext,
     status: http::StatusCode,
-    reply: Option<Value>,
+    mut reply: Option<Value>,
     finish: bool,
-) {
+    allow_middleware_rewrite: bool,
+) -> Option<Value> {
     if ctx.magpie_gateway_runs.is_empty() {
-        return;
+        return reply;
     }
     for run in &ctx.magpie_gateway_runs {
-        if let Some(reply) = reply.as_ref() {
+        if let Some(current_reply) = reply.clone() {
             let context = serde_json::json!({
                 "status": status.as_u16(),
                 "success": status.is_success(),
@@ -277,23 +278,26 @@ async fn run_magpie_response_hooks(
                         .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
                 }),
             });
-            if let Err(error) = tokio::time::timeout(
-                Duration::from_secs(2),
+            if let Ok(Ok(result)) = tokio::time::timeout(
+                Duration::from_secs(5),
                 run.host.call(
                     "plugin.gateway.onResponse",
                     serde_json::json!({
                         "requestId": run.request_id,
-                        "payload": reply,
+                        "payload": current_reply,
                         "context": context,
                     }),
                 ),
             )
             .await
             {
-                log::warn!(
-                    "[Magpie hooks] onResponse timed out for {}: {error}",
-                    run.plugin_id
-                );
+                if allow_middleware_rewrite {
+                    if let Some(results) = result.get("results").and_then(Value::as_array) {
+                        if let Some(current_reply) = reply.as_mut() {
+                            apply_magpie_middleware_response_results(current_reply, results);
+                        }
+                    }
+                }
             }
         }
         if finish {
@@ -307,6 +311,26 @@ async fn run_magpie_response_hooks(
             .await;
         }
     }
+    reply
+}
+
+fn apply_magpie_middleware_response_results(body: &mut Value, results: &[Value]) -> bool {
+    let mut changed = false;
+    for hook_result in results {
+        if hook_result.get("kind").and_then(Value::as_str) != Some("middleware")
+            || hook_result.get("defined").and_then(Value::as_bool) != Some(true)
+        {
+            continue;
+        }
+        let Some(value) = hook_result.get("value").filter(|value| value.is_object()) else {
+            continue;
+        };
+        if serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 4 * 1024 * 1024) {
+            changed |= value != body;
+            *body = value.clone();
+        }
+    }
+    changed
 }
 
 /// 处理非流式响应
@@ -319,6 +343,18 @@ pub async fn handle_non_streaming(
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
     let (response, mut terminal_hook) = response.take_success_terminal_hook();
+    let middleware_response_eligible = {
+        let headers = response.headers();
+        let uncompressed = headers
+            .get(http::header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(|value| value.eq_ignore_ascii_case("identity"));
+        let json = headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.to_ascii_lowercase().contains("json"));
+        uncompressed && json
+    };
     // 整包超时：仅在故障转移开启且配置值非零时生效
     let body_timeout =
         if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
@@ -330,7 +366,8 @@ pub async fn handle_non_streaming(
         match read_decoded_body(response, ctx.tag, body_timeout).await {
             Ok(decoded) => decoded,
             Err(error) => {
-                run_magpie_response_hooks(ctx, http::StatusCode::BAD_GATEWAY, None, true).await;
+                run_magpie_response_hooks(ctx, http::StatusCode::BAD_GATEWAY, None, true, false)
+                    .await;
                 return Err(error);
             }
         };
@@ -465,7 +502,32 @@ pub async fn handle_non_streaming(
         let reply = reply.filter(|reply| {
             serde_json::to_vec(reply).is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
         });
-        run_magpie_response_hooks(ctx, status, reply, true).await;
+        let rewritten = run_magpie_response_hooks(
+            ctx,
+            status,
+            reply.clone(),
+            true,
+            middleware_response_eligible,
+        )
+        .await;
+        if middleware_response_eligible && rewritten != reply {
+            if let Some(rewritten) = rewritten {
+                match serde_json::to_vec(&rewritten) {
+                    Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => {
+                        body_bytes = Bytes::from(bytes);
+                        strip_entity_headers_for_rebuilt_body(&mut response_headers);
+                    }
+                    Ok(_) => log::warn!(
+                        "[{}] Magpie middleware response exceeds 4 MiB; keeping original response",
+                        ctx.tag
+                    ),
+                    Err(error) => log::warn!(
+                        "[{}] Could not serialize Magpie middleware response: {error}",
+                        ctx.tag
+                    ),
+                }
+            }
+        }
     }
 
     // 构建响应
@@ -509,6 +571,7 @@ pub async fn process_response(
                     "model": ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
                     "session": ctx.session_id,
                     "agent": ctx.app_type_str,
+                    "streaming": true,
                     "request": ctx.magpie_gateway_request.as_ref().filter(|request| {
                         serde_json::to_vec(request)
                             .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
@@ -566,7 +629,7 @@ fn finish_magpie_runs_after_stream(
         }
         for run in runs {
             let _ = tokio::time::timeout(
-                Duration::from_millis(500),
+                Duration::from_secs(2),
                 run.host.call(
                     "plugin.gateway.onResponse",
                     serde_json::json!({
@@ -2142,6 +2205,34 @@ mod tests {
     use rust_decimal::Decimal;
     use std::str::FromStr;
     use std::sync::Arc;
+
+    #[test]
+    fn magpie_middleware_response_results_rewrite_in_order_and_ignore_gateway_hooks() {
+        let mut body = serde_json::json!({"text":"original"});
+        let changed = apply_magpie_middleware_response_results(
+            &mut body,
+            &[
+                serde_json::json!({
+                    "kind":"gateway",
+                    "defined":true,
+                    "value":{"text":"gateway-observation"}
+                }),
+                serde_json::json!({
+                    "kind":"middleware",
+                    "defined":true,
+                    "value":{"text":"first"}
+                }),
+                serde_json::json!({
+                    "kind":"middleware",
+                    "defined":true,
+                    "value":{"text":"second"}
+                }),
+            ],
+        );
+
+        assert!(changed);
+        assert_eq!(body["text"], "second");
+    }
 
     #[tokio::test]
     async fn gateway_usage_collection_stays_enabled_when_diagnostics_are_disabled() {

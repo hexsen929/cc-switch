@@ -93,6 +93,15 @@ export interface MagpiePrivacyRulesDescriptor {
   }[];
 }
 
+export interface MagpiePrivacyModelHello {
+  device: string;
+  id: string;
+  gpu: boolean;
+  ms: number;
+  gpuError: string;
+  error: string;
+}
+
 export interface MagpiePackageExtensions {
   packageName?: string | null;
   packageVersion?: string | null;
@@ -118,6 +127,9 @@ export interface MagpiePackageExtensions {
     title: string;
     titles: Record<string, string>;
   }[];
+  permissions: string[];
+  middleware?: MagpiePackageFile | null;
+  hooks?: MagpiePackageFile | null;
   agent?: MagpiePackageFile | null;
   privacyModels?: { launcher: MagpiePackageLauncher } | null;
   privacyRules?: MagpiePrivacyRulesDescriptor | null;
@@ -215,6 +227,16 @@ export const providerPluginsApi = {
     invoke<ProviderPluginRegistry>("save_provider_plugin_settings", {
       id,
       settings,
+    }),
+  savePrivacyModels: (id: string, models: unknown[]) =>
+    invoke<ProviderPluginRegistry>("save_provider_plugin_privacy_models", {
+      id,
+      models,
+    }),
+  probePrivacyModel: (id: string, modelId: string) =>
+    invoke<MagpiePrivacyModelHello>("probe_provider_plugin_privacy_model", {
+      id,
+      modelId,
     }),
   remove: (id: string) =>
     invoke<ProviderPluginRegistry>("remove_provider_plugin", { id }),

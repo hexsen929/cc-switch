@@ -351,7 +351,7 @@ impl RequestForwarder {
         let mut changed = false;
         for run in &self.magpie_gateway_runs {
             let result = tokio::time::timeout(
-                std::time::Duration::from_millis(500),
+                std::time::Duration::from_secs(16),
                 run.host.call(
                     "plugin.gateway.onProvider",
                     serde_json::json!({
@@ -415,7 +415,7 @@ impl RequestForwarder {
         });
         for run in &self.magpie_gateway_runs {
             let result = tokio::time::timeout(
-                std::time::Duration::from_millis(500),
+                std::time::Duration::from_secs(16),
                 run.host.call(
                     "plugin.gateway.onAccount",
                     serde_json::json!({
@@ -793,25 +793,48 @@ impl RequestForwarder {
         let language = crate::tray::tray_language();
         let placeholders = super::privacy_filter::Placeholders::for_language(&language);
         let mut plugin_spans = std::collections::HashMap::new();
-        if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty() {
+        if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty()
+            || !self.privacy_filter.magpie_model_plugin_id.trim().is_empty()
+        {
             let texts = super::privacy_filter::collect_request_texts(
                 body,
                 self.privacy_filter.filter_tool_results,
             );
-            let spans = super::magpie_privacy_manager::find_plugin_rule_spans(
-                &self.privacy_filter.magpie_rule_plugin_id,
-                &self.provider_plugin_registry,
-                &self.privacy_filter.magpie_rule_categories,
-                &texts,
-            )
-            .await
-            .map_err(|error| {
-                ProxyError::InvalidRequest(format!(
-                    "Selected Magpie privacy rule pack refused this request: {error}"
-                ))
-            })?;
-            for (text, spans) in texts.into_iter().zip(spans) {
-                plugin_spans.entry(text).or_insert(spans);
+            if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty() {
+                let spans = super::magpie_privacy_manager::find_plugin_rule_spans(
+                    &self.privacy_filter.magpie_rule_plugin_id,
+                    &self.provider_plugin_registry,
+                    &self.privacy_filter.magpie_rule_categories,
+                    &texts,
+                )
+                .await
+                .map_err(|error| {
+                    ProxyError::InvalidRequest(format!(
+                        "Selected Magpie privacy rule pack refused this request: {error}"
+                    ))
+                })?;
+                for (text, spans) in texts.iter().cloned().zip(spans) {
+                    plugin_spans.entry(text).or_default().extend(spans);
+                }
+            }
+            if !self.privacy_filter.magpie_model_plugin_id.trim().is_empty()
+                && !self.privacy_filter.magpie_model_id.trim().is_empty()
+            {
+                let spans = super::magpie_privacy_manager::find_plugin_model_spans(
+                    &self.privacy_filter.magpie_model_plugin_id,
+                    &self.privacy_filter.magpie_model_id,
+                    &self.provider_plugin_registry,
+                    &texts,
+                )
+                .await
+                .map_err(|error| {
+                    ProxyError::InvalidRequest(format!(
+                        "Selected Magpie privacy model refused this request: {error}"
+                    ))
+                })?;
+                for (text, spans) in texts.into_iter().zip(spans) {
+                    plugin_spans.entry(text).or_default().extend(spans);
+                }
             }
         }
         let count = if self.privacy_filter.restore_reversible {

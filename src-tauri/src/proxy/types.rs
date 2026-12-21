@@ -267,6 +267,12 @@ pub struct PrivacyFilterConfig {
     /// manifest's declared default. An empty map preserves legacy settings.
     #[serde(default)]
     pub magpie_rule_categories: BTreeMap<String, bool>,
+    /// Optional Magpie privacyModels package selected as an additional local
+    /// detector. Its model version ID refers to the package's saved models list.
+    #[serde(default)]
+    pub magpie_model_plugin_id: String,
+    #[serde(default)]
+    pub magpie_model_id: String,
 }
 
 /// Copilot 优化器配置

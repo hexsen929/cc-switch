@@ -13,8 +13,16 @@ import {
   type ProviderPluginMagpieExtensionsDiscovery,
 } from "@/lib/api/providerPlugins";
 import type { AppId } from "@/lib/api";
+import type { MagpieAgentMenuAction } from "@/lib/api/magpiePackageHtml";
 import type { Provider } from "@/types";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { SettingsSwitchRow } from "@/components/settings/SettingsLayout";
@@ -179,6 +187,10 @@ export function ProviderPluginsPanel() {
     useState<ProviderPluginRuntimeInfo | null>(null);
   const [magpieDiscovery, setMagpieDiscovery] =
     useState<ProviderPluginMagpieExtensionsDiscovery | null>(null);
+  const [activeMagpieAgentAction, setActiveMagpieAgentAction] = useState<{
+    action: MagpieAgentMenuAction;
+    agent: { id: string; name: string };
+  } | null>(null);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeAccountId, setRuntimeAccountId] = useState("");
   const [runtimeOptionValues, setRuntimeOptionValues] = useState<
@@ -1507,6 +1519,22 @@ export function ProviderPluginsPanel() {
                   {t("providerPlugins.magpieDiscoveryOnly")}
                 </p>
                 <div className="space-y-1 text-xs">
+                  {magpieDiscovery.extensions.middleware && (
+                    <p>
+                      <strong>
+                        {t("providerPlugins.magpieType.middleware")}
+                      </strong>
+                      {" · "}
+                      {magpieDiscovery.extensions.middleware.relative}
+                    </p>
+                  )}
+                  {magpieDiscovery.extensions.hooks && (
+                    <p>
+                      <strong>{t("providerPlugins.magpieType.hooks")}</strong>
+                      {" · "}
+                      {magpieDiscovery.extensions.hooks.relative}
+                    </p>
+                  )}
                   {magpieDiscovery.extensions.agent && (
                     <p>
                       <strong>{t("providerPlugins.magpieType.agent")}</strong>
@@ -1545,13 +1573,43 @@ export function ProviderPluginsPanel() {
                     </p>
                   ))}
                   {magpieDiscovery.extensions.actions.map((action) => (
-                    <p key={action.id}>
-                      <strong>{t("providerPlugins.magpieType.action")}</strong>
-                      {" · "}
-                      {action.menu}
-                      {" · "}
-                      {optionText(action.titles, action.title) || action.id}
-                    </p>
+                    <div
+                      key={action.id}
+                      className="flex flex-wrap items-center gap-2 text-xs"
+                    >
+                      <p>
+                        <strong>
+                          {t("providerPlugins.magpieType.action")}
+                        </strong>
+                        {" · "}
+                        {action.menu}
+                        {" · "}
+                        {optionText(action.titles, action.title) || action.id}
+                      </p>
+                      {action.menu === "agent" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={
+                            operationBusy ||
+                            !selectedPlugin?.enabled ||
+                            !selectedPlugin.grantedPermissions
+                              .processExecution ||
+                            !magpieDiscovery?.extensions?.page
+                          }
+                          onClick={() =>
+                            setActiveMagpieAgentAction({
+                              action,
+                              agent: { id: app, name: APP_DISPLAY_NAME[app] },
+                            })
+                          }
+                        >
+                          {t("providerPlugins.runMagpieAgentAction", {
+                            agent: APP_DISPLAY_NAME[app],
+                          })}
+                        </Button>
+                      )}
+                    </div>
                   ))}
                   {magpieDiscovery.extensions.privacyModels && (
                     <p>
@@ -1599,6 +1657,54 @@ export function ProviderPluginsPanel() {
                       pluginId={pluginId}
                       extensions={magpieDiscovery.extensions}
                     />
+                  )}
+                {activeMagpieAgentAction &&
+                  selectedPlugin?.enabled &&
+                  selectedPlugin.grantedPermissions.processExecution &&
+                  magpieDiscovery.extensions.page && (
+                    <Dialog
+                      open={true}
+                      onOpenChange={(open) => {
+                        if (!open) setActiveMagpieAgentAction(null);
+                      }}
+                    >
+                      <DialogContent className="max-w-5xl p-0" zIndex="top">
+                        <DialogHeader>
+                          <DialogTitle>
+                            {optionText(
+                              activeMagpieAgentAction.action.titles,
+                              activeMagpieAgentAction.action.title,
+                            ) || activeMagpieAgentAction.action.id}
+                          </DialogTitle>
+                          <DialogDescription>
+                            {t("providerPlugins.magpieAgentActionContext", {
+                              agent: activeMagpieAgentAction.agent.name,
+                            })}
+                          </DialogDescription>
+                        </DialogHeader>
+                        <div className="min-h-0 px-5 pb-5">
+                          <MagpiePackageViewer
+                            pluginId={pluginId}
+                            extensions={magpieDiscovery.extensions}
+                            action={{
+                              id: activeMagpieAgentAction.action.id,
+                              agent: activeMagpieAgentAction.agent,
+                            }}
+                            onActionResult={(success) => {
+                              if (success) {
+                                toast.success(
+                                  t("providerPlugins.magpieActionComplete"),
+                                );
+                              } else {
+                                toast.error(
+                                  t("providerPlugins.magpieActionFailed"),
+                                );
+                              }
+                            }}
+                          />
+                        </div>
+                      </DialogContent>
+                    </Dialog>
                   )}
               </>
             )}

@@ -1,4 +1,4 @@
-//! User-selected Magpie privacy rule helpers.
+//! User-selected Magpie privacy rule and model helpers.
 //!
 //! Helpers are started only when a request has local privacy filtering enabled
 //! and its settings explicitly name this plugin. Package preparation remains a
@@ -6,11 +6,14 @@
 //! is returned to the caller so the request can fail closed.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -37,8 +40,34 @@ struct CachedRuleProcess {
     categories: BTreeMap<String, (String, bool)>,
 }
 
+#[derive(Clone)]
+struct CachedModelProcess {
+    fingerprint: String,
+    process: Arc<MagpiePrivacyModelProcess>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrivacyModelOption {
+    id: String,
+    name: String,
+    path: String,
+    #[serde(default)]
+    revision: String,
+    #[serde(default)]
+    min_score: f64,
+}
+
 static RULE_PROCESSES: LazyLock<tokio::sync::Mutex<HashMap<String, CachedRuleProcess>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+static MODEL_PROCESSES: LazyLock<tokio::sync::Mutex<HashMap<String, CachedModelProcess>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+static WEIGHT_STAMPS: LazyLock<tokio::sync::Mutex<HashMap<PathBuf, (Instant, String)>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
+
+const MAGPIE_PRIVACY_MODEL_SCORE_FLOOR: f64 = 0.5;
+const MAX_PRIVACY_MODELS: usize = 128;
+const WEIGHT_STAMP_REFRESH: Duration = Duration::from_secs(1);
 
 /// Classify the selected plugin's request texts and retain only explicitly
 /// enabled manifest categories. The caller must return an error upstream when
@@ -187,9 +216,219 @@ pub async fn find_plugin_rule_spans(
     Ok(output)
 }
 
+/// Classify request text with the user's selected Magpie privacy model.
+/// Model versions come from the plugin's saved `options.models` shape, with
+/// absolute local weights paths as Magpie expects. The helper only receives
+/// user text after the caller has limited it to privacy-filterable leaves.
+pub async fn find_plugin_model_spans(
+    plugin_id: &str,
+    model_id: &str,
+    registry: &ProviderPluginRegistry,
+    texts: &[String],
+) -> Result<Vec<Vec<PluginPrivacySpan>>, String> {
+    if texts.len() > MAX_PLUGIN_RULE_TEXTS
+        || texts
+            .iter()
+            .try_fold(0usize, |sum, text| sum.checked_add(text.len()))
+            .is_none_or(|sum| sum > MAX_PLUGIN_RULE_TEXT_BYTES)
+    {
+        return Err("Magpie privacy model request exceeds its text limit".into());
+    }
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let plugin = registry.plugins.get(plugin_id).filter(|plugin| {
+        plugin.enabled
+            && plugin.granted_permissions.process_execution
+            && plugin
+                .bundle
+                .manifest
+                .capabilities
+                .contains(&super::provider_plugins::ProviderPluginCapability::Privacy)
+            && plugin
+                .bundle
+                .manifest
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.package.is_some())
+    });
+    let Some(plugin) = plugin else {
+        stop_plugin_model_process(plugin_id, None).await;
+        return Err("Selected Magpie privacy model plugin is disabled or lacks permission".into());
+    };
+    let (root, extensions) = package_and_extensions(plugin_id, plugin)?;
+    let descriptor = extensions
+        .privacy_models
+        .as_ref()
+        .ok_or_else(|| "Selected package does not declare magpie.privacyModels".to_owned())?;
+    let versions = parse_privacy_model_options(&plugin.settings_config)?;
+    let version = versions
+        .iter()
+        .find(|version| version.id == model_id)
+        .ok_or_else(|| "Selected Magpie privacy model version is not configured".to_owned())?;
+    let weights = PathBuf::from(&version.path);
+    let weights_stamp = privacy_model_weights_stamp(&weights).await?;
+    let fingerprint =
+        privacy_model_fingerprint(&root, plugin, &extensions, version, &weights_stamp);
+    let cache_key = format!("{plugin_id}/{model_id}");
+    let process = {
+        let mut processes = MODEL_PROCESSES.lock().await;
+        if processes
+            .get(&cache_key)
+            .is_some_and(|cached| cached.fingerprint == fingerprint)
+        {
+            processes
+                .get(&cache_key)
+                .expect("checked above")
+                .process
+                .clone()
+        } else {
+            if let Some(stale) = processes.remove(&cache_key) {
+                stale.process.stop().await;
+            }
+            let process =
+                super::magpie_privacy_plugins::start_privacy_models(&root, descriptor, weights)
+                    .await
+                    .map_err(|error| {
+                        format!("Could not start selected Magpie privacy model: {error}")
+                    })?;
+            processes.insert(
+                cache_key.clone(),
+                CachedModelProcess {
+                    fingerprint,
+                    process: process.clone(),
+                },
+            );
+            process
+        }
+    };
+
+    let found = match process.find(texts).await {
+        Ok(found) => found,
+        Err(error) => {
+            stop_plugin_model_process(plugin_id, Some(model_id)).await;
+            return Err(format!("Selected Magpie privacy model failed: {error}"));
+        }
+    };
+    if found.len() != texts.len() {
+        stop_plugin_model_process(plugin_id, Some(model_id)).await;
+        return Err("Selected Magpie privacy model returned an incomplete result".into());
+    }
+    let mut total_spans = 0usize;
+    let mut output = Vec::with_capacity(found.len());
+    for (text, spans) in texts.iter().zip(found) {
+        let mut filtered = Vec::new();
+        for span in spans {
+            total_spans = total_spans.saturating_add(1);
+            if total_spans > MAX_PLUGIN_RULE_SPANS {
+                stop_plugin_model_process(plugin_id, Some(model_id)).await;
+                return Err("Selected Magpie privacy model returned too many spans".into());
+            }
+            match map_model_span(text, &span, version.min_score) {
+                Ok(Some(mapped)) => filtered.push(mapped),
+                Ok(None) => {}
+                Err(error) => {
+                    stop_plugin_model_process(plugin_id, Some(model_id)).await;
+                    return Err(error);
+                }
+            }
+        }
+        output.push(filtered);
+    }
+    Ok(output)
+}
+
+/// Start the selected model once to confirm that its configured weights load,
+/// and return Magpie's bounded greeting status for the settings UI.
+pub async fn probe_plugin_privacy_model(
+    plugin_id: &str,
+    model_id: &str,
+    registry: &ProviderPluginRegistry,
+) -> Result<super::magpie_privacy_plugins::MagpiePrivacyHello, String> {
+    let plugin = registry.plugins.get(plugin_id).filter(|plugin| {
+        plugin.enabled
+            && plugin.granted_permissions.process_execution
+            && plugin
+                .bundle
+                .manifest
+                .capabilities
+                .contains(&super::provider_plugins::ProviderPluginCapability::Privacy)
+            && plugin
+                .bundle
+                .manifest
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.package.is_some())
+    });
+    let Some(plugin) = plugin else {
+        return Err("Selected Magpie privacy model plugin is disabled or lacks permission".into());
+    };
+    let (root, extensions) = package_and_extensions(plugin_id, plugin)?;
+    let descriptor = extensions
+        .privacy_models
+        .as_ref()
+        .ok_or_else(|| "Selected package does not declare magpie.privacyModels".to_owned())?;
+    let version = parse_privacy_model_options(&plugin.settings_config)?
+        .into_iter()
+        .find(|version| version.id == model_id)
+        .ok_or_else(|| "Selected Magpie privacy model version is not configured".to_owned())?;
+    let weights = PathBuf::from(&version.path);
+    let weights_stamp = privacy_model_weights_stamp(&weights).await?;
+    let fingerprint =
+        privacy_model_fingerprint(&root, plugin, &extensions, &version, &weights_stamp);
+    let cache_key = format!("{plugin_id}/{model_id}");
+    let cached = {
+        let processes = MODEL_PROCESSES.lock().await;
+        processes
+            .get(&cache_key)
+            .filter(|cached| cached.fingerprint == fingerprint)
+            .cloned()
+    };
+    if let Some(cached) = cached {
+        return Ok(cached.process.hello().await);
+    }
+    let process =
+        super::magpie_privacy_plugins::start_privacy_models(&root, descriptor, weights).await?;
+    let hello = process.hello().await;
+    {
+        let mut processes = MODEL_PROCESSES.lock().await;
+        if let Some(stale) = processes.remove(&cache_key) {
+            stale.process.stop().await;
+        }
+        processes.insert(
+            cache_key,
+            CachedModelProcess {
+                fingerprint,
+                process: process.clone(),
+            },
+        );
+    }
+    Ok(hello)
+}
+
 pub async fn stop_plugin_rule_process(plugin_id: &str) {
     if let Some(cached) = RULE_PROCESSES.lock().await.remove(plugin_id) {
         cached.process.stop().await;
+    }
+    stop_plugin_model_process(plugin_id, None).await;
+}
+
+pub async fn stop_plugin_model_process(plugin_id: &str, model_id: Option<&str>) {
+    let mut processes = MODEL_PROCESSES.lock().await;
+    let keys = processes
+        .keys()
+        .filter(|key| {
+            key.strip_prefix(plugin_id).is_some_and(|suffix| {
+                suffix.starts_with('/')
+                    && model_id.is_none_or(|model_id| suffix == format!("/{model_id}"))
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for key in keys {
+        if let Some(cached) = processes.remove(&key) {
+            cached.process.stop().await;
+        }
     }
 }
 
@@ -269,10 +508,17 @@ fn package_fingerprint(
     if let Ok(package_json) = std::fs::read(root.join("package.json")) {
         hasher.update(package_json);
     }
-    if let Some(launcher) = extensions
-        .privacy_rules
+    for launcher in extensions
+        .privacy_models
         .as_ref()
-        .map(|rules| &rules.launcher)
+        .map(|models| &models.launcher)
+        .into_iter()
+        .chain(
+            extensions
+                .privacy_rules
+                .as_ref()
+                .map(|rules| &rules.launcher),
+        )
     {
         let executable = launcher
             .package_file
@@ -296,6 +542,131 @@ fn package_fingerprint(
             }
         }
     }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Validate the Magpie `options.models` version list. A zero `minScore` is
+/// Magpie's default threshold of 0.5. Unknown fields are rejected to prevent
+/// settings from being misinterpreted as executable arguments or paths.
+pub fn validate_privacy_model_options(settings: &serde_json::Value) -> Result<(), String> {
+    parse_privacy_model_options(settings).map(|_| ())
+}
+
+fn parse_privacy_model_options(
+    settings: &serde_json::Value,
+) -> Result<Vec<PrivacyModelOption>, String> {
+    let Some(models) = settings.get("models") else {
+        return Ok(Vec::new());
+    };
+    let versions: Vec<PrivacyModelOption> = serde_json::from_value(models.clone())
+        .map_err(|_| "Magpie privacy model settings must be a valid models array".to_owned())?;
+    if versions.len() > MAX_PRIVACY_MODELS {
+        return Err("Magpie privacy model settings contain too many versions".into());
+    }
+    let mut ids = HashSet::with_capacity(versions.len());
+    for version in &versions {
+        let valid_id = (1..=64).contains(&version.id.len())
+            && version
+                .id
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            && version.id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            });
+        if !valid_id || !ids.insert(version.id.clone()) {
+            return Err("Magpie privacy model IDs must be unique lowercase IDs".into());
+        }
+        if version.name.trim().is_empty()
+            || version.name.len() > 256
+            || version.revision.len() > 256
+            || !Path::new(&version.path).is_absolute()
+            || version.path.len() > 4096
+            || (version.min_score != 0.0
+                && !(version.min_score >= MAGPIE_PRIVACY_MODEL_SCORE_FLOOR
+                    && version.min_score < 1.0))
+        {
+            return Err("Magpie privacy model versions require a name, absolute weights path, and valid minimum score".into());
+        }
+    }
+    Ok(versions)
+}
+
+async fn privacy_model_weights_stamp(path: &Path) -> Result<String, String> {
+    let root = path
+        .canonicalize()
+        .map_err(|_| "Selected Magpie privacy model weights are unavailable".to_owned())?;
+    let now = Instant::now();
+    if let Some((stamped, stamp)) = WEIGHT_STAMPS.lock().await.get(&root) {
+        if now.duration_since(*stamped) < WEIGHT_STAMP_REFRESH {
+            return Ok(stamp.clone());
+        }
+    }
+    let mut hasher = Sha256::new();
+    let mut seen = HashSet::<PathBuf>::new();
+    let mut pending = vec![root];
+    let mut count = 0usize;
+    while let Some(path) = pending.pop() {
+        let canonical = path.canonicalize().map_err(|_| {
+            "Selected Magpie privacy model weights changed during inspection".to_owned()
+        })?;
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        count = count.saturating_add(1);
+        if count > 100_000 {
+            return Err("Selected Magpie privacy model weights contain too many files".into());
+        }
+        let metadata = fs::metadata(&canonical)
+            .map_err(|_| "Selected Magpie privacy model weights are unavailable".to_owned())?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(
+                "Selected Magpie privacy model weights are not files or a directory".into(),
+            );
+        }
+        hasher.update(canonical.to_string_lossy().as_bytes());
+        hasher.update(metadata.len().to_le_bytes());
+        if let Ok(modified) = metadata.modified() {
+            if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
+                hasher.update(duration.as_secs().to_le_bytes());
+                hasher.update(duration.subsec_nanos().to_le_bytes());
+            }
+        }
+        if metadata.is_dir() {
+            let entries = fs::read_dir(&canonical)
+                .map_err(|_| "Selected Magpie privacy model weights cannot be read".to_owned())?;
+            for entry in entries {
+                let entry = entry.map_err(|_| {
+                    "Selected Magpie privacy model weights cannot be read".to_owned()
+                })?;
+                pending.push(entry.path());
+            }
+        }
+    }
+    let stamp = format!("{:x}", hasher.finalize());
+    let mut stamps = WEIGHT_STAMPS.lock().await;
+    if stamps.len() > 512 {
+        stamps.clear();
+    }
+    stamps.insert(root, (now, stamp.clone()));
+    Ok(stamp)
+}
+
+fn privacy_model_fingerprint(
+    root: &Path,
+    plugin: &InstalledProviderPlugin,
+    extensions: &PackageExtensions,
+    version: &PrivacyModelOption,
+    weights_stamp: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(package_fingerprint(root, plugin, extensions).as_bytes());
+    hasher.update(version.id.as_bytes());
+    hasher.update(version.name.as_bytes());
+    hasher.update(version.revision.as_bytes());
+    hasher.update(version.path.as_bytes());
+    hasher.update(version.min_score.to_le_bytes());
+    hasher.update(weights_stamp.as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
@@ -328,6 +699,40 @@ fn map_plugin_span(
         start: span.start,
         end: span.end,
         placeholder: format!("[{}]", category_id),
+    }))
+}
+
+fn map_model_span(
+    text: &str,
+    span: &MagpiePrivacySpan,
+    min_score: f64,
+) -> Result<Option<PluginPrivacySpan>, String> {
+    validate_span(text, span)
+        .map_err(|_| "Selected Magpie privacy model returned an invalid span".to_owned())?;
+    if f64::from(span.score)
+        < if min_score == 0.0 {
+            MAGPIE_PRIVACY_MODEL_SCORE_FLOOR
+        } else {
+            min_score
+        }
+    {
+        return Ok(None);
+    }
+    if span.label.is_empty()
+        || span.label.len() > 64
+        || !span.label.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_uppercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'_' | b'-')
+        })
+    {
+        return Err("Selected Magpie privacy model returned an invalid label".into());
+    }
+    Ok(Some(PluginPrivacySpan {
+        start: span.start,
+        end: span.end,
+        placeholder: format!("[{}]", span.label),
     }))
 }
 
@@ -436,5 +841,53 @@ mod tests {
             "[tax_id]"
         );
         assert!(map_plugin_span(text, &span("UNREGISTERED"), &labels).is_err());
+    }
+
+    #[test]
+    fn validates_magpie_privacy_model_versions_and_defaults_threshold() {
+        let valid = serde_json::json!({
+            "models": [{"id":"local-v1","name":"Local model","path":"/models/pii.gguf"}]
+        });
+        assert!(validate_privacy_model_options(&valid).is_ok());
+
+        let long_numeric_id = serde_json::json!({
+            "models": [{"id":"1".repeat(65),"name":"Model","path":"/model.gguf"}]
+        });
+        for invalid in [
+            serde_json::json!({"models":[{"id":"Bad ID","name":"Model","path":"/model.gguf"}]}),
+            long_numeric_id,
+            serde_json::json!({"models":[{"id":"v1","name":"Model","path":"relative.gguf"}]}),
+            serde_json::json!({"models":[{"id":"v1","name":"Model","path":"/model.gguf","minScore":0.49}]}),
+            serde_json::json!({"models":[{"id":"v1","name":"Model","path":"/model.gguf","unexpected":true}]}),
+            serde_json::json!({"models":[{"id":"v1","name":"Model","path":"/one"},{"id":"v1","name":"Duplicate","path":"/two"}]}),
+        ] {
+            assert!(validate_privacy_model_options(&invalid).is_err());
+        }
+        let parsed = parse_privacy_model_options(&valid).unwrap();
+        assert_eq!(parsed[0].min_score, 0.0);
+    }
+
+    #[test]
+    fn privacy_model_spans_obey_threshold_and_safe_label_rules() {
+        let span = MagpiePrivacySpan {
+            start: 0,
+            end: 1,
+            score: 0.75,
+            label: "private_person".into(),
+        };
+        let text = "A";
+        assert!(map_model_span(text, &span, 0.8).unwrap().is_none());
+        assert_eq!(
+            map_model_span(text, &span, 0.0)
+                .unwrap()
+                .unwrap()
+                .placeholder,
+            "[private_person]"
+        );
+        let unsafe_label = MagpiePrivacySpan {
+            label: "private person".into(),
+            ..span
+        };
+        assert!(map_model_span(text, &unsafe_label, 0.0).is_err());
     }
 }

@@ -14,13 +14,24 @@ export interface MagpieProviderMenuAction {
   titles: Record<string, string>;
 }
 
+export interface MagpieAgentMenuAction {
+  id: string;
+  title: string;
+  titles: Record<string, string>;
+}
+
 export interface MagpieProviderActions {
   pluginId: string;
   packageName?: string | null;
   packageVersion?: string | null;
   extensions: MagpiePackageExtensions;
   actions: MagpieProviderMenuAction[];
+  agentActions: MagpieAgentMenuAction[];
 }
+
+export type MagpieActionContext =
+  | { id: string; provider: { id: string; name: string } }
+  | { id: string; agent: { id: string; name: string } };
 
 export const magpiePackageHtmlApi = {
   load: (pluginId: string, relativePath: string) =>
@@ -32,4 +43,9 @@ export const magpiePackageHtmlApi = {
     invoke<MagpieProviderActions>("discover_magpie_provider_actions", {
       pluginId,
     }),
+  call: (
+    pluginId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ) => invoke<unknown>("magpie_page_call", { pluginId, method, params }),
 };

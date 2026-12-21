@@ -1,19 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { MagpiePackageExtensions } from "@/lib/api/providerPlugins";
 import {
   magpiePackageHtmlApi,
+  type MagpieActionContext,
   type MagpiePluginHtmlDocument,
 } from "@/lib/api/magpiePackageHtml";
 
 interface MagpiePackageViewerProps {
   pluginId: string;
   extensions: MagpiePackageExtensions;
-  action?: {
-    id: string;
-    provider: { id: string; name: string };
-  };
+  action?: MagpieActionContext;
+  onActionResult?: (success: boolean) => void;
 }
 
 interface ViewItem {
@@ -49,7 +48,64 @@ function isolatedDocument(document: MagpiePluginHtmlDocument): string {
     "object-src 'none'",
     "worker-src 'none'",
   ].join("; ");
-  const bridge = `<script>(()=>{const queued=[];let listener=null;const api={context:{},service:"",visible:true,theme:{dark:false,lang:"en",tokens:{},wall:false},ready:Promise.resolve({dark:false,lang:"en",tokens:{},wall:false}),onAction(fn){if(typeof fn!=="function")return;listener=fn;for(const data of queued.splice(0)){try{Promise.resolve(fn(data)).catch(()=>{})}catch{}}},onTheme(){},onVisibility(){},busy(){},options:{get:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},set:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")}},read:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},open:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},copy:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},openPlugin:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},image:{copy:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")},save:async()=>{throw new Error("Magpie page APIs are unavailable in this preview")}}};Object.defineProperty(window,"magpie",{value:api,configurable:false,writable:false});addEventListener("message",event=>{if(event.source!==parent||event.data?.magpie!==1||event.data?.event!=="action")return;const data=event.data.data;if(listener){try{Promise.resolve(listener(data)).catch(()=>{})}catch{}}else queued.push(data)})})();</script>`;
+  const bridge = `<script>(()=>{
+    const queued=[];
+    let listener=null;
+    const themed=[];
+    const visibility=[];
+    let next=0;
+    const unavailable=async()=>{throw new Error("Magpie page APIs are unavailable in this preview")};
+    const finish=(requestId,success)=>parent.postMessage({magpie:1,event:"actionResult",requestId,success},"*");
+    const invoke=(fn,data,requestId)=>{
+      try{Promise.resolve(fn(data)).then(()=>finish(requestId,true),()=>finish(requestId,false))}
+      catch{finish(requestId,false)}
+    };
+    const call=(method,params)=>new Promise((resolve,reject)=>{
+      const id=String(++next);
+      const handler=(event)=>{
+        if(event.source!==parent||event.data?.magpie!==1||event.data?.event!=="response"||event.data?.id!==id)return;
+        removeEventListener("message",handler);
+        if(event.data.error)reject(new Error(String(event.data.error)));else resolve(event.data.result);
+      };
+      addEventListener("message",handler);
+      parent.postMessage({magpie:1,event:"request",id,method,params},"*");
+    });
+    const api={
+      context:{},service:"",visible:true,
+      theme:{dark:false,lang:"en",tokens:{},wall:false},
+      ready:Promise.resolve({dark:false,lang:"en",tokens:{},wall:false}),
+      onAction(fn){
+        if(typeof fn!=="function")return;
+        listener=fn;
+        for(const item of queued.splice(0))invoke(fn,item.data,item.requestId);
+      },
+      onTheme(fn){if(typeof fn==="function")themed.push(fn)},
+      onVisibility(fn){if(typeof fn==="function")visibility.push(fn)},
+      busy(){},
+      options:{get:()=>call("options.get"),set:(options)=>call("options.set",{options})},
+      read:(name,params)=>call("read",{name,params}),open:unavailable,copy:unavailable,openPlugin:unavailable,
+      image:{copy:unavailable,save:unavailable}
+    };
+    Object.defineProperty(window,"magpie",{value:api,configurable:false,writable:false});
+    addEventListener("message",event=>{
+      if(event.source!==parent||event.data?.magpie!==1)return;
+      if(event.data.event==="theme"){
+        api.theme=event.data.data||api.theme;for(const fn of themed){try{fn(api.theme)}catch{}};return;
+      }
+      if(event.data.event==="visibility"){
+        api.visible=event.data.data?.visible!==false;for(const fn of visibility){try{fn(api.visible)}catch{}};return;
+      }
+      if(event.data.event!=="action"||typeof event.data?.requestId!=="string")return;
+      const item={data:event.data.data,requestId:event.data.requestId};
+      if(listener)invoke(listener,item.data,item.requestId);else queued.push(item);
+    });
+    call("hello").then((ready)=>{
+      if(!ready||typeof ready!=="object")return;
+      api.context=ready.context||{};api.service=ready.service||"";api.visible=ready.visible!==false;
+      api.theme=ready.theme||api.theme;
+      if(api.theme?.dark) document.documentElement.dataset.theme="dark";
+    }).catch(()=>{});
+  })();</script>`;
   const guard = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><base href="${escapeAttribute(baseUrl)}">${bridge}`;
   const headOpen = /<head\b[^>]*>/i.exec(document.html);
   if (headOpen && headOpen.index !== undefined) {
@@ -63,16 +119,25 @@ function PackageFrame({
   pluginId,
   item,
   action,
+  onActionResult,
 }: {
   pluginId: string;
   item: ViewItem;
-  action?: { id: string; provider: { id: string; name: string } };
+  action?: MagpieActionContext;
+  onActionResult?: (success: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [document, setDocument] = useState<MagpiePluginHtmlDocument | null>(
     null,
   );
   const [error, setError] = useState("");
+  const requestId = useId();
+  const pendingResultListener = useRef<((event: MessageEvent) => void) | null>(
+    null,
+  );
+  const pendingRequestListener = useRef<((event: MessageEvent) => void) | null>(
+    null,
+  );
 
   useEffect(() => {
     let current = true;
@@ -90,6 +155,20 @@ function PackageFrame({
       current = false;
     };
   }, [pluginId, item.relative]);
+
+  useEffect(
+    () => () => {
+      if (pendingResultListener.current) {
+        window.removeEventListener("message", pendingResultListener.current);
+        pendingResultListener.current = null;
+      }
+      if (pendingRequestListener.current) {
+        window.removeEventListener("message", pendingRequestListener.current);
+        pendingRequestListener.current = null;
+      }
+    },
+    [],
+  );
 
   if (error) {
     return <p className="p-3 text-xs text-danger">{error}</p>;
@@ -109,15 +188,103 @@ function PackageFrame({
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       onLoad={(event) => {
+        const frame = event.currentTarget;
+        const receiveRequest = (message: MessageEvent<unknown>) => {
+          if (
+            message.source !== frame.contentWindow ||
+            !message.data ||
+            typeof message.data !== "object"
+          )
+            return;
+          const request = message.data as {
+            magpie?: unknown;
+            event?: unknown;
+            id?: unknown;
+            method?: unknown;
+            params?: unknown;
+          };
+          if (
+            request.magpie !== 1 ||
+            request.event !== "request" ||
+            typeof request.id !== "string" ||
+            typeof request.method !== "string"
+          )
+            return;
+          const post = (result?: unknown, error?: unknown) =>
+            frame.contentWindow?.postMessage(
+              {
+                magpie: 1,
+                event: "response",
+                id: request.id,
+                ...(error ? { error: String(error) } : { result }),
+              },
+              "*",
+            );
+          if (request.method === "hello") {
+            const context = action
+              ? "provider" in action
+                ? { provider: action.provider }
+                : { agent: action.agent }
+              : {};
+            post({
+              context,
+              service: "",
+              visible: true,
+              theme: {
+                dark: globalThis.document.documentElement.classList.contains(
+                  "dark",
+                ),
+                lang: globalThis.document.documentElement.lang || "en",
+                tokens: {},
+                wall: false,
+              },
+            });
+            return;
+          }
+          const params =
+            request.params && typeof request.params === "object"
+              ? (request.params as Record<string, unknown>)
+              : {};
+          void magpiePackageHtmlApi
+            .call(pluginId, request.method, params)
+            .then((result) => post(result))
+            .catch((reason: unknown) => post(undefined, reason));
+        };
+        window.addEventListener("message", receiveRequest);
+        pendingRequestListener.current = receiveRequest;
         if (!action) return;
+        const receiveResult = (message: MessageEvent<unknown>) => {
+          if (
+            message.source !== frame.contentWindow ||
+            !message.data ||
+            typeof message.data !== "object"
+          ) {
+            return;
+          }
+          const result = message.data as {
+            magpie?: unknown;
+            event?: unknown;
+            requestId?: unknown;
+            success?: unknown;
+          };
+          if (
+            result.magpie !== 1 ||
+            result.event !== "actionResult" ||
+            result.requestId !== requestId ||
+            typeof result.success !== "boolean"
+          ) {
+            return;
+          }
+          window.removeEventListener("message", receiveResult);
+          pendingResultListener.current = null;
+          onActionResult?.(result.success);
+        };
+        pendingResultListener.current = receiveResult;
+        window.addEventListener("message", receiveResult);
         // The sandbox intentionally gives the page an opaque origin. Send
-        // only the Magpie action id and Provider identity, never credentials.
-        event.currentTarget.contentWindow?.postMessage(
-          {
-            magpie: 1,
-            event: "action",
-            data: { id: action.id, provider: action.provider },
-          },
+        // only the action id and target identity, never credentials or config.
+        frame.contentWindow?.postMessage(
+          { magpie: 1, event: "action", requestId, data: action },
           "*",
         );
       }}
@@ -129,11 +296,13 @@ function PackageFrame({
  * Displays declared page and panel files in sandboxed iframes. The iframe can
  * run package JavaScript, but cannot share the Tauri origin, submit forms,
  * open popups, navigate its top-level window, or send network requests.
+ * Menu actions receive a bounded context and report only success or failure.
  */
 export function MagpiePackageViewer({
   pluginId,
   extensions,
   action,
+  onActionResult,
 }: MagpiePackageViewerProps) {
   const { t } = useTranslation();
   const items: ViewItem[] = [
@@ -192,6 +361,7 @@ export function MagpiePackageViewer({
         pluginId={pluginId}
         item={selected}
         action={action}
+        onActionResult={onActionResult}
       />
       <p className="text-[11px] text-fg-3">
         {t("proxy.magpieAgent.previewLimit")}

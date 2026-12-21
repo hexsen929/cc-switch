@@ -213,6 +213,8 @@ pub async fn discover_provider_plugin_magpie_extensions(
         || !extensions.panels.is_empty()
         || !extensions.actions.is_empty()
         || extensions.agent.is_some()
+        || extensions.middleware.is_some()
+        || extensions.hooks.is_some()
         || extensions.privacy_models.is_some()
         || extensions.privacy_rules.is_some();
     Ok(ProviderPluginMagpieExtensionsDiscovery {
@@ -766,6 +768,93 @@ pub async fn save_provider_plugin_settings(
         manager.activate(&id, registry.plugins[&id].content_sha256.clone());
     }
     Ok(registry)
+}
+
+/// Save Magpie `privacyModels` versions in the same shape as Magpie's
+/// `options.models`, without granting the package permission to edit unrelated
+/// plugin settings. The selected file paths are chosen explicitly by the user.
+#[tauri::command]
+pub async fn save_provider_plugin_privacy_models(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    models: serde_json::Value,
+) -> Result<ProviderPluginRegistry, String> {
+    if !models.is_array() {
+        return Err("Magpie privacy models must be a JSON array".into());
+    }
+    let mut registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&id)
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin.granted_permissions.process_execution
+                && plugin
+                    .bundle
+                    .manifest
+                    .capabilities
+                    .contains(&ProviderPluginCapability::Privacy)
+                && plugin
+                    .bundle
+                    .manifest
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.package.is_some())
+        })
+        .ok_or_else(|| {
+            "Enabled Magpie privacy plugin with process permission not found".to_owned()
+        })?;
+    let package = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .and_then(|runtime| runtime.package.as_ref())
+        .ok_or_else(|| "Magpie privacy plugin has no package".to_owned())?;
+    let package_dir = installed_package_directory(&id, &package.source)?;
+    let extensions = crate::proxy::magpie_extensions::read_package_extensions(&package_dir)
+        .map_err(|error| error.to_string())?;
+    if extensions.privacy_models.is_none() {
+        return Err("The selected package does not declare magpie.privacyModels".into());
+    }
+
+    crate::proxy::magpie_privacy_manager::validate_privacy_model_options(
+        &serde_json::json!({"models": models}),
+    )?;
+    let mut settings = plugin.settings_config.clone();
+    settings["models"] = models;
+    registry
+        .set_settings(&id, settings)
+        .map_err(|error| error.to_string())?;
+    state
+        .db
+        .set_provider_plugin_registry(&registry)
+        .map_err(|error| error.to_string())?;
+    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
+    if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
+    {
+        crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+            .activate(&id, registry.plugins[&id].content_sha256.clone());
+    }
+    Ok(registry)
+}
+
+#[tauri::command]
+pub async fn probe_provider_plugin_privacy_model(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    model_id: String,
+) -> Result<crate::proxy::magpie_privacy_plugins::MagpiePrivacyHello, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    crate::proxy::magpie_privacy_manager::probe_plugin_privacy_model(&id, &model_id, &registry)
+        .await
 }
 
 #[tauri::command]

@@ -20,6 +20,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  acceptMagpieRequestBody,
+  magpieGatewayChainTimeout,
+  magpieGatewayHookTimeout,
+  magpieMiddlewareHookTimeout,
+} from "./magpie_gateway_contract.mjs";
 
 const rawWrite = process.stdout.write.bind(process.stdout);
 const rawError = process.stderr.write.bind(process.stderr);
@@ -1192,27 +1198,61 @@ async function magpieGatewayOnRequest(params, signal) {
     );
   }
   let body = clone(params.body);
-  const requestBytes = Buffer.byteLength(JSON.stringify(body));
   const baseContext = object(params.context) ? clone(params.context) : {};
   const requestId = text(params.requestId, 128) || randomUUID();
-  const run = { plugins: [], expires: Date.now() + 15 * 60 * 1000 };
+  const run = {
+    plugins: [],
+    requestHooks: [],
+    expires: Date.now() + 15 * 60 * 1000,
+  };
   if (gatewayRuns.size >= 64) {
     const expired = [...gatewayRuns.entries()].find(
       ([, item]) => item.expires <= Date.now(),
     );
     gatewayRuns.delete(expired?.[0] ?? gatewayRuns.keys().next().value);
   }
+  const gatewayModules = host.gatewayModules.filter(
+    (hook) => hook.kind === "gateway",
+  );
+  const gatewayChainSignal = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(
+      magpieGatewayChainTimeout(
+        gatewayModules.map((hook) => magpieGatewayHookTimeout(hook.options)),
+      ),
+    ),
+  ]);
   for (const hook of host.gatewayModules) {
+    if (signal.aborted) break;
+    if (hook.kind === "gateway" && gatewayChainSignal.aborted) continue;
     let rejection;
     const context = {
       ...clone(baseContext),
-      // Magpie exposes request lazily. Retain only small request bodies in the
-      // cross-response context so many concurrent streams cannot pin large
-      // prompts in the plugin host's heap.
-      request: requestBytes <= 256 * 1024 ? clone(body) : undefined,
       options: clone(hook.options),
       signal,
       state: {},
+      report: (code, count = 0) => {
+        if (
+          signal.aborted ||
+          ![
+            "ready",
+            "empty",
+            "unbound",
+            "unauthorized",
+            "unavailable",
+            "invalid",
+            "skipped",
+          ].includes(code)
+        )
+          return;
+        context.reported = {
+          code,
+          bytes:
+            Number.isSafeInteger(count) && count >= 0 && count <= 32768
+              ? count
+              : 0,
+        };
+      },
       reject: (status, message) => {
         if (!Number.isInteger(status) || status < 400 || status > 599) {
           throw new Error("Gateway hook rejection status must be 400–599");
@@ -1225,13 +1265,27 @@ async function magpieGatewayOnRequest(params, signal) {
         throw new Error("gateway hook rejected the request");
       },
     };
-    run.plugins.push({ hook, context });
+    const pluginRun = { hook, context, out: false };
+    run.plugins.push(pluginRun);
     if (typeof hook.hooks.onRequest !== "function") continue;
+    const hookSignal =
+      hook.kind === "gateway"
+        ? AbortSignal.any([
+            gatewayChainSignal,
+            AbortSignal.timeout(magpieGatewayHookTimeout(hook.options)),
+          ])
+        : AbortSignal.any([
+            signal,
+            AbortSignal.timeout(magpieMiddlewareHookTimeout("onRequest")),
+          ]);
+    context.signal = hookSignal;
     let result;
     try {
       result = await bounded(
-        Promise.resolve().then(() => hook.hooks.onRequest(body, context)),
-        signal,
+        Promise.resolve().then(() =>
+          hook.hooks.onRequest(clone(body), context),
+        ),
+        hookSignal,
       );
     } catch (error) {
       if (rejection) return { action: "reject", ...rejection };
@@ -1240,27 +1294,27 @@ async function magpieGatewayOnRequest(params, signal) {
         level: "warn",
         message: `Magpie ${hook.kind} onRequest failed: ${publicError(error, { body })}`,
       }).catch(() => {});
+      if (hookSignal.aborted && !signal.aborted) pluginRun.out = true;
       continue;
     }
     if (rejection) return { action: "reject", ...rejection };
-    if (result === undefined) continue;
-    if (!object(result)) {
+    try {
+      const accepted = acceptMagpieRequestBody(
+        body,
+        result,
+        MAX_GATEWAY_REQUEST_BYTES,
+        { protectRoutingFields: hook.kind === "gateway" },
+      );
+      if (accepted.accepted) body = accepted.body;
+    } catch (error) {
       await send({
         event: "log",
         level: "warn",
-        message: `Magpie ${hook.kind} onRequest returned a non-object body; result ignored`,
+        message: `Magpie ${hook.kind} onRequest result ignored: ${publicError(error, { body })}`,
       }).catch(() => {});
       continue;
     }
-    if (Buffer.byteLength(JSON.stringify(result)) > MAX_GATEWAY_REQUEST_BYTES) {
-      await send({
-        event: "log",
-        level: "warn",
-        message: `Magpie ${hook.kind} onRequest output exceeds its size limit; result ignored`,
-      }).catch(() => {});
-      continue;
-    }
-    body = clone(result);
+    if (hook.kind === "gateway") run.requestHooks.push(pluginRun);
   }
   gatewayRuns.set(requestId, run);
   return { action: "continue", body, requestId };
@@ -1274,19 +1328,59 @@ async function magpieGatewayHook(params, signal, hookName) {
   const context = object(params.context) ? clone(params.context) : {};
   const requestId = text(params.requestId, 128);
   const run = requestId ? gatewayRuns.get(requestId) : undefined;
+  const responseModules =
+    hookName === "onResponse"
+      ? (run?.plugins.filter(
+          ({ hook, out }) =>
+            !out &&
+            ((hook.kind === "middleware" && context.streaming !== true) ||
+              run.requestHooks.some(
+                (requestHook) => requestHook.hook === hook,
+              )),
+        ) ?? [])
+      : (run?.plugins ??
+        host.gatewayModules
+          .filter((hook) => hookName !== "onSignIn" || hook.kind === "gateway")
+          .map((hook) => ({
+            hook,
+            out: false,
+            context: {
+              ...clone(context),
+              options: clone(hook.options),
+              signal,
+              state: {},
+            },
+          })));
   const modules =
-    run?.plugins ??
-    host.gatewayModules.map((hook) => ({
-      hook,
-      context: {
-        ...clone(context),
-        options: clone(hook.options),
-        signal,
-        state: {},
-      },
-    }));
+    hookName === "onResponse"
+      ? responseModules
+          .slice()
+          .sort((left, right) =>
+            left.hook.kind === right.hook.kind
+              ? 0
+              : left.hook.kind === "middleware"
+                ? -1
+                : 1,
+          )
+      : responseModules;
+  const gatewayModules = modules.filter(({ hook }) => hook.kind === "gateway");
+  const gatewayChainSignal = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(
+      magpieGatewayChainTimeout(
+        gatewayModules.map(({ hook }) =>
+          magpieGatewayHookTimeout(hook.options),
+        ),
+      ),
+    ),
+  ]);
   const results = [];
-  for (const { hook: module, context: sharedContext } of modules) {
+  let responsePayload = payload;
+  for (const pluginRun of modules) {
+    const { hook: module, context: sharedContext } = pluginRun;
+    if (signal.aborted) break;
+    if (pluginRun.out) continue;
+    if (module.kind === "gateway" && gatewayChainSignal.aborted) continue;
     const hook = module.hooks[hookName];
     if (typeof hook !== "function") continue;
     if (
@@ -1295,24 +1389,50 @@ async function magpieGatewayHook(params, signal, hookName) {
       !module.events.includes(context.event)
     )
       continue;
-    Object.assign(sharedContext, context, { signal });
+    const timeout =
+      module.kind === "gateway"
+        ? magpieGatewayHookTimeout(module.options)
+        : magpieMiddlewareHookTimeout(hookName);
+    const hookSignal = AbortSignal.any([
+      module.kind === "gateway" ? gatewayChainSignal : signal,
+      AbortSignal.timeout(timeout),
+    ]);
+    Object.assign(sharedContext, context, { signal: hookSignal });
+    if (hookName === "onAccount") sharedContext.account = clone(payload);
+    if (hookName === "onProvider") sharedContext.provider = clone(context);
     try {
       const result = await bounded(
-        Promise.resolve().then(() => hook(clone(payload), sharedContext)),
-        signal,
+        Promise.resolve().then(() =>
+          hook(
+            clone(hookName === "onResponse" ? responsePayload : payload),
+            sharedContext,
+          ),
+        ),
+        hookSignal,
       );
       results.push(
         result === undefined
-          ? { defined: false }
-          : { defined: true, value: clone(result) },
+          ? { kind: module.kind, defined: false }
+          : { kind: module.kind, defined: true, value: clone(result) },
       );
+      if (hookName === "onResponse" && module.kind === "middleware") {
+        if (result === undefined) {
+          // Keep the response unchanged.
+        } else if (object(result)) {
+          responsePayload = clone(result);
+        }
+      }
+      if (hookName === "onAccount" && object(result) && result.skip === true) {
+        break;
+      }
     } catch (error) {
       await send({
         event: "log",
         level: "warn",
         message: `Magpie ${module.kind} ${hookName} failed: ${publicError(error, payload)}`,
       }).catch(() => {});
-      results.push(null);
+      results.push({ kind: module.kind, failed: true });
+      if (hookSignal.aborted && !signal.aborted) pluginRun.out = true;
     }
   }
   return { results };
@@ -1394,6 +1514,10 @@ async function magpieUsage(params, signal) {
   const results = [];
   for (const module of host.gatewayModules) {
     if (typeof module.onUsage !== "function") continue;
+    const hookSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(magpieMiddlewareHookTimeout("onUsage")),
+    ]);
     try {
       // The caller supplies a strict allowlist row without prompt, headers,
       // body, session IDs, errors or request IDs.
@@ -1401,7 +1525,7 @@ async function magpieUsage(params, signal) {
         Promise.resolve().then(() =>
           module.onUsage(row, clone(module.options)),
         ),
-        signal,
+        hookSignal,
       );
       results.push({ delivered: true });
     } catch (error) {
