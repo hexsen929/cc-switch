@@ -23,6 +23,7 @@ interface SearchSource {
   needUrl: boolean;
   reads: boolean;
   authProvider: string;
+  authAccount: string;
   enabled: boolean;
   baseUrl: string;
   keys: string[];
@@ -41,6 +42,7 @@ interface PluginSearchDefinition {
   needUrl: boolean;
   reads: boolean;
   auth?: string;
+  accounts: string[];
 }
 
 interface SearchMcpConfig {
@@ -128,6 +130,8 @@ export function SearchMcpPanel() {
           Object.values(registry.plugins).filter(
             (plugin) =>
               plugin.enabled &&
+              plugin.grantedPermissions.processExecution &&
+              plugin.grantedPermissions.search &&
               plugin.bundle.manifest.capabilities.includes("search"),
           ),
         ),
@@ -214,6 +218,7 @@ export function SearchMcpPanel() {
           needUrl: definition.needUrl,
           reads: definition.reads,
           authProvider: definition.auth ?? "",
+          authAccount: definition.accounts[0] ?? "",
           enabled: false,
           baseUrl: "",
           keys: [],
@@ -412,10 +417,10 @@ export function SearchMcpPanel() {
                 {definition.pluginName} · {definition.name}
                 {definition.reads ? " · web_fetch" : ""}
               </span>
-              {definition.auth ? (
+              {definition.auth && definition.accounts.length === 0 ? (
                 <span className="text-xs text-fg-2">
-                  {t("settings.searchMcp.pluginAuthUnsupported", {
-                    defaultValue: "此搜索 API 使用 Provider 登录，当前暂不支持",
+                  {t("settings.searchMcp.pluginAuthNoAccounts", {
+                    defaultValue: "此搜索 API 需要先登录同插件的 Provider 账号",
                   })}
                 </span>
               ) : (
@@ -511,6 +516,43 @@ export function SearchMcpPanel() {
               }
               required={source.engine === "plugin" && source.needUrl}
             />
+            {source.engine === "plugin" && source.authProvider && (
+              <label className="block space-y-1 text-xs text-fg-2">
+                <span>
+                  {t("settings.searchMcp.pluginAuthAccount", {
+                    defaultValue: "插件登录账号",
+                  })}
+                </span>
+                <select
+                  className="h-9 w-full rounded-md border border-border-default bg-bg-base px-3 text-sm text-fg-1"
+                  aria-label={t("settings.searchMcp.pluginAuthAccount", {
+                    defaultValue: "插件登录账号",
+                  })}
+                  value={source.authAccount}
+                  disabled={busy}
+                  onChange={(event) =>
+                    updateSource(index, { authAccount: event.target.value })
+                  }
+                >
+                  <option value="">
+                    {t("settings.searchMcp.pluginAuthChooseAccount", {
+                      defaultValue: "选择已登录账号",
+                    })}
+                  </option>
+                  {(
+                    pluginSearches.find(
+                      (definition) =>
+                        definition.pluginId === source.pluginId &&
+                        definition.id === source.searchId,
+                    )?.accounts ?? []
+                  ).map((account) => (
+                    <option key={account} value={account}>
+                      {account}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <Input
               type="password"
               autoComplete="new-password"

@@ -7,7 +7,228 @@ use crate::{
     services::provider::ProviderService,
     store::AppState,
 };
+use serde::Serialize;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderPluginMagpieExtensionsDiscovery {
+    pub plugin_id: String,
+    pub enabled: bool,
+    /// `discovered`, `noMagpieExtensions`, `noPackage`, `notPrepared`,
+    /// `permissionRequired`, or `invalidManifest`. This reports metadata only
+    /// and grants no runtime.
+    pub status: String,
+    pub package_name: Option<String>,
+    pub package_version: Option<String>,
+    pub extensions: Option<crate::proxy::magpie_extensions::PackageExtensions>,
+    pub message: Option<String>,
+}
+
+fn npm_package_name(source: &str) -> Option<&str> {
+    let version_separator = source.rfind('@')?;
+    let package_name = source.get(..version_separator)?;
+    if package_name.is_empty() || (package_name.starts_with('@') && !package_name.contains('/')) {
+        None
+    } else {
+        Some(package_name)
+    }
+}
+
+fn valid_managed_plugin_id(plugin_id: &str) -> bool {
+    Path::new(plugin_id).components().count() == 1
+        && plugin_id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+        && plugin_id
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+}
+
+fn installed_package_directory(plugin_id: &str, source: &str) -> Result<PathBuf, String> {
+    if !valid_managed_plugin_id(plugin_id) {
+        return Err("The installed plugin identifier is invalid".to_owned());
+    }
+    if Path::new(source).is_absolute() {
+        let selected = PathBuf::from(source)
+            .canonicalize()
+            .map_err(|_| "The selected local package path is unavailable".to_owned())?;
+        if selected.is_dir() {
+            return Ok(selected);
+        }
+        if selected.is_file() {
+            return selected
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| "The selected package file has no parent directory".to_owned());
+        }
+        return Err("The selected local package path is not a file or directory".to_owned());
+    }
+    if !crate::proxy::provider_plugin_packages::valid_package_source(source) {
+        return Err("The installed package source is invalid".to_owned());
+    }
+    let package_name = npm_package_name(source)
+        .ok_or_else(|| "The installed npm package name is invalid".to_owned())?;
+    let app_dir = crate::config::get_app_config_dir();
+    let plugins_root = app_dir.join("provider-plugins");
+    let plugin_root = plugins_root.join(plugin_id);
+    let node_modules = plugin_root.join("npm").join("node_modules");
+    let plugins_root = plugins_root
+        .canonicalize()
+        .map_err(|_| "The plugin installation directory is unavailable".to_owned())?;
+    let plugin_root = plugin_root
+        .canonicalize()
+        .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+    if !plugin_root.starts_with(&plugins_root) {
+        return Err("The plugin installation path escapes its managed directory".to_owned());
+    }
+    let node_modules = node_modules
+        .canonicalize()
+        .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+    if !node_modules.starts_with(&plugin_root) {
+        return Err("The package installation path escapes its plugin directory".to_owned());
+    }
+    let target = node_modules.join(package_name);
+    let target = target
+        .canonicalize()
+        .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+    if !target.starts_with(&node_modules) || !target.is_dir() {
+        return Err("The installed package path is invalid".to_owned());
+    }
+    Ok(target)
+}
+
+fn discovery_error_message(error: crate::proxy::magpie_extensions::MagpieExtensionError) -> String {
+    use crate::proxy::magpie_extensions::MagpieExtensionError;
+    match error {
+        MagpieExtensionError::ManifestTooLarge => {
+            "package.json exceeds the manifest size limit".to_owned()
+        }
+        MagpieExtensionError::ReadManifest(_) => "package.json could not be read".to_owned(),
+        MagpieExtensionError::InvalidJson(_) => "package.json is not valid JSON".to_owned(),
+        MagpieExtensionError::InvalidPackageDirectory(_) => {
+            "The package directory is unavailable".to_owned()
+        }
+        MagpieExtensionError::InvalidDescriptor { field, reason } => {
+            format!("{field}: {reason}")
+        }
+        MagpieExtensionError::InvalidPackageFile(path) => {
+            format!("Package file is missing or outside the package: {path}")
+        }
+    }
+}
+
+/// Inspect a package manifest for Magpie extension descriptors. When the
+/// process-execution permission is already granted, this may run the approved
+/// package installer to materialize an npm package. It never starts the
+/// Provider host or imports the package entry point.
+#[tauri::command]
+pub async fn discover_provider_plugin_magpie_extensions(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<ProviderPluginMagpieExtensionsDiscovery, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let Some(plugin) = registry.plugins.get(&id) else {
+        return Err("Provider plugin is not installed".to_owned());
+    };
+    if !valid_managed_plugin_id(&id) {
+        return Err("The installed plugin identifier is invalid".to_owned());
+    }
+    let Some(package) = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .and_then(|runtime| runtime.package.as_ref())
+    else {
+        return Ok(ProviderPluginMagpieExtensionsDiscovery {
+            plugin_id: id,
+            enabled: plugin.enabled,
+            status: "noPackage".to_owned(),
+            package_name: None,
+            package_version: None,
+            extensions: None,
+            message: Some("This installation has no package directory to inspect".to_owned()),
+        });
+    };
+    if !plugin.granted_permissions.process_execution {
+        return Ok(ProviderPluginMagpieExtensionsDiscovery {
+            plugin_id: id,
+            enabled: plugin.enabled,
+            status: "permissionRequired".to_owned(),
+            package_name: None,
+            package_version: None,
+            extensions: None,
+            message: Some(
+                "Approve this plugin's process-execution permission before preparing its package"
+                    .to_owned(),
+            ),
+        });
+    }
+    if let Err(error) = crate::proxy::provider_plugin_packages::prepare_package(&id, plugin).await {
+        return Ok(ProviderPluginMagpieExtensionsDiscovery {
+            plugin_id: id,
+            enabled: plugin.enabled,
+            status: "notPrepared".to_owned(),
+            package_name: None,
+            package_version: None,
+            extensions: None,
+            message: Some(format!("Package preparation failed: {error}")),
+        });
+    }
+    let package_dir = match installed_package_directory(&id, &package.source) {
+        Ok(path) => path,
+        Err(message) => {
+            return Ok(ProviderPluginMagpieExtensionsDiscovery {
+                plugin_id: id,
+                enabled: plugin.enabled,
+                status: "notPrepared".to_owned(),
+                package_name: None,
+                package_version: None,
+                extensions: None,
+                message: Some(message),
+            });
+        }
+    };
+    let extensions = match crate::proxy::magpie_extensions::read_package_extensions(&package_dir) {
+        Ok(extensions) => extensions,
+        Err(error) => {
+            return Ok(ProviderPluginMagpieExtensionsDiscovery {
+                plugin_id: id,
+                enabled: plugin.enabled,
+                status: "invalidManifest".to_owned(),
+                package_name: None,
+                package_version: None,
+                extensions: None,
+                message: Some(discovery_error_message(error)),
+            });
+        }
+    };
+    let has_extensions = extensions.page.is_some()
+        || !extensions.panels.is_empty()
+        || !extensions.actions.is_empty()
+        || extensions.agent.is_some()
+        || extensions.privacy_models.is_some()
+        || extensions.privacy_rules.is_some();
+    Ok(ProviderPluginMagpieExtensionsDiscovery {
+        plugin_id: id,
+        enabled: plugin.enabled,
+        status: if has_extensions {
+            "discovered".to_owned()
+        } else {
+            "noMagpieExtensions".to_owned()
+        },
+        package_name: extensions.package_name.clone(),
+        package_version: extensions.package_version.clone(),
+        extensions: Some(extensions),
+        message: None,
+    })
+}
 
 /// Expose enabled Magpie/OpenCode package tools to one client through the authenticated local MCP gateway.
 #[tauri::command]
@@ -504,6 +725,7 @@ pub async fn set_provider_plugin_enabled(
         manager.activate(&id, plugin.content_sha256.clone());
     } else {
         manager.invalidate(&id);
+        crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
     }
     Ok(registry)
 }
@@ -538,6 +760,7 @@ pub async fn save_provider_plugin_settings(
         .map_err(|error| error.to_string())?;
     let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
     manager.invalidate(&id);
+    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
     if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
     {
         manager.activate(&id, registry.plugins[&id].content_sha256.clone());
@@ -573,6 +796,7 @@ pub async fn update_provider_plugin(
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
     crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
     let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
     if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
     {
@@ -600,6 +824,7 @@ pub async fn rollback_provider_plugin(
         .map_err(|error| error.to_string())?;
     let manager = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global();
     manager.invalidate(&id);
+    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
     if registry.plugins[&id].enabled && registry.plugins[&id].granted_permissions.process_execution
     {
         manager.activate(&id, registry.plugins[&id].content_sha256.clone());
@@ -622,6 +847,7 @@ pub async fn remove_provider_plugin(
         .set_provider_plugin_registry(&registry)
         .map_err(|error| error.to_string())?;
     crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().invalidate(&id);
+    crate::proxy::magpie_privacy_manager::stop_plugin_rule_process(&id).await;
     Ok(registry)
 }
 
@@ -731,9 +957,19 @@ pub async fn invoke_provider_plugin_hook(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let gateway_provider = input
+        .get("provider")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let gateway_account = input
+        .get("account")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
     let result = invoke_plugin_lifecycle(plugin.clone(), capability, input).await?;
     if package_runtime && capability == ProviderPluginCapability::Login {
-        if let Some((app_type, mut provider)) = selected_provider {
+        if let Some((app_type, mut provider)) = selected_provider.clone() {
             match operation.as_str() {
                 "callback" | "apiKey" | "import" | "refresh" => {
                     provider.settings_config["pluginAccountManaged"] = serde_json::Value::Bool(true)
@@ -748,6 +984,29 @@ pub async fn invoke_provider_plugin_hook(
                 .db
                 .save_provider(&app_type, &provider)
                 .map_err(|error| error.to_string())?;
+        }
+        if plugin.granted_permissions.gateway_hooks && operation == "logout" {
+            if let Some((_, provider)) = selected_provider.as_ref() {
+                let host =
+                    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+                        .host_for(&id, &plugin)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                let event = serde_json::json!({
+                    "provider": if gateway_provider.is_empty() { provider.id.clone() } else { gateway_provider },
+                    "account": if gateway_account.is_empty() { provider.id.clone() } else { gateway_account },
+                    "providerName": provider.name,
+                    "state": "signed-out",
+                });
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    host.call(
+                        "plugin.gateway.onSignIn",
+                        serde_json::json!({"event":event}),
+                    ),
+                )
+                .await;
+            }
         }
     }
     Ok(result)
@@ -778,6 +1037,27 @@ async fn invoke_plugin_lifecycle(
             ProviderPluginCapability::Quota => "provider.usage",
             ProviderPluginCapability::Tools => {
                 return Err("Provider tools are exposed through the plugin MCP server".into())
+            }
+            ProviderPluginCapability::GatewayHooks => {
+                return Err("Gateway hooks run automatically on routed requests".into())
+            }
+            ProviderPluginCapability::Search => {
+                return Err("Search APIs run through the Web Search MCP integration".into())
+            }
+            ProviderPluginCapability::Agent => {
+                return Err(
+                    "Magpie Agent descriptors run through the Agent configuration connector".into(),
+                )
+            }
+            ProviderPluginCapability::Page => {
+                return Err(
+                    "Magpie pages and actions run through their isolated UI adapters".into(),
+                )
+            }
+            ProviderPluginCapability::Privacy => {
+                return Err(
+                    "Magpie privacy helpers run through the privacy filter integration".into(),
+                )
             }
         };
         let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
@@ -836,6 +1116,35 @@ fn normalize_plugin_quota(
     if output.get("tiers").is_none() {
         return Ok(output);
     }
+    let actions = output
+        .get("actions")
+        .and_then(serde_json::Value::as_array)
+        .map(|actions| {
+            let mut seen = std::collections::BTreeSet::new();
+            actions
+                .iter()
+                .filter_map(|action| {
+                    let id = action.get("id")?.as_str()?.trim();
+                    let label = action.get("label")?.as_str()?.trim();
+                    if id.is_empty()
+                        || id.len() > 40
+                        || !id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+                        || label.is_empty()
+                        || label.len() > 40
+                        || !seen.insert(id.to_owned())
+                    {
+                        return None;
+                    }
+                    Some(serde_json::json!({
+                        "id": id,
+                        "label": label,
+                        "confirm": action.get("confirm").and_then(serde_json::Value::as_str).map(|value| value.chars().take(300).collect::<String>()),
+                    }))
+                })
+                .take(4)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let mut quota: crate::services::subscription::SubscriptionQuota =
         serde_json::from_value(output).map_err(|_| {
             "Provider plugin quota must use the standard SubscriptionQuota shape".to_owned()
@@ -859,7 +1168,12 @@ fn normalize_plugin_quota(
                 .as_millis() as i64,
         );
     }
-    serde_json::to_value(quota).map_err(|_| "Provider plugin quota could not be stored".into())
+    let mut normalized = serde_json::to_value(quota)
+        .map_err(|_| "Provider plugin quota could not be stored".to_owned())?;
+    if !actions.is_empty() {
+        normalized["actions"] = serde_json::Value::Array(actions);
+    }
+    Ok(normalized)
 }
 
 fn plugin_hook_input(
@@ -1137,6 +1451,100 @@ pub async fn refresh_provider_plugin_quota(
         .save_provider(&app_type, &updated)
         .map_err(|error| error.to_string())?;
     Ok(output)
+}
+
+#[tauri::command]
+pub async fn run_provider_plugin_account_action(
+    state: tauri::State<'_, AppState>,
+    app: String,
+    provider_id: String,
+    plugin_id: String,
+    action_id: String,
+) -> Result<serde_json::Value, String> {
+    if action_id.is_empty()
+        || action_id.len() > 40
+        || !action_id
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+    {
+        return Err("Plugin account action id is invalid".into());
+    }
+    let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
+    let provider = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Provider not found".to_owned())?;
+    if provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        != Some(plugin_id.as_str())
+    {
+        return Err("Provider card is not bound to this plugin".into());
+    }
+    let registered_action = provider
+        .settings_config
+        .get("pluginQuota")
+        .and_then(|quota| quota.get("actions"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|actions| {
+            actions.iter().any(|action| {
+                action.get("id").and_then(serde_json::Value::as_str) == Some(action_id.as_str())
+            })
+        });
+    if !registered_action {
+        return Err("This action was not offered by the latest quota result".into());
+    }
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&plugin_id)
+        .filter(|plugin| plugin.enabled)
+        .cloned()
+        .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
+    if plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .is_none_or(|runtime| runtime.package.is_none())
+    {
+        return Err("Magpie actions require an OpenCode-compatible package runtime".into());
+    }
+    let runtime_provider = provider
+        .settings_config
+        .get("pluginProviderId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Select the plugin Provider for this account card first".to_owned())?;
+    let host = crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+        .host_for(&plugin_id, &plugin)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut action_input = plugin_hook_input(&plugin, &provider);
+    action_input["provider"] = serde_json::Value::String(runtime_provider.to_owned());
+    action_input["id"] = serde_json::Value::String(action_id);
+    let result = host
+        .call("provider.action", action_input)
+        .await
+        .map_err(|error| error.to_string())?;
+    let message = result
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if message.len() > 300 {
+        return Err("Plugin action message exceeds its limit".into());
+    }
+    if let Some(url) = result.get("url").and_then(serde_json::Value::as_str) {
+        let parsed = url::Url::parse(url).map_err(|_| "Plugin action URL is invalid")?;
+        if parsed.scheme() != "https:" || parsed.username() != "" || parsed.password().is_some() {
+            return Err("Plugin action URLs must be HTTPS and contain no credentials".into());
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

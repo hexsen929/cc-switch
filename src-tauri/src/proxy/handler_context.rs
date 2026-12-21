@@ -32,6 +32,59 @@ pub struct StreamingTimeoutConfig {
     pub loop_guard: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct MagpieGatewayRun {
+    inner: std::sync::Arc<MagpieGatewayRunInner>,
+}
+
+pub(crate) struct MagpieGatewayRunInner {
+    pub plugin_id: String,
+    pub request_id: String,
+    pub host: crate::proxy::provider_plugin_rpc::ProviderPluginRpcHost,
+}
+
+impl MagpieGatewayRun {
+    pub(crate) fn new(
+        plugin_id: String,
+        request_id: String,
+        host: crate::proxy::provider_plugin_rpc::ProviderPluginRpcHost,
+    ) -> Self {
+        Self {
+            inner: std::sync::Arc::new(MagpieGatewayRunInner {
+                plugin_id,
+                request_id,
+                host,
+            }),
+        }
+    }
+}
+
+impl std::ops::Deref for MagpieGatewayRun {
+    type Target = MagpieGatewayRunInner;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl Drop for MagpieGatewayRunInner {
+    fn drop(&mut self) {
+        let host = self.host.clone();
+        let request_id = self.request_id.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    host.call(
+                        "plugin.gateway.finish",
+                        serde_json::json!({ "requestId": request_id }),
+                    ),
+                )
+                .await;
+            });
+        }
+    }
+}
+
 /// 请求上下文
 ///
 /// 贯穿整个请求生命周期，包含：
@@ -111,6 +164,9 @@ pub struct RequestContext {
     /// Fork：命中的局域网网关密钥 id（非环回且带有效 key 时存在）。用于把本次请求的用量
     /// 归因到该密钥，供 per-key 配额窗口（Slice D）统计。环回免 key 请求为 None。
     pub gateway_key_id: Option<String>,
+    /// Gateway package runs opened by the shared Magpie request hook. These
+    /// request-local IDs carry hook state through response/event callbacks.
+    pub(crate) magpie_gateway_runs: Vec<MagpieGatewayRun>,
     /// 用量记录用这个 ID，不按响应现算。Antigravity 的 genai 请求由 `labels` 拼出
     /// `agy:<会话>:<步骤>`，和会话日志导入的 ID 一样，两边才不会各记一份。
     pub usage_request_id: Option<String>,
@@ -680,6 +736,7 @@ impl RequestContext {
             reversible_mask,
             is_stack,
             gateway_key_id: authed.map(|ak| ak.id.clone()),
+            magpie_gateway_runs: Vec::new(),
             usage_request_id: None,
         };
         if let Some(cfg) = smart {
@@ -797,6 +854,7 @@ impl RequestContext {
         .privacy_filter(self.privacy_filter_config.clone())
         .reversible_mask(self.reversible_mask.clone())
         .provider_plugin_registry(self.provider_plugin_registry.clone())
+        .magpie_gateway_runs(self.magpie_gateway_runs.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
     }
 

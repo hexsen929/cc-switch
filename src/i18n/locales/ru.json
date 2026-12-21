@@ -646,7 +646,14 @@
         "filterToolResults": "Фильтровать также результаты инструментов",
         "filterToolResultsDescription": "Результаты инструментов, такие как содержимое файлов и вывод команд, тоже заменяются. Тогда модель видит только заполнители: Edit / apply_patch могут завершиться ошибкой, так как больше не совпадают с исходным текстом, а полная перезапись файла может записать заполнители в ваши реальные файлы. Включайте только если вы принимаете это.",
         "restoreReversible": "Восстанавливать скрытые значения этого сеанса в ответах",
-        "restoreReversibleDescription": "Провайдер по-прежнему получает только случайные заполнители. CC Switch хранит ограниченное соответствие в памяти отдельно для приложения и сеанса и восстанавливает только созданные им заполнители в ответах для пользователя и аргументах инструментов. Срок хранения — до 30 минут; данные не записываются на диск или в журналы. При превышении лимита запрос завершается ошибкой, исходный текст не отправляется. Только режимы маршрутизации и агрегации."
+        "restoreReversibleDescription": "Провайдер по-прежнему получает только случайные заполнители. CC Switch хранит ограниченное соответствие в памяти отдельно для приложения и сеанса и восстанавливает только созданные им заполнители в ответах для пользователя и аргументах инструментов. Срок хранения — до 30 минут; данные не записываются на диск или в журналы. При превышении лимита запрос завершается ошибкой, исходный текст не отправляется. Только режимы маршрутизации и агрегации.",
+        "magpieRulePlugin": "Пакет правил приватности Magpie",
+        "magpieRuleNone": "Не использовать правила плагина",
+        "magpieRuleUnavailable": "Выбранный пакет правил недоступен. Запросы будут отклоняться до подготовки разрешенного пакета.",
+        "magpieRuleDiscover": "Подготовить и проверить выбранный пакет правил",
+        "magpieRuleDiscovering": "Подготовка пакета правил…",
+        "magpieRuleDiscoverHint": "Обнаружение может установить уже разрешенный пакет и запустить скрипты менеджера пакетов. Помощник запускается только при запросе с этим пакетом.",
+        "magpieRuleMissing": "В выбранном пакете нет объявления privacyRules."
       },
       "optimizer": {
         "title": "Оптимизатор запросов Bedrock",
@@ -1391,6 +1398,15 @@
       "moveDown": "Move down",
       "serviceUnavailable": "Search MCP enabled; proxy stopped",
       "proxyStatusUnknown": "Shared local proxy status awaiting refresh",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only",
       "readQuota": "Check saved-key quotas",
       "clearKeys": "Clear saved keys",
       "timeout": "Total timeout (5–120 seconds)",
@@ -6913,6 +6929,30 @@
     "saveProviderSelectionFirst": "Сначала сохраните выбранный Provider перед действиями с аккаунтом.",
     "rollbackPermissionReview": "Для отката запрашиваются дополнительные разрешения. Проверьте их и подтвердите.",
     "discover": "Прочитать Provider и способы входа плагина",
+    "magpieDiscover": "Обнаружить расширения Magpie",
+    "magpieExtensionsTitle": "Обнаружение расширений Magpie",
+    "magpieDiscoveryOnly": "Подтверждаются объявления и ресурсы пакета. Для разрешенных Agent-пакетов доступен отдельный адаптер JSON-конфигурации. Page и Panel показываются только в изолированном iframe без API Magpie и доступа к сервисам. Menu Action обнаруживаются, но пока не подключены к меню Provider и Agent. Privacy helpers не подключены к фильтрации запросов. При разрешенном выполнении процессов подготовка через npm/Bun может запускать скрипты пакета.",
+    "magpieResourceNoTitle": "Заголовок не указан",
+    "magpieReplaces": "заменяет страницу {{page}}",
+    "magpieServicePort": "порт локальной службы {{port}}",
+    "magpieExternalLauncher": "PATH или внешний запускатель",
+    "magpieDefaultOn": "включено по умолчанию",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "Страница",
+      "panel": "Панель",
+      "action": "Действие меню",
+      "privacyModels": "Запускатель модели конфиденциальности",
+      "privacyRules": "Пакет правил конфиденциальности"
+    },
+    "magpieStatus": {
+      "discovered": "Объявления расширений найдены",
+      "noMagpieExtensions": "В пакете нет расширений Magpie",
+      "noPackage": "У этого плагина нет JavaScript-пакета",
+      "notPrepared": "Пакет не подготовлен или его нельзя безопасно найти",
+      "permissionRequired": "Сначала разрешите выполнение программы плагина",
+      "invalidManifest": "Манифест неверен или путь к ресурсу не прошёл проверку"
+    },
     "runtimeProvider": "Provider в плагине",
     "runtimeOptions": "Параметры Provider",
     "runtimeOptionFiltersModels": "Этот параметр фильтрует модели, отображаемые плагином.",
@@ -6923,8 +6963,6 @@
     "gatewayHooksPermission": "Разрешить плагину читать и изменять тело каждого запроса до выбора Provider.",
     "toolsCapabilityPermission": "Предоставить инструменты OpenCode этого пакета выбранным клиентам через MCP CC Switch.",
     "searchCapabilityPermission": "Добавить Search API этого пакета в общий веб-поиск CC Switch.",
-    "toolsMcpDisable": "Отключить инструменты плагинов для {{client}}",
-    "toolsMcpDisabled": "Инструменты плагинов для {{client}} отключены.",
     "toolsMcpNotice": "Инструменты плагинов работают с утверждёнными правами процесса. Открывайте доступ только к доверенным пакетам.",
     "runtimeAccount": "Аккаунт плагина",
     "thisCardAccount": "Аккаунт этой карточки",
@@ -6949,6 +6987,9 @@
     "result": "Результат плагина",
     "accountCount": "Аккаунтов с авторизацией: {{count}}",
     "accountObjectRequired": "Настройки аккаунта должны быть JSON-объектом",
-    "settingsObjectRequired": "Настройки плагина должны быть JSON-объектом"
+    "settingsObjectRequired": "Настройки плагина должны быть JSON-объектом",
+    "magpieActionContext": "Это действие получает только ID и имя выбранного Provider.",
+    "providerCapabilityPermission": "Включить вход Provider, модели, квоты и передачу запросов. Отключите для пакетов только с Agent, страницами, Tools, Search, middleware или Privacy.",
+    "magpieExtensionsPermission": "Найти объявления Magpie Agent, Page, Panel/Action и Privacy в пакете. Обнаружение не означает поддержку запуска каждого объявления."
   }
 }

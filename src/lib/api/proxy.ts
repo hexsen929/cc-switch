@@ -25,9 +25,16 @@ import type {
 import { PROVIDER_ROUTING_STRATEGIES } from "@/types/proxy";
 
 function normalizeRoutingStrategy(value: string): ProviderRoutingStrategy {
-  return (PROVIDER_ROUTING_STRATEGIES as string[]).includes(value)
+  return (PROVIDER_ROUTING_STRATEGIES as string[]).includes(value) ||
+    /^plugin:[a-z][a-z0-9_-]{0,63}\/[A-Za-z0-9._-]{1,64}$/.test(value)
     ? (value as ProviderRoutingStrategy)
     : "order";
+}
+
+export interface MagpieRoutingStrategyOption {
+  pluginId: string;
+  name: string;
+  selector: ProviderRoutingStrategy;
 }
 
 export interface ConfigPreview {
@@ -220,6 +227,12 @@ export const proxyApi = {
     strategy: ProviderRoutingStrategy,
   ): Promise<void> {
     return invoke("set_provider_routing_strategy", { appType, strategy });
+  },
+
+  listMagpieRoutingStrategies() {
+    return invoke<MagpieRoutingStrategyOption[]>(
+      "list_magpie_routing_strategies",
+    );
   },
 
   // 会话粘性（Fork 扩展）：开启后同一对话尽量固定在上一轮应答的 Provider 上，

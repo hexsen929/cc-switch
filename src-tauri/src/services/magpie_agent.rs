@@ -1,0 +1,1388 @@
+//! Read and apply the declarative part of installed Magpie Agent plugins.
+//!
+//! A Magpie `*.agent.js` file is executable JavaScript.  The adapter runs only
+//! its `agent`, `connect` and optional `own` exports in a bounded QuickJS
+//! context with no filesystem, process or network bindings.  Config writes are
+//! limited to JSON files below the current user's home directory and are
+//! guarded by a preview fingerprint plus a byte-for-byte rollback copy.
+
+use rquickjs::{Context, Function, Runtime, Value as JsValue};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_PACKAGE_JSON_BYTES: usize = 256 * 1024;
+const MAX_AGENT_SOURCE_BYTES: usize = 512 * 1024;
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_DISCOVERED_PACKAGES: usize = 512;
+const MAX_PREVIEW_CHANGES: usize = 256;
+const JS_LIMIT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageJson {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    magpie: Option<PackageMagpie>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PackageMagpie {
+    agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentDescriptor {
+    pub id: String,
+    pub name: String,
+    pub config: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub bin: String,
+    #[serde(default)]
+    pub dir: String,
+    #[serde(default)]
+    pub ua: Vec<String>,
+    #[serde(default)]
+    pub notice: String,
+    #[serde(default)]
+    pub merge: Vec<String>,
+    #[serde(default)]
+    pub base: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentPackageInfo {
+    pub package_name: String,
+    pub package_version: String,
+    pub agent: MagpieAgentDescriptor,
+    pub package_root: String,
+    pub descriptor_path: String,
+    pub source_kind: String,
+    pub provider_plugin_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieGatewayInput {
+    pub url: String,
+    pub key: String,
+    #[serde(default)]
+    pub v1: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieModelInput {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(flatten)]
+    pub properties: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentConnectInput {
+    pub agent_id: String,
+    pub package_name: String,
+    #[serde(default)]
+    pub plugins_root: String,
+    #[serde(default)]
+    pub package_root: String,
+    #[serde(default)]
+    pub provider_plugin_id: String,
+    pub gateway: MagpieGatewayInput,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub models: Vec<MagpieModelInput>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub redacted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentPreview {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub package_name: String,
+    pub config_path: String,
+    pub config_format: String,
+    pub plan_token: String,
+    pub changes: Vec<MagpieAgentChange>,
+    pub own_models: Vec<Value>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentApplyReceipt {
+    pub receipt_id: String,
+    pub target_path: String,
+    pub backup_path: Option<String>,
+    pub applied_sha256: String,
+    pub created_target: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DiscoveredAgent {
+    info: MagpieAgentPackageInfo,
+    source: String,
+    source_sha256: String,
+}
+
+struct AgentPlan {
+    preview: MagpieAgentPreview,
+    target_path: PathBuf,
+    old_bytes: Vec<u8>,
+    next_config: Value,
+    existed: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RollbackRecord {
+    target_path: String,
+    backup_path: Option<String>,
+    applied_sha256: String,
+    created_target: bool,
+}
+
+static ROLLBACK_RECEIPTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<String, RollbackRecord>>,
+> = std::sync::OnceLock::new();
+
+/// Locate installed Magpie npm packages that declare `magpie.agent`.
+///
+/// `pluginsRoot` is the `node_modules` directory.  The normal Magpie path is
+/// `~/.config/magpie/plugins/node_modules`; callers may supply another root
+/// when Magpie was installed with a custom config directory.
+pub fn discover(plugins_root: Option<&Path>) -> Result<Vec<MagpieAgentPackageInfo>, String> {
+    let root = match plugins_root {
+        Some(root) => root.to_path_buf(),
+        None => default_plugins_root()?,
+    };
+    let root = if root.is_absolute() {
+        root
+    } else {
+        crate::config::get_home_dir().join(root)
+    };
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("Cannot read Magpie plugin directory: {error}"))?;
+    let mut package_dirs = Vec::new();
+    let entries = fs::read_dir(&canonical_root)
+        .map_err(|error| format!("Cannot list Magpie plugin directory: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == ".bin" {
+            continue;
+        }
+        let path = entry.path();
+        if name.starts_with('@') {
+            if !path.is_dir() {
+                continue;
+            }
+            for scoped in fs::read_dir(path).map_err(|error| error.to_string())? {
+                let scoped = scoped.map_err(|error| error.to_string())?;
+                if scoped.path().is_dir() {
+                    package_dirs.push(scoped.path());
+                    if package_dirs.len() > MAX_DISCOVERED_PACKAGES {
+                        return Err("Magpie plugin directory contains too many packages".into());
+                    }
+                }
+            }
+        } else if path.is_dir() {
+            package_dirs.push(path);
+        }
+        if package_dirs.len() > MAX_DISCOVERED_PACKAGES {
+            return Err("Magpie plugin directory contains too many packages".into());
+        }
+    }
+    package_dirs.sort();
+
+    let mut result = Vec::new();
+    for package_dir in package_dirs {
+        if let Ok(agent) = read_agent_package(&canonical_root, &package_dir) {
+            result.push(agent.info);
+        }
+    }
+    result.sort_by(|a, b| {
+        a.agent
+            .name
+            .to_lowercase()
+            .cmp(&b.agent.name.to_lowercase())
+            .then_with(|| a.package_name.cmp(&b.package_name))
+    });
+    Ok(result)
+}
+
+/// Inspect a package already materialized by CC Switch's approved Provider
+/// runtime. This reads only package.json and the declared `.agent.js` file.
+pub fn discover_package_directory(
+    package_dir: &Path,
+    provider_plugin_id: &str,
+) -> Result<MagpieAgentPackageInfo, String> {
+    let package_dir = package_dir
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve installed Provider package: {error}"))?;
+    let root = package_dir
+        .parent()
+        .ok_or_else(|| "Installed Provider package has no parent directory".to_owned())?
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve Provider package directory: {error}"))?;
+    let mut info = read_agent_package(&root, &package_dir)?.info;
+    info.source_kind = "ccSwitchProviderPlugin".to_owned();
+    info.provider_plugin_id = Some(provider_plugin_id.to_owned());
+    Ok(info)
+}
+
+/// Combine Magpie's own plugin directory with CC Switch's explicitly granted
+/// runtime packages. Identical package/Agent pairs appear once; the merged row
+/// records that both package locations provide the descriptor.
+pub fn merge_discovered_packages(
+    packages: impl IntoIterator<Item = MagpieAgentPackageInfo>,
+) -> Vec<MagpieAgentPackageInfo> {
+    let mut merged = std::collections::BTreeMap::<(String, String), MagpieAgentPackageInfo>::new();
+    for mut package in packages {
+        let key = (
+            package.package_name.to_ascii_lowercase(),
+            package.agent.id.to_ascii_lowercase(),
+        );
+        if let Some(existing) = merged.get_mut(&key) {
+            if existing.source_kind != package.source_kind {
+                existing.source_kind = "both".to_owned();
+            }
+            if package.provider_plugin_id.is_some() {
+                existing.package_root = package.package_root;
+                existing.descriptor_path = package.descriptor_path;
+                existing.package_version = package.package_version;
+                existing.provider_plugin_id = package.provider_plugin_id.take();
+            }
+            continue;
+        }
+        merged.insert(key, package);
+    }
+    let mut values = merged.into_values().collect::<Vec<_>>();
+    values.sort_by(|a, b| {
+        a.agent
+            .name
+            .to_lowercase()
+            .cmp(&b.agent.name.to_lowercase())
+            .then_with(|| a.package_name.cmp(&b.package_name))
+            .then_with(|| a.agent.id.cmp(&b.agent.id))
+    });
+    values
+}
+
+/// Preview one Magpie Agent's `connect` and optional `own` result without
+/// modifying the target file.
+pub fn preview(input: &MagpieAgentConnectInput) -> Result<MagpieAgentPreview, String> {
+    Ok(build_plan(input)?.preview)
+}
+
+fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
+    validate_connect_input(input)?;
+    let agent = find_agent(input)?;
+    let descriptor = &agent.info.agent;
+    let (target_path, old_bytes, old_config, existed) = load_target(descriptor)?;
+    let mut next = old_config.clone();
+    let base = if let Some(base_path) = nonempty(&descriptor.base) {
+        Some(load_json_path(base_path)?)
+    } else {
+        None
+    };
+    let connect_input = connect_json(
+        input,
+        descriptor,
+        &target_path,
+        base.as_ref()
+            .map(|(path, _, config, _)| (path.as_path(), config)),
+    );
+    let generated = invoke_agent(&agent.source, "connect", &connect_input)?;
+    let generated = generated
+        .as_object()
+        .ok_or_else(|| "Magpie Agent connect() must return a configuration object".to_owned())?;
+    apply_generated_config(&mut next, generated, &descriptor.merge)?;
+    if !descriptor.model.trim().is_empty() && !input.model.trim().is_empty() {
+        let model = format!("{}{}", descriptor.prefix, input.model.trim());
+        set_dotted(&mut next, descriptor.model.trim(), Value::String(model))?;
+    }
+    if !next.is_object() {
+        return Err("Magpie Agent config must remain a JSON object".into());
+    }
+    let after_bytes = serde_json::to_vec_pretty(&next)
+        .map_err(|error| format!("Cannot encode Magpie Agent config: {error}"))?;
+    if after_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent config would exceed 1 MiB".into());
+    }
+
+    let own_models = if let Some((_, _, base_config, _)) = &base {
+        let current_model = if descriptor.model.trim().is_empty() {
+            String::new()
+        } else {
+            get_dotted(&old_config, descriptor.model.trim())
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let own_input = serde_json::json!({
+            "config": old_config.clone(),
+            "base": base_config,
+            "model": current_model,
+        });
+        invoke_optional_own(&agent.source, &own_input)?
+    } else {
+        let current_model = if descriptor.model.trim().is_empty() {
+            String::new()
+        } else {
+            get_dotted(&old_config, descriptor.model.trim())
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        invoke_optional_own(
+            &agent.source,
+            &serde_json::json!({"config": old_config.clone(), "base": {}, "model": current_model}),
+        )?
+    };
+    validate_own_models(&own_models)?;
+
+    let before_sha256 = sha256(&old_bytes);
+    let after_sha256 = sha256(&after_bytes);
+    let token_material = serde_json::json!({
+        "agentId": descriptor.id,
+        "packageName": agent.info.package_name,
+        "packageVersion": agent.info.package_version,
+        "descriptorSha256": agent.source_sha256,
+        "targetPath": target_path,
+        "beforeSha256": before_sha256,
+        "afterSha256": after_sha256,
+        "existed": existed,
+    });
+    let plan_token = sha256(
+        &serde_json::to_vec(&token_material)
+            .map_err(|error| format!("Cannot fingerprint Magpie Agent plan: {error}"))?,
+    );
+    let changes = diff_values(&old_config, &next);
+    let preview = MagpieAgentPreview {
+        agent_id: descriptor.id.clone(),
+        agent_name: descriptor.name.clone(),
+        package_name: agent.info.package_name.clone(),
+        config_path: target_path.to_string_lossy().into_owned(),
+        config_format: "json".into(),
+        plan_token,
+        changes,
+        own_models,
+        note: if existed {
+            "Apply creates a byte-for-byte backup beside the config."
+        } else {
+            "Apply creates the config; rollback removes it if it is still unchanged."
+        }
+        .into(),
+    };
+    Ok(AgentPlan {
+        preview,
+        target_path,
+        old_bytes,
+        next_config: next,
+        existed,
+    })
+}
+
+/// Recompute a preview, reject stale plans, back up the original bytes, and
+/// atomically replace the JSON file.
+pub fn apply(
+    input: &MagpieAgentConnectInput,
+    expected_plan_token: &str,
+) -> Result<MagpieAgentApplyReceipt, String> {
+    if expected_plan_token.trim().is_empty() {
+        return Err("Preview the Magpie Agent configuration before applying it".into());
+    }
+    validate_connect_input(input)?;
+    let plan = build_plan(input)?;
+    if plan.preview.plan_token != expected_plan_token {
+        return Err("Magpie Agent config or plugin changed after preview; preview it again".into());
+    }
+    let mut after_bytes = serde_json::to_vec_pretty(&plan.next_config)
+        .map_err(|error| format!("Cannot encode Magpie Agent config: {error}"))?;
+    after_bytes.push(b'\n');
+    if after_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent config would exceed 1 MiB".into());
+    }
+    let checked_target = resolve_home_path(
+        Path::new(&plan.preview.config_path),
+        &crate::config::get_home_dir(),
+    )?;
+    if checked_target != plan.target_path {
+        return Err("Magpie Agent config path changed during apply; preview it again".into());
+    }
+    let current = read_config_bytes(&plan.target_path)?;
+    if current != plan.old_bytes {
+        return Err("Magpie Agent config changed during apply; preview it again".into());
+    }
+    let backup_path = if plan.existed {
+        Some(write_backup(&plan.target_path, &plan.old_bytes)?)
+    } else {
+        None
+    };
+    if let Err(error) = atomic_write(
+        &plan.target_path,
+        &after_bytes,
+        if plan.existed {
+            Some(&plan.target_path)
+        } else {
+            None
+        },
+    ) {
+        if let Some(backup) = &backup_path {
+            let _ = fs::remove_file(backup);
+        }
+        return Err(error);
+    }
+    let receipt_id = uuid::Uuid::new_v4().to_string();
+    let receipt = MagpieAgentApplyReceipt {
+        receipt_id: receipt_id.clone(),
+        target_path: plan.target_path.to_string_lossy().into_owned(),
+        backup_path,
+        applied_sha256: sha256(&after_bytes),
+        created_target: !plan.existed,
+    };
+    let receipts =
+        ROLLBACK_RECEIPTS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let mut records = receipts
+        .lock()
+        .map_err(|_| "Magpie Agent rollback receipt store is unavailable".to_owned())?;
+    records.insert(
+        receipt_id,
+        RollbackRecord {
+            target_path: receipt.target_path.clone(),
+            backup_path: receipt.backup_path.clone(),
+            applied_sha256: receipt.applied_sha256.clone(),
+            created_target: receipt.created_target,
+        },
+    );
+    while records.len() > 128 {
+        if let Some(first) = records.keys().next().cloned() {
+            records.remove(&first);
+        }
+    }
+    Ok(receipt)
+}
+
+/// Restore only when the target still has the exact bytes written by Apply.
+pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
+    let receipts =
+        ROLLBACK_RECEIPTS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let record = receipts
+        .lock()
+        .map_err(|_| "Magpie Agent rollback receipt store is unavailable".to_owned())?
+        .get(&receipt.receipt_id)
+        .cloned()
+        .ok_or_else(|| "Rollback receipt is unknown or no longer available".to_owned())?;
+    if receipt.target_path != record.target_path
+        || receipt.backup_path != record.backup_path
+        || receipt.applied_sha256 != record.applied_sha256
+        || receipt.created_target != record.created_target
+    {
+        return Err("Rollback receipt does not match the recorded Apply operation".into());
+    }
+    let home = crate::config::get_home_dir();
+    let target = resolve_home_path(Path::new(&record.target_path), &home)?;
+    let current = read_config_bytes(&target)?;
+    if sha256(&current) != record.applied_sha256 {
+        return Err("Magpie Agent config changed after Apply; refusing to overwrite it".into());
+    }
+    if record.created_target {
+        if record.backup_path.is_some() {
+            return Err("Invalid rollback receipt for a newly created config".into());
+        }
+        fs::remove_file(&target)
+            .map_err(|error| format!("Cannot remove applied config: {error}"))?;
+        if let Ok(mut records) = receipts.lock() {
+            records.remove(&receipt.receipt_id);
+        }
+        return Ok(());
+    }
+    let backup_text = record
+        .backup_path
+        .as_deref()
+        .ok_or_else(|| "Rollback backup is missing".to_owned())?;
+    let backup = resolve_home_path(Path::new(backup_text), &home)?;
+    let target_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| "Agent config has no file name".to_owned())?;
+    if backup.parent() != target.parent()
+        || !backup
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&format!("{target_name}.before-ccswitch-")))
+    {
+        return Err("Rollback backup does not belong to this config".into());
+    }
+    let original =
+        fs::read(&backup).map_err(|error| format!("Cannot read rollback backup: {error}"))?;
+    if original.len() > MAX_CONFIG_BYTES {
+        return Err("Rollback backup exceeds the 1 MiB safety limit".into());
+    }
+    atomic_write(&target, &original, Some(&target))?;
+    if let Ok(mut records) = receipts.lock() {
+        records.remove(&receipt.receipt_id);
+    }
+    Ok(())
+}
+
+fn default_plugins_root() -> Result<PathBuf, String> {
+    let home = crate::config::get_home_dir();
+    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    Ok(config_root
+        .join("magpie")
+        .join("plugins")
+        .join("node_modules"))
+}
+
+fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent, String> {
+    let package_root = package_dir
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve package path: {error}"))?;
+    if !package_root.starts_with(root) {
+        return Err("Magpie package path escapes the plugin directory".into());
+    }
+    let package_file = package_root.join("package.json");
+    let bytes = fs::read(&package_file).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_PACKAGE_JSON_BYTES {
+        return Err("Magpie package.json exceeds 256 KiB".into());
+    }
+    let package: PackageJson = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Invalid Magpie package.json: {error}"))?;
+    let agent_rel = package
+        .magpie
+        .and_then(|magpie| magpie.agent)
+        .ok_or_else(|| "Package does not declare magpie.agent".to_owned())?;
+    let agent_rel = agent_rel.trim();
+    if agent_rel.is_empty() {
+        return Err("Package has an empty magpie.agent path".into());
+    }
+    let relative = Path::new(agent_rel.trim_start_matches("./"));
+    if relative.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("Magpie Agent descriptor path must stay inside its package".into());
+    }
+    let descriptor_path = package_root.join(relative);
+    let canonical_descriptor = descriptor_path
+        .canonicalize()
+        .map_err(|error| format!("Cannot open Magpie Agent descriptor: {error}"))?;
+    if !canonical_descriptor.starts_with(&package_root)
+        || !canonical_descriptor.is_file()
+        || !canonical_descriptor
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("js") || extension.eq_ignore_ascii_case("mjs")
+            })
+    {
+        return Err(
+            "Magpie Agent descriptor must be a .agent.js or .agent.mjs file inside its package"
+                .into(),
+        );
+    }
+    if !canonical_descriptor
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".agent.js") || name.ends_with(".agent.mjs")
+        })
+    {
+        return Err("Magpie Agent descriptor filename must end in .agent.js or .agent.mjs".into());
+    }
+    let source_bytes = fs::read(&canonical_descriptor).map_err(|error| error.to_string())?;
+    if source_bytes.len() > MAX_AGENT_SOURCE_BYTES {
+        return Err("Magpie Agent descriptor exceeds 512 KiB".into());
+    }
+    let source = String::from_utf8(source_bytes)
+        .map_err(|_| "Magpie Agent descriptor is not UTF-8".to_owned())?;
+    let exports = invoke_agent(&source, "describe", &Value::Null)?;
+    let descriptor: MagpieAgentDescriptor = serde_json::from_value(
+        exports
+            .get("agent")
+            .cloned()
+            .ok_or_else(|| "Magpie Agent descriptor does not export `agent`".to_owned())?,
+    )
+    .map_err(|error| format!("Invalid Magpie Agent descriptor: {error}"))?;
+    validate_descriptor(&descriptor)?;
+    if exports.get("hasConnect").and_then(Value::as_bool) != Some(true) {
+        return Err("Magpie Agent descriptor does not export connect()".into());
+    }
+    let package_name = if package.name.trim().is_empty() {
+        package_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("magpie-agent")
+            .to_owned()
+    } else {
+        package.name
+    };
+    Ok(DiscoveredAgent {
+        info: MagpieAgentPackageInfo {
+            package_name,
+            package_version: package.version,
+            agent: descriptor,
+            package_root: package_root.to_string_lossy().into_owned(),
+            descriptor_path: canonical_descriptor.to_string_lossy().into_owned(),
+            source_kind: "magpieInstalled".to_owned(),
+            provider_plugin_id: None,
+        },
+        source_sha256: sha256(source.as_bytes()),
+        source,
+    })
+}
+
+fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
+    if agent.id.trim().is_empty()
+        || agent.id.len() > 96
+        || agent.id.chars().any(char::is_control)
+        || agent.name.trim().is_empty()
+        || agent.name.len() > 160
+        || agent.name.chars().any(char::is_control)
+        || agent.config.trim().is_empty()
+    {
+        return Err("Magpie Agent id, name and config path must be valid".into());
+    }
+    if !agent.format.trim().is_empty() && !agent.format.eq_ignore_ascii_case("json") {
+        return Err("This CC Switch adapter currently applies JSON Agent configs only".into());
+    }
+    let extension = Path::new(&agent.config)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("jsonc") {
+        return Err("JSONC Agent configs are not supported yet; comments would be lost".into());
+    }
+    if agent.format.trim().is_empty() && !extension.eq_ignore_ascii_case("json") {
+        return Err("Agent config needs format=json or a .json config path".into());
+    }
+    let extension = Path::new(&agent.config)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("jsonc") {
+        return Err("JSONC Agent configs are not supported yet; comments would be lost".into());
+    }
+    if agent.format.trim().is_empty() && !extension.eq_ignore_ascii_case("json") {
+        return Err("Agent config needs format=json or a .json config path".into());
+    }
+    if agent.merge.len() > 32 || agent.merge.iter().any(|path| !valid_dotted_path(path)) {
+        return Err("Magpie Agent merge paths are invalid".into());
+    }
+    Ok(())
+}
+
+fn find_agent(input: &MagpieAgentConnectInput) -> Result<DiscoveredAgent, String> {
+    if !input.package_root.trim().is_empty() {
+        if input.provider_plugin_id.trim().is_empty() {
+            return Err("A managed package path must include its Provider plugin id".into());
+        }
+        let package_dir = PathBuf::from(input.package_root.trim())
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve selected Magpie Agent package: {error}"))?;
+        let root = package_dir
+            .parent()
+            .ok_or_else(|| "Selected Magpie Agent package has no parent directory".to_owned())?;
+        let found = read_agent_package(root, &package_dir)?;
+        if found.info.agent.id != input.agent_id || found.info.package_name != input.package_name {
+            return Err("Selected Magpie Agent descriptor changed after discovery".into());
+        }
+        return Ok(found);
+    }
+    if !input.provider_plugin_id.trim().is_empty() {
+        return Err("Selected Provider plugin package path is missing; discover it again".into());
+    }
+    let root = nonempty(&input.plugins_root)
+        .map(PathBuf::from)
+        .unwrap_or(default_plugins_root()?);
+    let root = if root.is_absolute() {
+        root
+    } else {
+        crate::config::get_home_dir().join(root)
+    };
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("Cannot find installed Magpie plugins: {error}"))?;
+    let mut matches = Vec::new();
+    let mut visited = 0usize;
+    let entries = fs::read_dir(&root).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('@') {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            for scoped in fs::read_dir(entry.path()).map_err(|error| error.to_string())? {
+                let scoped = scoped.map_err(|error| error.to_string())?;
+                if scoped.path().is_dir() {
+                    visited += 1;
+                    if visited > MAX_DISCOVERED_PACKAGES {
+                        return Err("Magpie plugin directory contains too many packages".into());
+                    }
+                    if let Ok(found) = read_agent_package(&root, &scoped.path()) {
+                        if found.info.agent.id == input.agent_id
+                            && found.info.package_name == input.package_name
+                        {
+                            matches.push(found);
+                        }
+                    }
+                }
+            }
+        } else if entry.path().is_dir() {
+            visited += 1;
+            if visited > MAX_DISCOVERED_PACKAGES {
+                return Err("Magpie plugin directory contains too many packages".into());
+            }
+            if let Ok(found) = read_agent_package(&root, &entry.path()) {
+                if found.info.agent.id == input.agent_id
+                    && found.info.package_name == input.package_name
+                {
+                    matches.push(found);
+                }
+            }
+        }
+    }
+    match matches.len() {
+        0 => Err("Selected Magpie Agent package is no longer installed".into()),
+        1 => Ok(matches.remove(0)),
+        _ => Err("More than one installed package declares this Agent; remove the duplicate package first".into()),
+    }
+}
+
+fn invoke_optional_own(source: &str, input: &Value) -> Result<Vec<Value>, String> {
+    let output = run_agent_source(source, "own", input)?;
+    if output.is_null() {
+        return Ok(Vec::new());
+    }
+    output
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "Magpie Agent own() must return an array".to_owned())
+}
+
+fn validate_own_models(models: &[Value]) -> Result<(), String> {
+    if models.len() > 512 {
+        return Err("Magpie Agent own() returned more than 512 models".into());
+    }
+    for model in models {
+        let Some(object) = model.as_object() else {
+            return Err("Magpie Agent own() entries must be objects".into());
+        };
+        for key in ["value", "model", "direct"] {
+            if object
+                .get(key)
+                .is_some_and(|value| value.as_str().is_none_or(|text| text.len() > 256))
+            {
+                return Err(
+                    "Magpie Agent own() model fields must be strings of at most 256 bytes".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn invoke_agent(source: &str, action: &str, input: &Value) -> Result<Value, String> {
+    run_agent_source(source, action, input)
+}
+
+fn run_agent_source(source: &str, action: &str, input: &Value) -> Result<Value, String> {
+    let source = normalize_agent_module(source)?;
+    let deadline = std::time::Instant::now() + JS_LIMIT;
+    let runtime =
+        Runtime::new().map_err(|error| format!("Cannot create Magpie Agent sandbox: {error}"))?;
+    runtime.set_memory_limit(16 * 1024 * 1024);
+    runtime.set_max_stack_size(256 * 1024);
+    runtime.set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() > deadline)));
+    let context = Context::full(&runtime)
+        .map_err(|error| format!("Cannot create Magpie Agent sandbox: {error}"))?;
+    let input_json = serde_json::to_string(input).map_err(|error| error.to_string())?;
+    context.with(|ctx| {
+        ctx.eval::<(), _>(source.as_str())
+            .map_err(|error| format!("Magpie Agent descriptor failed in sandbox: {error}"))?;
+        let globals = ctx.globals();
+        let descriptor: rquickjs::Value = globals
+            .get("__cc_agent")
+            .map_err(|_| "Magpie Agent descriptor does not export agent".to_owned())?;
+        let descriptor_json = ctx
+            .json_stringify(descriptor)
+            .map_err(|error| format!("Cannot read Magpie Agent descriptor: {error}"))?
+            .ok_or_else(|| "Magpie Agent descriptor is not JSON data".to_owned())?
+            .get::<String>()
+            .map_err(|error| format!("Cannot read Magpie Agent descriptor: {error}"))?;
+        let descriptor: Value = serde_json::from_str(&descriptor_json)
+            .map_err(|error| format!("Invalid Magpie Agent descriptor JSON: {error}"))?;
+        let has_connect = globals.get::<_, Function>("__cc_connect").is_ok();
+        let has_own = globals.get::<_, Function>("__cc_own").is_ok();
+        if action == "describe" {
+            return Ok(serde_json::json!({
+                "agent": descriptor,
+                "hasConnect": has_connect,
+                "hasOwn": has_own,
+            }));
+        }
+        let function_name = match action {
+            "connect" => "__cc_connect",
+            "own" => "__cc_own",
+            _ => return Err("Unsupported Magpie Agent operation".into()),
+        };
+        let function: Function = match globals.get(function_name) {
+            Ok(function) => function,
+            Err(_) if action == "own" => return Ok(Value::Null),
+            Err(_) => return Err("Magpie Agent descriptor does not export connect()".into()),
+        };
+        let input: rquickjs::Value = ctx
+            .json_parse(input_json.as_str())
+            .map_err(|error| format!("Cannot prepare Magpie Agent input: {error}"))?;
+        let output: JsValue = function
+            .call((input,))
+            .map_err(|error| format!("Magpie Agent {function_name}() failed: {error}"))?;
+        let output: JsValue = if let Some(promise) = output.as_promise() {
+            promise.finish::<JsValue>().map_err(|error| {
+                if error.is_exception() {
+                    let rejection: JsValue = ctx.catch();
+                    let detail = rejection
+                        .as_object()
+                        .and_then(|object| object.get::<_, String>("message").ok())
+                        .or_else(|| {
+                            rejection
+                                .as_string()
+                                .and_then(|value| value.to_string().ok())
+                        })
+                        .unwrap_or_else(|| "Promise rejected".to_owned());
+                    format!("Magpie Agent {function_name}() promise rejected: {detail}")
+                } else if matches!(error, rquickjs::Error::WouldBlock) {
+                    format!("Magpie Agent {function_name}() promise did not settle in the sandbox")
+                } else {
+                    format!("Magpie Agent {function_name}() promise failed: {error}")
+                }
+            })?
+        } else {
+            output
+        };
+        let output_json = ctx
+            .json_stringify(output)
+            .map_err(|error| format!("Cannot read Magpie Agent {function_name}() result: {error}"))?
+            .ok_or_else(|| format!("Magpie Agent {function_name}() returned a non-JSON value"))?
+            .get::<String>()
+            .map_err(|error| format!("Cannot read Magpie Agent result: {error}"))?;
+        serde_json::from_str(&output_json)
+            .map_err(|error| format!("Invalid Magpie Agent result JSON: {error}"))
+    })
+}
+
+fn normalize_agent_module(source: &str) -> Result<String, String> {
+    let mut transformed = source.to_owned();
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("import ") || trimmed.starts_with("import{") {
+            return Err(
+                "Magpie Agent descriptors with JavaScript imports are not supported yet".into(),
+            );
+        }
+    }
+    transformed = transformed
+        .replace("export const agent", "const agent")
+        .replace("export let agent", "let agent")
+        .replace("export var agent", "var agent")
+        .replace("export const connect", "const connect")
+        .replace("export let connect", "let connect")
+        .replace("export var connect", "var connect")
+        .replace("export const own", "const own")
+        .replace("export let own", "let own")
+        .replace("export var own", "var own")
+        .replace("export async function connect", "async function connect")
+        .replace("export async function own", "async function own")
+        .replace("export function connect", "function connect")
+        .replace("export function own", "function own");
+    if transformed.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("export ")
+    }) {
+        return Err("Magpie Agent descriptor uses an unsupported JavaScript export form".into());
+    }
+    transformed.push_str(
+        "\nglobalThis.__cc_agent = agent;\nglobalThis.__cc_connect = typeof connect === 'function' ? connect : undefined;\nglobalThis.__cc_own = typeof own === 'function' ? own : undefined;\n",
+    );
+    Ok(transformed)
+}
+
+fn connect_json(
+    input: &MagpieAgentConnectInput,
+    descriptor: &MagpieAgentDescriptor,
+    config_path: &Path,
+    base: Option<(&Path, &Value)>,
+) -> Value {
+    let url = input.gateway.url.trim_end_matches('/');
+    let v1 = if input.gateway.v1.trim().is_empty() {
+        format!("{url}/v1")
+    } else {
+        input.gateway.v1.trim_end_matches('/').to_owned()
+    };
+    let models: Vec<Value> = input
+        .models
+        .iter()
+        .map(|model| {
+            let mut entry = model.properties.clone();
+            entry.insert("id".into(), Value::String(model.id.clone()));
+            entry.insert(
+                "name".into(),
+                Value::String(if model.name.trim().is_empty() {
+                    model.id.clone()
+                } else {
+                    model.name.clone()
+                }),
+            );
+            entry
+                .entry("context".into())
+                .or_insert_with(|| Value::from(0));
+            entry
+                .entry("output".into())
+                .or_insert_with(|| Value::from(0));
+            entry.entry("images".into()).or_insert(Value::Bool(false));
+            entry
+                .entry("efforts".into())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            Value::Object(entry)
+        })
+        .collect();
+    let mut input_json = serde_json::json!({
+        "gateway": {"url": url, "v1": v1, "key": input.gateway.key},
+        "models": models,
+        "decisionModels": [],
+        "agent": {
+            "id": descriptor.id,
+            "config": config_path.to_string_lossy(),
+        },
+    });
+    if let Some((base_path, base_config)) = base {
+        input_json["base"] = base_config.clone();
+        input_json["agent"]["base"] = Value::String(base_path.to_string_lossy().into_owned());
+    }
+    if !descriptor.model.trim().is_empty() && !input.model.trim().is_empty() {
+        let selected = input
+            .models
+            .iter()
+            .find(|model| model.id == input.model.trim())
+            .map(|model| {
+                let mut entry = model.properties.clone();
+                entry.insert("id".into(), Value::String(model.id.clone()));
+                entry.insert(
+                    "name".into(),
+                    Value::String(if model.name.trim().is_empty() {
+                        model.id.clone()
+                    } else {
+                        model.name.clone()
+                    }),
+                );
+                entry
+                    .entry("context".into())
+                    .or_insert_with(|| Value::from(0));
+                entry
+                    .entry("output".into())
+                    .or_insert_with(|| Value::from(0));
+                entry.entry("images".into()).or_insert(Value::Bool(false));
+                entry
+                    .entry("efforts".into())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                Value::Object(entry)
+            })
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "id": input.model,
+                    "name": input.model,
+                    "context": 0,
+                    "output": 0,
+                    "images": false,
+                    "efforts": [],
+                })
+            });
+        input_json["model"] = selected;
+    }
+    input_json
+}
+
+fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String> {
+    if input.agent_id.trim().is_empty()
+        || input.agent_id.len() > 96
+        || input.package_name.trim().is_empty()
+        || input.package_name.len() > 255
+        || input.plugins_root.len() > 4096
+        || input.package_root.len() > 4096
+        || input.provider_plugin_id.len() > 128
+        || input.gateway.key.len() > 4096
+        || input.model.len() > 256
+        || input.models.len() > 512
+    {
+        return Err("Magpie Agent connection input exceeds its supported limits".into());
+    }
+    for model in &input.models {
+        if model.id.trim().is_empty()
+            || model.id.len() > 256
+            || model.id.chars().any(char::is_control)
+            || model.name.len() > 256
+            || model.name.chars().any(char::is_control)
+        {
+            return Err("Magpie Agent model entries must have a valid id and name".into());
+        }
+    }
+    validate_gateway_url(&input.gateway.url)?;
+    if !input.gateway.v1.trim().is_empty() {
+        validate_gateway_url(&input.gateway.v1)?;
+    }
+    Ok(())
+}
+
+fn validate_gateway_url(raw: &str) -> Result<(), String> {
+    let url = url::Url::parse(raw.trim())
+        .map_err(|_| "Gateway address must be a valid HTTP or HTTPS URL".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Gateway address must be HTTP(S) without embedded credentials, query or fragment"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn load_target(
+    descriptor: &MagpieAgentDescriptor,
+) -> Result<(PathBuf, Vec<u8>, Value, bool), String> {
+    if !descriptor.format.trim().is_empty() && !descriptor.format.eq_ignore_ascii_case("json") {
+        return Err("This CC Switch adapter currently applies JSON Agent configs only".into());
+    }
+    load_json_path(&descriptor.config)
+}
+
+fn load_json_path(path: &str) -> Result<(PathBuf, Vec<u8>, Value, bool), String> {
+    let home = crate::config::get_home_dir();
+    let target = resolve_home_path(Path::new(path), &home)?;
+    let existed = target.exists();
+    let raw = if existed {
+        let bytes =
+            fs::read(&target).map_err(|error| format!("Cannot read Agent config: {error}"))?;
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err("Agent config exceeds 1 MiB".into());
+        }
+        bytes
+    } else {
+        Vec::new()
+    };
+    let config = if raw.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        let parsed: Value = serde_json::from_slice(&raw)
+            .map_err(|error| format!("Agent config is not valid JSON: {error}"))?;
+        if !parsed.is_object() {
+            return Err("Agent config must contain a JSON object".into());
+        }
+        parsed
+    };
+    Ok((target, raw, config, existed))
+}
+
+fn resolve_home_path(path: &Path, home: &Path) -> Result<PathBuf, String> {
+    let canonical_home = home
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve the current user's home directory: {error}"))?;
+    let raw = path.to_string_lossy();
+    let expanded = if raw == "~" {
+        canonical_home.clone()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        canonical_home.join(rest)
+    } else if let Some(rest) = raw.strip_prefix("$HOME/") {
+        canonical_home.join(rest)
+    } else if raw.contains('$') {
+        return Err("Magpie Agent config paths may use only ~ or $HOME".into());
+    } else if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        canonical_home.join(path)
+    };
+    let mut clean = PathBuf::new();
+    for component in expanded.components() {
+        match component {
+            Component::ParentDir => {
+                return Err("Magpie Agent config path cannot contain '..'".into())
+            }
+            Component::CurDir => {}
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    if !clean.starts_with(&canonical_home) {
+        return Err(
+            "Magpie Agent config path must stay inside the current user's home directory".into(),
+        );
+    }
+    if fs::symlink_metadata(&clean).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err("Magpie Agent config cannot be a symbolic link".into());
+    }
+    let mut ancestor = clean.as_path();
+    while !ancestor.exists() {
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| "Cannot resolve Magpie Agent config path".to_owned())?;
+    }
+    let canonical_ancestor = ancestor
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve Magpie Agent config directory: {error}"))?;
+    if !canonical_ancestor.starts_with(&canonical_home) {
+        return Err(
+            "Magpie Agent config path resolves outside the current user's home directory".into(),
+        );
+    }
+    Ok(clean)
+}
+
+fn set_dotted(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
+    if !valid_dotted_path(path) {
+        return Err("Magpie Agent connect() returned an invalid config path".into());
+    }
+    let parts: Vec<&str> = path.split('.').collect();
+    let mut cursor = root;
+    for (index, part) in parts.iter().enumerate() {
+        if index + 1 == parts.len() {
+            if !cursor.is_object() {
+                *cursor = Value::Object(Map::new());
+            }
+            cursor
+                .as_object_mut()
+                .expect("object created above")
+                .insert((*part).to_owned(), value);
+        } else {
+            if !cursor.is_object() {
+                *cursor = Value::Object(Map::new());
+            }
+            cursor = cursor
+                .as_object_mut()
+                .expect("object created above")
+                .entry(*part)
+                .or_insert_with(|| Value::Object(Map::new()));
+        }
+    }
+    Ok(())
+}
+
+/// Magpie's `merge` descriptor paths identify objects whose members are
+/// plugin-owned. Preserve every other existing member under those objects.
+fn apply_generated_config(
+    target: &mut Value,
+    generated: &Map<String, Value>,
+    merge_paths: &[String],
+) -> Result<(), String> {
+    let original = target.clone();
+    let mut generated_tree = Value::Object(Map::new());
+    for (path, value) in generated {
+        set_dotted(&mut generated_tree, path, value.clone())?;
+    }
+    for (path, value) in generated {
+        set_dotted(target, path, value.clone())?;
+    }
+    for path in merge_paths {
+        let Some(Value::Object(plugin_values)) = get_dotted(&generated_tree, path) else {
+            continue;
+        };
+        let mut merged = get_dotted(&original, path)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in plugin_values {
+            merged.insert(key.clone(), value.clone());
+        }
+        set_dotted(target, path, Value::Object(merged))?;
+    }
+    Ok(())
+}
+
+fn get_dotted<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cursor = root;
+    for part in path.split('.') {
+        cursor = cursor.get(part)?;
+    }
+    Some(cursor)
+}
+
+fn valid_dotted_path(path: &str) -> bool {
+    !path.trim().is_empty()
+        && path.len() <= 256
+        && path.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 96
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '$'))
+        })
+}
+
+fn diff_values(before: &Value, after: &Value) -> Vec<MagpieAgentChange> {
+    fn walk(
+        path: &str,
+        before: Option<&Value>,
+        after: Option<&Value>,
+        out: &mut Vec<MagpieAgentChange>,
+    ) {
+        if out.len() >= MAX_PREVIEW_CHANGES || before == after {
+            return;
+        }
+        if let (Some(Value::Object(before)), Some(Value::Object(after))) = (before, after) {
+            let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+            for key in keys {
+                let next = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                walk(&next, before.get(key), after.get(key), out);
+            }
+            return;
+        }
+        let redacted = path.split('.').any(|part| {
+            [
+                "key",
+                "token",
+                "secret",
+                "password",
+                "credential",
+                "authorization",
+                "cookie",
+            ]
+            .iter()
+            .any(|needle| part.to_ascii_lowercase().contains(needle))
+        });
+        let display = |value: Option<&Value>| {
+            if redacted && value.is_some() {
+                Some("••••••".to_owned())
+            } else {
+                value
+                    .map(|value| {
+                        if value.is_string() {
+                            value.as_str().unwrap_or_default().to_owned()
+                        } else {
+                            value.to_string()
+                        }
+                    })
+                    .map(|text| {
+                        if text.len() <= 1024 {
+                            text
+                        } else {
+                            format!("{}…", text.chars().take(1024).collect::<String>())
+                        }
+                    })
+            }
+        };
+        out.push(MagpieAgentChange {
+            path: path.to_owned(),
+            before: display(before),
+            after: display(after),
+            redacted,
+        });
+    }
+    let mut changes = Vec::new();
+    walk("", Some(before), Some(after), &mut changes);
+    changes
+}
+
+fn write_backup(target: &Path, original: &[u8]) -> Result<String, String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Agent config has no parent directory".to_owned())?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| "Agent config has no file name".to_owned())?
+        .to_string_lossy();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let backup = parent.join(format!("{name}.before-ccswitch-{stamp}.bak"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let mut file = options
+        .open(&backup)
+        .map_err(|error| format!("Cannot create config backup: {error}"))?;
+    if let Err(error) = file.write_all(original).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&backup);
+        return Err(format!("Cannot write config backup: {error}"));
+    }
+    Ok(backup.to_string_lossy().into_owned())
+}
+
+fn atomic_write(target: &Path, bytes: &[u8], existing: Option<&Path>) -> Result<(), String> {
+    let result = if existing.is_some() {
+        crate::config::atomic_write(target, bytes)
+    } else {
+        crate::config::atomic_write_private(target, bytes)
+    };
+    result.map_err(|error| format!("Cannot atomically replace Agent config: {error}"))
+}
+
+fn read_config_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("Cannot read Agent config: {error}")),
+    }
+}
+
+fn nonempty(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}

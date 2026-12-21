@@ -29,7 +29,7 @@ for (const name of ["log", "info", "debug", "warn", "error"]) {
 }
 process.stdout.write = (...args) => process.stderr.write(...args);
 
-const MAX_FRAME = 2 * 1024 * 1024;
+const MAX_FRAME = 8 * 1024 * 1024;
 const MAX_AUTH_BYTES = 1024 * 1024;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
@@ -43,8 +43,10 @@ const scope = new AsyncLocalStorage();
 const requests = new Map();
 const uploads = new Map();
 const sessions = new Map();
+const gatewayRuns = new Map();
 const refreshes = new Map();
 const loaders = new Map();
+const usageActions = new Map();
 let host;
 let initPromise;
 let initialized = false;
@@ -54,7 +56,10 @@ let inputBuffer = Buffer.alloc(0);
 let closing = false;
 
 function aborted() {
-  return new DOMException("Provider plugin operation was cancelled", "AbortError");
+  return new DOMException(
+    "Provider plugin operation was cancelled",
+    "AbortError",
+  );
 }
 
 function assertActive(signal) {
@@ -80,24 +85,40 @@ function secretStrings(value, out = []) {
     for (const item of value) secretStrings(item, out);
   } else if (object(value)) {
     for (const [key, item] of Object.entries(value)) {
-      if (/^(?:key|access|refresh|accessToken|refreshToken|apiKey|authorization|cookie|code)$/i.test(key)) secretStrings(item, out);
+      if (
+        /^(?:key|access|refresh|accessToken|refreshToken|apiKey|authorization|cookie|code)$/i.test(
+          key,
+        )
+      )
+        secretStrings(item, out);
     }
   }
   return out;
 }
 
 function publicError(error, requestParams) {
-  if (error?.name === "AbortError") return "Provider plugin operation was cancelled";
-  const message = typeof error?.message === "string" ? error.message : String(error);
+  if (error?.name === "AbortError")
+    return "Provider plugin operation was cancelled";
+  const message =
+    typeof error?.message === "string" ? error.message : String(error);
   // Avoid echoing known account secrets from a plugin's exception text.
   let safe = message;
   for (const entry of Object.values(host?.accounts ?? {})) {
-    for (const field of ["access", "refresh", "key", "apiKey", "accessToken", "refreshToken"]) {
+    for (const field of [
+      "access",
+      "refresh",
+      "key",
+      "apiKey",
+      "accessToken",
+      "refreshToken",
+    ]) {
       const secret = entry.auth?.[field];
-      if (typeof secret === "string" && secret.length >= 4) safe = safe.split(secret).join("[redacted]");
+      if (typeof secret === "string" && secret.length >= 4)
+        safe = safe.split(secret).join("[redacted]");
     }
   }
-  for (const secret of secretStrings(requestParams)) safe = safe.split(secret).join("[redacted]");
+  for (const secret of secretStrings(requestParams))
+    safe = safe.split(secret).join("[redacted]");
   return safe.slice(0, 1024);
 }
 
@@ -106,14 +127,21 @@ function send(frame) {
   const line = `${JSON.stringify(frame)}\n`;
   const size = Buffer.byteLength(line);
   if (size > MAX_FRAME || queuedBytes + size > MAX_PENDING_WRITES) {
-    return Promise.reject(new Error("Provider plugin RPC output exceeded its size limit"));
+    return Promise.reject(
+      new Error("Provider plugin RPC output exceeded its size limit"),
+    );
   }
   queuedBytes += size;
-  const next = writing.then(() => new Promise((resolve, reject) => {
-    rawWrite(line, (error) => error ? reject(error) : resolve());
-  }));
+  const next = writing.then(
+    () =>
+      new Promise((resolve, reject) => {
+        rawWrite(line, (error) => (error ? reject(error) : resolve()));
+      }),
+  );
   writing = next.catch(() => {});
-  return next.finally(() => { queuedBytes -= size; });
+  return next.finally(() => {
+    queuedBytes -= size;
+  });
 }
 
 function event(name, provider, account) {
@@ -125,11 +153,20 @@ function bounded(promise, signal) {
   assertActive(signal);
   if (!signal) return Promise.resolve(promise);
   return new Promise((resolve, reject) => {
-    const stop = () => { signal.removeEventListener("abort", stop); reject(aborted()); };
+    const stop = () => {
+      signal.removeEventListener("abort", stop);
+      reject(aborted());
+    };
     signal.addEventListener("abort", stop, { once: true });
     Promise.resolve(promise).then(
-      (value) => { signal.removeEventListener("abort", stop); signal.aborted ? reject(aborted()) : resolve(value); },
-      (error) => { signal.removeEventListener("abort", stop); reject(error); },
+      (value) => {
+        signal.removeEventListener("abort", stop);
+        signal.aborted ? reject(aborted()) : resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", stop);
+        reject(error);
+      },
     );
   });
 }
@@ -143,8 +180,11 @@ function authFor(provider, account) {
 }
 
 function writeAccounts() {
-  const bytes = Buffer.from(JSON.stringify({ version: 1, accounts: host.accounts }));
-  if (bytes.length > MAX_AUTH_BYTES) throw new Error("Provider plugin account store exceeded its size limit");
+  const bytes = Buffer.from(
+    JSON.stringify({ version: 1, accounts: host.accounts }),
+  );
+  if (bytes.length > MAX_AUTH_BYTES)
+    throw new Error("Provider plugin account store exceeded its size limit");
   const target = path.join(host.storageDir, "accounts.json");
   const temporary = path.join(host.storageDir, `.accounts-${randomUUID()}.tmp`);
   let file;
@@ -158,30 +198,50 @@ function writeAccounts() {
     if (process.platform !== "win32") fs.chmodSync(target, 0o600);
   } finally {
     if (file !== undefined) fs.closeSync(file);
-    try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    try {
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
 }
 
 function validAuth(value) {
   if (!object(value)) return false;
   if (value.type === "api") return typeof value.key === "string";
-  return value.type === "oauth" && (typeof value.access === "string" || typeof value.refresh === "string");
+  return (
+    value.type === "oauth" &&
+    (typeof value.access === "string" || typeof value.refresh === "string")
+  );
 }
 
 function hasAuthCredentials(value) {
   if (!object(value)) return false;
-  if (![undefined, "success", "api", "oauth"].includes(value.type)) return false;
-  return typeof value.key === "string" || typeof value.access === "string" || typeof value.refresh === "string";
+  if (![undefined, "success", "api", "oauth"].includes(value.type))
+    return false;
+  return (
+    typeof value.key === "string" ||
+    typeof value.access === "string" ||
+    typeof value.refresh === "string"
+  );
 }
 
 function normalizeAuth(value, previous) {
-  if (!object(value)) throw new Error("Provider plugin returned no account credentials");
+  if (!object(value))
+    throw new Error("Provider plugin returned no account credentials");
   const { type, provider: _provider, ...fields } = value;
   const kind = type === "api" || "key" in fields ? "api" : "oauth";
   const auth = { ...(previous ?? {}), ...fields, type: kind };
-  if (kind === "oauth" && typeof auth.access === "string" && !("refresh" in auth)) auth.refresh = "";
-  if (!validAuth(auth)) throw new Error("Provider plugin returned invalid account credentials");
-  if (Buffer.byteLength(JSON.stringify(auth)) > 128 * 1024) throw new Error("Provider plugin credentials exceeded their size limit");
+  if (
+    kind === "oauth" &&
+    typeof auth.access === "string" &&
+    !("refresh" in auth)
+  )
+    auth.refresh = "";
+  if (!validAuth(auth))
+    throw new Error("Provider plugin returned invalid account credentials");
+  if (Buffer.byteLength(JSON.stringify(auth)) > 128 * 1024)
+    throw new Error("Provider plugin credentials exceeded their size limit");
   return auth;
 }
 
@@ -191,13 +251,25 @@ function keepAuth(provider, account, value, options = {}) {
   if (context?.cancelled?.()) throw aborted();
   const key = storeKey(provider, account);
   // A logout while a loader or refresh was pending must remain a logout.
-  if (options.expected && JSON.stringify(host.accounts[key]?.auth) !== JSON.stringify(options.expected)) {
+  if (
+    options.expected &&
+    JSON.stringify(host.accounts[key]?.auth) !==
+      JSON.stringify(options.expected)
+  ) {
     return authFor(provider, account);
   }
-  const auth = normalizeAuth(value, options.merge ? authFor(provider, account) : undefined);
+  const auth = normalizeAuth(
+    value,
+    options.merge ? authFor(provider, account) : undefined,
+  );
   const previous = host.accounts[key];
   host.accounts[key] = { provider, account, auth };
-  try { writeAccounts(); } catch (error) { previous ? host.accounts[key] = previous : delete host.accounts[key]; throw error; }
+  try {
+    writeAccounts();
+  } catch (error) {
+    previous ? (host.accounts[key] = previous) : delete host.accounts[key];
+    throw error;
+  }
   loaders.delete(key);
   void event("auth", provider, account);
   return clone(auth);
@@ -208,7 +280,12 @@ function removeAuth(provider, account) {
   const previous = host.accounts[key];
   if (!previous) return;
   delete host.accounts[key];
-  try { writeAccounts(); } catch (error) { host.accounts[key] = previous; throw error; }
+  try {
+    writeAccounts();
+  } catch (error) {
+    host.accounts[key] = previous;
+    throw error;
+  }
   loaders.delete(key);
   void event("auth", provider, account);
 }
@@ -216,33 +293,44 @@ function removeAuth(provider, account) {
 function contextFor(params = {}) {
   const provider = text(params.provider ?? host.defaultProvider);
   const registration = host.providers.get(provider);
-  if (!registration) throw new Error(`Provider plugin has no provider ${provider || "(select a provider)"}`);
+  if (!registration)
+    throw new Error(
+      `Provider plugin has no provider ${provider || "(select a provider)"}`,
+    );
   const account = text(params.account ?? params.providerId ?? provider);
-  if (!account || account.includes("\0")) throw new Error("Provider plugin account id is invalid");
+  if (!account || account.includes("\0"))
+    throw new Error("Provider plugin account id is invalid");
   return {
     provider,
     account,
     registration,
-    providerOptions: object(params.providerOptions) ? clone(params.providerOptions) : {},
+    providerOptions: object(params.providerOptions)
+      ? clone(params.providerOptions)
+      : {},
     key: storeKey(provider, account),
   };
 }
 
 function inAccount(context, signal, fn, extras = {}) {
-  return scope.run({ ...context, signal, ...extras }, () => bounded(Promise.resolve().then(fn), signal));
+  return scope.run({ ...context, signal, ...extras }, () =>
+    bounded(Promise.resolve().then(fn), signal),
+  );
 }
 
 function providerOptionsFor(provider) {
   const context = scope.getStore();
-  const options = context?.provider === provider ? context.providerOptions : undefined;
+  const options =
+    context?.provider === provider ? context.providerOptions : undefined;
   const declared = host.providers.get(provider)?.auth?.options;
   const values = {};
   for (const option of Array.isArray(declared) ? declared : []) {
-    if (!object(option) || typeof option.key !== "string" || !option.key.trim()) continue;
+    if (!object(option) || typeof option.key !== "string" || !option.key.trim())
+      continue;
     const key = option.key.trim();
-    values[key] = object(options) && typeof options[key] === "boolean"
-      ? options[key]
-      : option.default === true;
+    values[key] =
+      object(options) && typeof options[key] === "boolean"
+        ? options[key]
+        : option.default === true;
   }
   return values;
 }
@@ -250,9 +338,15 @@ function providerOptionsFor(provider) {
 function makeClient() {
   const current = (id) => {
     const context = scope.getStore();
-    if (!context) throw new Error("Provider plugin auth access requires an account-scoped operation");
+    if (!context)
+      throw new Error(
+        "Provider plugin auth access requires an account-scoped operation",
+      );
     const provider = text(id ?? context.provider);
-    if (provider !== context.provider) throw new Error("Provider plugin cannot access a different provider's account");
+    if (provider !== context.provider)
+      throw new Error(
+        "Provider plugin cannot access a different provider's account",
+      );
     return context;
   };
   return {
@@ -263,7 +357,9 @@ function makeClient() {
       },
       set: async (opts) => {
         const c = current(opts?.path?.id ?? opts?.id ?? opts?.providerID);
-        keepAuth(c.provider, c.account, opts?.body ?? opts?.auth, { signal: c.signal });
+        keepAuth(c.provider, c.account, opts?.body ?? opts?.auth, {
+          signal: c.signal,
+        });
         return { data: true };
       },
       remove: async (opts) => {
@@ -283,21 +379,45 @@ function makeClient() {
 function pickExport(value) {
   if (typeof value === "string") return value;
   if (!object(value)) return undefined;
-  return pickExport(value.node) ?? pickExport(value.import) ?? pickExport(value.default);
+  return (
+    pickExport(value.node) ??
+    pickExport(value.import) ??
+    pickExport(value.default)
+  );
 }
 
 function entryCandidates(target) {
-  if (!path.isAbsolute(target)) throw new Error("Provider plugin package target must be an absolute path");
+  if (!path.isAbsolute(target))
+    throw new Error("Provider plugin package target must be an absolute path");
   const stat = fs.statSync(target);
   if (!stat.isDirectory()) return [target];
   let pkg;
-  try { pkg = JSON.parse(fs.readFileSync(path.join(target, "package.json"), "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw error; }
+  try {
+    pkg = JSON.parse(
+      fs.readFileSync(path.join(target, "package.json"), "utf8"),
+    );
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const exports = object(pkg?.exports) ? pkg.exports : {};
-  const relative = [pickExport(exports["./server"]), pkg?.main, pickExport(exports["."]), typeof pkg?.exports === "string" ? pkg.exports : undefined];
-  const out = relative.filter((value) => typeof value === "string").map((value) => path.resolve(target, value));
-  for (const file of ["index.mjs", "index.js", "index.cjs", "index.ts", "index.tsx"]) {
-    if (fs.existsSync(path.join(target, file))) out.push(path.join(target, file));
+  const relative = [
+    pickExport(exports["./server"]),
+    pkg?.main,
+    pickExport(exports["."]),
+    typeof pkg?.exports === "string" ? pkg.exports : undefined,
+  ];
+  const out = relative
+    .filter((value) => typeof value === "string")
+    .map((value) => path.resolve(target, value));
+  for (const file of [
+    "index.mjs",
+    "index.js",
+    "index.cjs",
+    "index.ts",
+    "index.tsx",
+  ]) {
+    if (fs.existsSync(path.join(target, file)))
+      out.push(path.join(target, file));
   }
   return [...new Set(out)];
 }
@@ -310,8 +430,16 @@ function serverFunctions(module) {
   const out = [];
   const seen = new Set();
   for (const value of Object.values(module)) {
-    const fn = typeof value === "function" ? value : object(value) ? value.server : undefined;
-    if (typeof fn === "function" && !seen.has(fn)) { seen.add(fn); out.push(fn); }
+    const fn =
+      typeof value === "function"
+        ? value
+        : object(value)
+          ? value.server
+          : undefined;
+    if (typeof fn === "function" && !seen.has(fn)) {
+      seen.add(fn);
+      out.push(fn);
+    }
   }
   return out;
 }
@@ -320,8 +448,15 @@ async function initialize(params, signal) {
   if (initialized) return info();
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    if (!object(params) || typeof params.target !== "string" || typeof params.storageDir !== "string" || !path.isAbsolute(params.storageDir)) {
-      throw new Error("provider.init requires absolute target and storageDir paths");
+    if (
+      !object(params) ||
+      typeof params.target !== "string" ||
+      typeof params.storageDir !== "string" ||
+      !path.isAbsolute(params.storageDir)
+    ) {
+      throw new Error(
+        "provider.init requires absolute target and storageDir paths",
+      );
     }
     fs.mkdirSync(params.storageDir, { recursive: true, mode: 0o700 });
     if (process.platform !== "win32") fs.chmodSync(params.storageDir, 0o700);
@@ -329,24 +464,53 @@ async function initialize(params, signal) {
     let accounts = {};
     try {
       const stat = fs.statSync(accountPath);
-      if (stat.size > MAX_AUTH_BYTES) throw new Error("Provider plugin account store exceeded its size limit");
+      if (stat.size > MAX_AUTH_BYTES)
+        throw new Error(
+          "Provider plugin account store exceeded its size limit",
+        );
       const stored = JSON.parse(fs.readFileSync(accountPath, "utf8"));
-      if (stored.version !== 1 || !object(stored.accounts)) throw new Error("Provider plugin account store has an unrecognized format");
+      if (stored.version !== 1 || !object(stored.accounts))
+        throw new Error(
+          "Provider plugin account store has an unrecognized format",
+        );
       for (const [key, entry] of Object.entries(stored.accounts)) {
-        if (!object(entry) || typeof entry.provider !== "string" || typeof entry.account !== "string" || key !== storeKey(entry.provider, entry.account) || !validAuth(entry.auth)) {
+        if (
+          !object(entry) ||
+          typeof entry.provider !== "string" ||
+          typeof entry.account !== "string" ||
+          key !== storeKey(entry.provider, entry.account) ||
+          !validAuth(entry.auth)
+        ) {
           throw new Error("Provider plugin account store is invalid");
         }
       }
       accounts = stored.accounts;
       if (process.platform !== "win32") fs.chmodSync(accountPath, 0o600);
-    } catch (error) { if (error.code !== "ENOENT") throw error; }
-    host = { storageDir: params.storageDir, accounts, providers: new Map(), hooks: [], config: { provider: {} }, defaultProvider: text(params.providerId), gatewayOnRequests: [] };
-    host.pluginSettings = object(params.pluginSettings) ? clone(params.pluginSettings) : {};
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    host = {
+      storageDir: params.storageDir,
+      pluginId: text(params.pluginId, 64),
+      accounts,
+      providers: new Map(),
+      hooks: [],
+      config: { provider: {} },
+      defaultProvider: text(params.providerId),
+      gatewayModules: [],
+    };
+    host.pluginSettings = object(params.pluginSettings)
+      ? clone(params.pluginSettings)
+      : {};
     const input = {
       client: makeClient(),
       directory: host.storageDir,
       worktree: host.storageDir,
-      project: { id: "cc-switch", worktree: host.storageDir, time: { created: Date.now() } },
+      project: {
+        id: "cc-switch",
+        worktree: host.storageDir,
+        time: { created: Date.now() },
+      },
       serverUrl: new URL("http://127.0.0.1"),
       ...(globalThis.Bun?.$ ? { $: globalThis.Bun.$ } : {}),
       magpie: {
@@ -364,37 +528,133 @@ async function initialize(params, signal) {
       ...(object(params.options) ? clone(params.options) : {}),
       ...(object(params.pluginSettings) ? clone(params.pluginSettings) : {}),
     };
+    let packageRoot = params.target;
+    try {
+      if (!fs.statSync(packageRoot).isDirectory())
+        packageRoot = path.dirname(packageRoot);
+    } catch (error) {
+      throw new Error(
+        `Could not inspect the package directory for Magpie extensions (${publicError(error)})`,
+      );
+    }
+    packageRoot = fs.realpathSync(packageRoot);
+    const packageJson = path.join(packageRoot, "package.json");
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(packageJson, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        throw new Error(
+          `Magpie package metadata is invalid (${publicError(error)})`,
+        );
+    }
+    const magpie = object(manifest?.magpie) ? manifest.magpie : {};
+    const hasMagpiePackageExtensions = Boolean(
+      (typeof magpie.agent === "string" && magpie.agent.trim()) ||
+        object(magpie.page) ||
+        (Array.isArray(magpie.panels) && magpie.panels.length > 0) ||
+        (Array.isArray(magpie.actions) && magpie.actions.length > 0) ||
+        object(magpie.privacyModels) ||
+        object(magpie.privacyRules) ||
+        (typeof magpie.hooks === "string" && magpie.hooks.trim()) ||
+        (typeof magpie.middleware === "string" && magpie.middleware.trim()) ||
+        (typeof magpie.gateway === "string" && magpie.gateway.trim()),
+    );
     let gatewayLoaded = false;
     if (params.gatewayHooksGranted === true) {
-      let packageRoot = params.target;
-      try {
-        if (!fs.statSync(packageRoot).isDirectory()) packageRoot = path.dirname(packageRoot);
-      } catch (error) {
-        throw new Error(`Could not inspect the package directory for Magpie hooks (${publicError(error)})`);
-      }
-      packageRoot = fs.realpathSync(packageRoot);
-      const packageJson = path.join(packageRoot, "package.json");
-      let manifest;
-      try { manifest = JSON.parse(fs.readFileSync(packageJson, "utf8")); }
-      catch (error) { if (error.code !== "ENOENT") throw new Error(`Magpie hook package metadata is invalid (${publicError(error)})`); }
       const entries = [
-        { kind: "gateway", relative: typeof manifest?.magpie?.hooks === "string" ? manifest.magpie.hooks.trim() : "" },
-        { kind: "middleware", relative: typeof manifest?.magpie?.middleware === "string" ? manifest.magpie.middleware.trim() : (typeof manifest?.magpie?.gateway === "string" ? manifest.magpie.gateway.trim() : "") },
+        {
+          kind: "gateway",
+          relative:
+            typeof manifest?.magpie?.hooks === "string"
+              ? manifest.magpie.hooks.trim()
+              : "",
+        },
+        {
+          kind: "middleware",
+          relative:
+            typeof manifest?.magpie?.middleware === "string"
+              ? manifest.magpie.middleware.trim()
+              : typeof manifest?.magpie?.gateway === "string"
+                ? manifest.magpie.gateway.trim()
+                : "",
+        },
       ].filter((entry) => entry.relative);
       for (const entry of entries) {
-        const relative = entry.relative;
-        if (path.isAbsolute(relative)) throw new Error("Magpie hook entry must be relative to the installed package");
-        const file = fs.realpathSync(path.resolve(packageRoot, relative));
-        if (file === packageRoot || !file.startsWith(packageRoot + path.sep)) throw new Error("Magpie hook entry must stay inside the installed package");
-        const module = await import(pathToFileURL(file).href);
-        const exported = object(module.default) ? module.default : module;
-        if (typeof exported.onRequest !== "function") throw new Error("Magpie hooks package exports no onRequest hook");
-        host.gatewayOnRequests.push({
-          kind: entry.kind,
-          onRequest: exported.onRequest,
-          options: object(manifest?.magpie?.options) ? clone(manifest.magpie.options) : {},
-        });
-        gatewayLoaded = true;
+        try {
+          const relative = entry.relative;
+          if (path.isAbsolute(relative))
+            throw new Error(
+              "Magpie hook entry must be relative to the installed package",
+            );
+          const file = fs.realpathSync(path.resolve(packageRoot, relative));
+          if (file === packageRoot || !file.startsWith(packageRoot + path.sep))
+            throw new Error(
+              "Magpie hook entry must stay inside the installed package",
+            );
+          const module = await import(pathToFileURL(file).href);
+          const exported = object(module.default)
+            ? { ...module.default, ...module }
+            : module;
+          const hooks = {};
+          for (const hookName of [
+            "onRequest",
+            "onResponse",
+            "onSignIn",
+            "onProvider",
+            "onAccount",
+            "onEvent",
+          ]) {
+            if (typeof exported[hookName] === "function")
+              hooks[hookName] = exported[hookName];
+          }
+          const events = Array.isArray(exported.events)
+            ? exported.events
+                .filter((name) => typeof name === "string")
+                .slice(0, 64)
+            : [];
+          const strategies = object(exported.strategies)
+            ? exported.strategies
+            : {};
+          const strategyNames = Object.keys(strategies)
+            .filter(
+              (name) =>
+                /^[A-Za-z0-9._-]{1,64}$/.test(name) &&
+                (typeof strategies[name] === "function" ||
+                  (object(strategies[name]) &&
+                    typeof strategies[name].order === "function")),
+            )
+            .slice(0, 32);
+          const onUsage =
+            typeof exported.onUsage === "function"
+              ? exported.onUsage
+              : undefined;
+          if (
+            !Object.keys(hooks).length &&
+            strategyNames.length === 0 &&
+            !onUsage
+          ) {
+            throw new Error(
+              "Magpie extension module exports no supported hook, strategy, or onUsage callback",
+            );
+          }
+          host.gatewayModules.push({
+            kind: entry.kind,
+            hooks,
+            events,
+            strategies,
+            strategyNames,
+            onUsage,
+            options: object(host.options) ? clone(host.options) : {},
+          });
+          gatewayLoaded = true;
+        } catch (error) {
+          await send({
+            event: "log",
+            level: "warn",
+            message: `Magpie ${entry.kind} hook could not be loaded: ${publicError(error)}`,
+          }).catch(() => {});
+        }
       }
     }
     let loaded = false;
@@ -420,15 +680,23 @@ async function initialize(params, signal) {
       loaded = true;
       break;
     }
-    if (!loaded && !gatewayLoaded) throw new Error(`Provider plugin exports no loadable OpenCode v1 or granted Magpie gateway hook${lastError ? ` (${publicError(lastError)})` : ""}`);
+    if (!loaded && !gatewayLoaded && !hasMagpiePackageExtensions)
+      throw new Error(
+        `Provider plugin exports no loadable OpenCode v1 or Magpie package extension${lastError ? ` (${publicError(lastError)})` : ""}`,
+      );
     for (const hooks of host.hooks) {
-      if (typeof hooks.config === "function") await bounded(hooks.config(host.config), signal);
+      if (typeof hooks.config === "function")
+        await bounded(hooks.config(host.config), signal);
       const auth = hooks.auth;
-      if (object(auth) && text(auth.provider)) host.providers.set(auth.provider, { auth, hooks });
+      if (object(auth) && text(auth.provider))
+        host.providers.set(auth.provider, { auth, hooks });
     }
     for (const hooks of host.hooks) {
       if (object(hooks.provider) && text(hooks.provider.id)) {
-        const old = host.providers.get(hooks.provider.id) ?? { auth: {}, hooks };
+        const old = host.providers.get(hooks.provider.id) ?? {
+          auth: {},
+          hooks,
+        };
         old.providerHook = hooks.provider;
         host.providers.set(hooks.provider.id, old);
       }
@@ -437,16 +705,30 @@ async function initialize(params, signal) {
       !host.providers.size &&
       !pluginToolDefinitions().size &&
       !pluginSearchDefinitions().size &&
-      host.gatewayOnRequests.length === 0
+      host.gatewayModules.length === 0 &&
+      !hasMagpiePackageExtensions
     ) {
-      throw new Error("Package exports no Provider, Tool, or granted Gateway hooks");
+      throw new Error(
+        "Package exports no Provider, Tool, Search, Gateway hook, Agent, UI, or Privacy extension",
+      );
     }
-    if (!host.defaultProvider && host.providers.size === 1) host.defaultProvider = host.providers.keys().next().value;
-    if (host.defaultProvider && !host.providers.has(host.defaultProvider)) throw new Error("The configured provider id is not exported by this plugin");
+    if (!host.defaultProvider && host.providers.size === 1)
+      host.defaultProvider = host.providers.keys().next().value;
+    if (host.defaultProvider && !host.providers.has(host.defaultProvider))
+      throw new Error(
+        "The configured provider id is not exported by this plugin",
+      );
     initialized = true;
     return info();
   })();
-  try { return await initPromise; } catch (error) { initPromise = undefined; initialized = false; host = undefined; throw error; }
+  try {
+    return await initPromise;
+  } catch (error) {
+    initPromise = undefined;
+    initialized = false;
+    host = undefined;
+    throw error;
+  }
 }
 
 function providerData(provider) {
@@ -465,16 +747,29 @@ function providerData(provider) {
 function methodSchema(method) {
   return {
     type: method.type === "api" ? "api" : "oauth",
-    label: text(method.label, 200) || (method.type === "api" ? "API key" : "OAuth"),
-    prompts: (Array.isArray(method.prompts) ? method.prompts : []).slice(0, 64).map((prompt) => ({
-      key: text(prompt.key),
-      label: text(prompt.label ?? prompt.message, 512),
-      type: prompt.type === "select" ? "select" : "text",
-      ...(typeof prompt.placeholder === "string" ? { placeholder: prompt.placeholder.slice(0, 512) } : {}),
-      ...(Array.isArray(prompt.options) ? { options: prompt.options.slice(0, 128).map((option) => ({ label: text(option.label, 256), value: String(option.value), ...(option.hint ? { hint: text(option.hint, 512) } : {}) })) } : {}),
-      ...(object(prompt.when) ? { when: clone(prompt.when) } : {}),
-      ...(typeof prompt.validate === "function" ? { validates: true } : {}),
-    })),
+    label:
+      text(method.label, 200) || (method.type === "api" ? "API key" : "OAuth"),
+    prompts: (Array.isArray(method.prompts) ? method.prompts : [])
+      .slice(0, 64)
+      .map((prompt) => ({
+        key: text(prompt.key),
+        label: text(prompt.label ?? prompt.message, 512),
+        type: prompt.type === "select" ? "select" : "text",
+        ...(typeof prompt.placeholder === "string"
+          ? { placeholder: prompt.placeholder.slice(0, 512) }
+          : {}),
+        ...(Array.isArray(prompt.options)
+          ? {
+              options: prompt.options.slice(0, 128).map((option) => ({
+                label: text(option.label, 256),
+                value: String(option.value),
+                ...(option.hint ? { hint: text(option.hint, 512) } : {}),
+              })),
+            }
+          : {}),
+        ...(object(prompt.when) ? { when: clone(prompt.when) } : {}),
+        ...(typeof prompt.validate === "function" ? { validates: true } : {}),
+      })),
   };
 }
 
@@ -487,37 +782,50 @@ function zodSchema(value, depth = 0) {
   const v3 = value._def;
   if (!v4 && !v3) return {};
   const def = v4 ?? v3;
-  const kind = String(v4 ? def.type : def.typeName ?? "")
+  const kind = String(v4 ? def.type : (def.typeName ?? ""))
     .replace(/^Zod/, "")
     .toLowerCase();
   const inner = (schema) => zodSchema(schema, depth + 1);
   if (kind === "object") {
-    const shape = typeof def.shape === "function" ? def.shape() : def.shape ?? {};
+    const shape =
+      typeof def.shape === "function" ? def.shape() : (def.shape ?? {});
     const properties = {};
     const required = [];
     for (const [key, schema] of Object.entries(shape)) {
       properties[key] = inner(schema);
       const schemaType = schema?._zod?.def?.type ?? schema?._def?.typeName;
-      if (schemaType !== "optional" && schemaType !== "default") required.push(key);
+      if (schemaType !== "optional" && schemaType !== "default")
+        required.push(key);
     }
-    return { type: "object", properties, required, additionalProperties: false };
+    return {
+      type: "object",
+      properties,
+      required,
+      additionalProperties: false,
+    };
   }
   if (kind === "string") return { type: "string" };
   if (kind === "number" || kind === "int" || kind === "bigint") {
     return { type: kind === "int" || kind === "bigint" ? "integer" : "number" };
   }
   if (kind === "boolean") return { type: "boolean" };
-  if (kind === "array") return { type: "array", items: inner(v4 ? def.element : def.type) };
-  if (kind === "enum") return { type: "string", enum: v4 ? Object.values(def.entries ?? {}) : [...(def.values ?? [])] };
+  if (kind === "array")
+    return { type: "array", items: inner(v4 ? def.element : def.type) };
+  if (kind === "enum")
+    return {
+      type: "string",
+      enum: v4 ? Object.values(def.entries ?? {}) : [...(def.values ?? [])],
+    };
   if (kind === "literal") {
-    const values = v4 ? def.values ?? [] : [def.value];
+    const values = v4 ? (def.values ?? []) : [def.value];
     return values.length === 1 ? { const: values[0] } : { enum: values };
   }
   if (["optional", "nullable", "default", "readonly", "catch"].includes(kind)) {
     return inner(def.innerType);
   }
   if (kind === "union") return { anyOf: (def.options ?? []).map(inner) };
-  if (kind === "record") return { type: "object", additionalProperties: inner(def.valueType) };
+  if (kind === "record")
+    return { type: "object", additionalProperties: inner(def.valueType) };
   return {};
 }
 
@@ -526,10 +834,16 @@ function pluginToolDefinitions() {
   for (const hooks of host?.hooks ?? []) {
     if (!object(hooks.tool)) continue;
     for (const [name, definition] of Object.entries(hooks.tool)) {
-      if (!/^[A-Za-z0-9_-]{1,48}$/.test(name) || !object(definition) || typeof definition.execute !== "function") continue;
+      if (
+        !/^[A-Za-z0-9_-]{1,48}$/.test(name) ||
+        !object(definition) ||
+        typeof definition.execute !== "function"
+      )
+        continue;
       const args = definition.args ?? definition.parameters;
       const inputSchema = zodSchema(args);
-      if (inputSchema.type !== "object" || !object(inputSchema.properties)) continue;
+      if (inputSchema.type !== "object" || !object(inputSchema.properties))
+        continue;
       definitions.set(name, {
         name,
         description: text(definition.description, 2048),
@@ -542,11 +856,13 @@ function pluginToolDefinitions() {
 }
 
 function pluginToolList() {
-  return [...pluginToolDefinitions().values()].map(({ name, description, inputSchema }) => ({
-    name,
-    description,
-    inputSchema,
-  }));
+  return [...pluginToolDefinitions().values()].map(
+    ({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }),
+  );
 }
 
 const SEARCH_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -556,7 +872,12 @@ function pluginSearchDefinitions() {
   for (const hooks of host?.hooks ?? []) {
     if (!object(hooks.search)) continue;
     for (const [id, definition] of Object.entries(hooks.search)) {
-      if (!SEARCH_ID.test(id) || !object(definition) || typeof definition.execute !== "function") continue;
+      if (
+        !SEARCH_ID.test(id) ||
+        !object(definition) ||
+        typeof definition.execute !== "function"
+      )
+        continue;
       definitions.set(id, definition);
     }
   }
@@ -567,53 +888,110 @@ function pluginSearchList() {
   return [...pluginSearchDefinitions()].map(([id, definition]) => ({
     id,
     name: text(definition.name, 160) || id,
-    ...(typeof definition.keysURL === "string" && /^https?:\/\//i.test(definition.keysURL)
+    ...(typeof definition.keysURL === "string" &&
+    /^https?:\/\//i.test(definition.keysURL)
       ? { keysURL: definition.keysURL.slice(0, 2048) }
       : {}),
     keyOptional: definition.keyOptional === true,
     needURL: definition.url === true,
     reads: typeof definition.read === "function",
-    ...(typeof definition.auth === "string" && definition.auth.trim()
-      ? { auth: text(definition.auth, 128) }
+    ...(typeof definition.auth === "string" &&
+    host.providers.has(text(definition.auth, 128))
+      ? {
+          auth: text(definition.auth, 128),
+          accounts: Object.values(host.accounts)
+            .filter(
+              (account) => account.provider === text(definition.auth, 128),
+            )
+            .map((account) => account.account)
+            .filter(
+              (account) => typeof account === "string" && account.length <= 128,
+            )
+            .slice(0, 64),
+        }
       : {}),
   }));
 }
 
-function pluginSearchContext(signal) {
-  return {
+function pluginSearchContext(signal, context) {
+  const result = {
     directory: host.storageDir,
     worktree: host.storageDir,
     abort: signal,
   };
+  if (context) {
+    result.getAuth = async () => {
+      assertActive(signal);
+      if (context.provider !== context.registration.auth?.provider) {
+        throw new Error(
+          "Plugin search auth provider does not match the selected account",
+        );
+      }
+      const auth = authFor(context.provider, context.account);
+      if (!auth) throw new Error("Plugin search account is signed out");
+      return clone(auth);
+    };
+  }
+  return result;
 }
 
 async function pluginSearchExecute(params, signal) {
   const id = text(params.searchId, 32);
   const definition = pluginSearchDefinitions().get(id);
   if (!definition) throw new Error("Plugin search API is unavailable");
-  if (definition.auth) throw new Error("Plugin search APIs using a signed-in Provider account are not supported yet");
+  const authProvider =
+    typeof definition.auth === "string" &&
+    host.providers.has(text(definition.auth, 128))
+      ? text(definition.auth, 128)
+      : "";
   const query = text(params.query, 2000);
-  const count = Number.isSafeInteger(params.count) ? Math.min(10, Math.max(1, params.count)) : 6;
+  const count = Number.isSafeInteger(params.count)
+    ? Math.min(10, Math.max(1, params.count))
+    : 6;
   const key = text(params.key, 4096);
   const url = text(params.url, 2048);
+  let context;
+  if (authProvider) {
+    if (text(params.provider, 128) !== authProvider)
+      throw new Error(
+        "Plugin search account provider does not match its declaration",
+      );
+    context = contextFor({ provider: authProvider, account: params.account });
+    await refresh(context, signal);
+    if (!authFor(context.provider, context.account))
+      throw new Error("Plugin search account is signed out");
+  }
   if (!query) throw new Error("Plugin search query is empty");
-  if (!definition.keyOptional && !key) throw new Error("Plugin search API key is required");
-  if (definition.url && !url) throw new Error("Plugin search API address is required");
+  if (!authProvider && !definition.keyOptional && !key)
+    throw new Error("Plugin search API key is required");
+  if (!authProvider && definition.url && !url)
+    throw new Error("Plugin search API address is required");
+  const run = () =>
+    definition.execute(
+      { query, count, key: authProvider ? "" : key, url },
+      pluginSearchContext(signal, context),
+    );
   const result = await bounded(
-    Promise.resolve().then(() => definition.execute({ query, count, key, url }, pluginSearchContext(signal))),
+    context ? inAccount(context, signal, run) : Promise.resolve().then(run),
     signal,
   );
-  const pages = Array.isArray(result) ? result : Array.isArray(result?.results) ? result.results : undefined;
+  const pages = Array.isArray(result)
+    ? result
+    : Array.isArray(result?.results)
+      ? result.results
+      : undefined;
   if (!pages) throw new Error("Plugin search returned no result list");
   return {
     pages: pages.slice(0, count).flatMap((page) => {
       if (!object(page) || typeof page.url !== "string") return [];
-      return [{
-        title: text(page.title, 512),
-        url: page.url.slice(0, 4096),
-        text: text(page.text ?? page.content ?? page.snippet, 20_000),
-        age: text(page.age ?? page.date, 128),
-      }];
+      return [
+        {
+          title: text(page.title, 512),
+          url: page.url.slice(0, 4096),
+          text: text(page.text ?? page.content ?? page.snippet, 20_000),
+          age: text(page.age ?? page.date, 128),
+        },
+      ];
     }),
   };
 }
@@ -621,38 +999,83 @@ async function pluginSearchExecute(params, signal) {
 async function pluginSearchRead(params, signal) {
   const id = text(params.searchId, 32);
   const definition = pluginSearchDefinitions().get(id);
-  if (!definition || typeof definition.read !== "function") throw new Error("Plugin search API does not read pages");
-  if (definition.auth) throw new Error("Plugin search APIs using a signed-in Provider account are not supported yet");
+  if (!definition || typeof definition.read !== "function")
+    throw new Error("Plugin search API does not read pages");
+  const authProvider =
+    typeof definition.auth === "string" &&
+    host.providers.has(text(definition.auth, 128))
+      ? text(definition.auth, 128)
+      : "";
   const pageURL = text(params.page, 4096);
   const url = text(params.url, 2048);
   const key = text(params.key, 4096);
+  let context;
+  if (authProvider) {
+    if (text(params.provider, 128) !== authProvider)
+      throw new Error(
+        "Plugin search account provider does not match its declaration",
+      );
+    context = contextFor({ provider: authProvider, account: params.account });
+    await refresh(context, signal);
+    if (!authFor(context.provider, context.account))
+      throw new Error("Plugin search account is signed out");
+  }
   if (!pageURL) throw new Error("Plugin search page URL is empty");
-  if (!definition.keyOptional && !key) throw new Error("Plugin search API key is required");
-  if (definition.url && !url) throw new Error("Plugin search API address is required");
+  if (!authProvider && !definition.keyOptional && !key)
+    throw new Error("Plugin search API key is required");
+  if (!authProvider && definition.url && !url)
+    throw new Error("Plugin search API address is required");
+  const run = () =>
+    definition.read(
+      { url: pageURL, key: authProvider ? "" : key, base: url },
+      pluginSearchContext(signal, context),
+    );
   const result = await bounded(
-    Promise.resolve().then(() => definition.read({ url: pageURL, key, base: url }, pluginSearchContext(signal))),
+    context ? inAccount(context, signal, run) : Promise.resolve().then(run),
     signal,
   );
-  if (typeof result === "string") return { page: { title: "", url: pageURL, text: result.slice(0, 100_000) } };
-  if (!object(result)) throw new Error("Plugin page reader returned invalid content");
+  if (typeof result === "string")
+    return {
+      page: { title: "", url: pageURL, text: result.slice(0, 100_000) },
+    };
+  if (!object(result))
+    throw new Error("Plugin page reader returned invalid content");
   return {
     page: {
       title: text(result.title, 512),
-      url: typeof result.url === "string" && /^https?:\/\//i.test(result.url) ? result.url.slice(0, 4096) : pageURL,
+      url:
+        typeof result.url === "string" && /^https?:\/\//i.test(result.url)
+          ? result.url.slice(0, 4096)
+          : pageURL,
       text: text(result.text ?? result.content ?? result.markdown, 100_000),
     },
   };
 }
 
 function validateToolValue(schema, value, pathName = "arguments", depth = 0) {
-  if (!object(schema) || depth > 32) throw new Error(`${pathName} schema is invalid`);
-  const fail = () => { throw new Error(`${pathName} does not match the plugin tool schema`); };
-  if (Array.isArray(schema.enum) && !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))) fail();
-  if (Object.hasOwn(schema, "const") && JSON.stringify(schema.const) !== JSON.stringify(value)) fail();
+  if (!object(schema) || depth > 32)
+    throw new Error(`${pathName} schema is invalid`);
+  const fail = () => {
+    throw new Error(`${pathName} does not match the plugin tool schema`);
+  };
+  if (
+    Array.isArray(schema.enum) &&
+    !schema.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))
+  )
+    fail();
+  if (
+    Object.hasOwn(schema, "const") &&
+    JSON.stringify(schema.const) !== JSON.stringify(value)
+  )
+    fail();
   if (Array.isArray(schema.anyOf)) {
     let valid = false;
     for (const candidate of schema.anyOf.slice(0, 32)) {
-      try { validateToolValue(candidate, value, pathName, depth + 1); valid = true; break; } catch {}
+      try {
+        validateToolValue(candidate, value, pathName, depth + 1);
+        valid = true;
+        break;
+      } catch {}
     }
     if (!valid) fail();
     return;
@@ -662,16 +1085,44 @@ function validateToolValue(schema, value, pathName = "arguments", depth = 0) {
     if (!object(value)) fail();
     const properties = object(schema.properties) ? schema.properties : {};
     const required = Array.isArray(schema.required) ? schema.required : [];
-    if (required.some((key) => typeof key !== "string" || !Object.hasOwn(value, key))) fail();
-    if (schema.additionalProperties === false && Object.keys(value).some((key) => !Object.hasOwn(properties, key))) fail();
+    if (
+      required.some(
+        (key) => typeof key !== "string" || !Object.hasOwn(value, key),
+      )
+    )
+      fail();
+    if (
+      schema.additionalProperties === false &&
+      Object.keys(value).some((key) => !Object.hasOwn(properties, key))
+    )
+      fail();
     for (const [key, child] of Object.entries(properties).slice(0, 256)) {
-      if (Object.hasOwn(value, key)) validateToolValue(child, value[key], `${pathName}.${key}`, depth + 1);
+      if (Object.hasOwn(value, key))
+        validateToolValue(child, value[key], `${pathName}.${key}`, depth + 1);
     }
   } else if (type === "array") {
-    if (!Array.isArray(value) || value.length > (schema.maxItems ?? 4096) || value.length < (schema.minItems ?? 0)) fail();
-    if (schema.items) value.forEach((item, index) => validateToolValue(schema.items, item, `${pathName}[${index}]`, depth + 1));
+    if (
+      !Array.isArray(value) ||
+      value.length > (schema.maxItems ?? 4096) ||
+      value.length < (schema.minItems ?? 0)
+    )
+      fail();
+    if (schema.items)
+      value.forEach((item, index) =>
+        validateToolValue(
+          schema.items,
+          item,
+          `${pathName}[${index}]`,
+          depth + 1,
+        ),
+      );
   } else if (type === "string") {
-    if (typeof value !== "string" || [...value].length < (schema.minLength ?? 0) || [...value].length > (schema.maxLength ?? 65536)) fail();
+    if (
+      typeof value !== "string" ||
+      [...value].length < (schema.minLength ?? 0) ||
+      [...value].length > (schema.maxLength ?? 65536)
+    )
+      fail();
   } else if (type === "integer") {
     if (!Number.isSafeInteger(value)) fail();
   } else if (type === "number") {
@@ -693,7 +1144,8 @@ async function callPluginTool(params, signal) {
   const name = text(params.name, 48);
   const tool = pluginToolDefinitions().get(name);
   if (!tool) throw new Error("Provider package does not expose this tool");
-  if (!object(params.arguments)) throw new Error("Plugin tool arguments must be an object");
+  if (!object(params.arguments))
+    throw new Error("Plugin tool arguments must be an object");
   assertActive(signal);
   let args = clone(params.arguments);
   if (typeof tool.definition.args?.parse === "function") {
@@ -712,9 +1164,14 @@ async function callPluginTool(params, signal) {
     callID: text(params.context?.callId, 256),
     directory: host.storageDir,
     worktree: host.storageDir,
-    metadata: object(params.context?.metadata) ? clone(params.context.metadata) : {},
+    metadata: object(params.context?.metadata)
+      ? clone(params.context.metadata)
+      : {},
   };
-  const result = await bounded(Promise.resolve().then(() => tool.definition.execute(args, context)), signal);
+  const result = await bounded(
+    Promise.resolve().then(() => tool.definition.execute(args, context)),
+    signal,
+  );
   const output = result === undefined ? null : result;
   if (Buffer.byteLength(JSON.stringify(output)) > MAX_RESPONSE_BYTES) {
     throw new Error("Plugin tool result exceeded its size limit");
@@ -723,49 +1180,246 @@ async function callPluginTool(params, signal) {
 }
 
 async function magpieGatewayOnRequest(params, signal) {
-  if (!host.gatewayOnRequests.length) {
+  if (!host.gatewayModules.length) {
     throw new Error("Magpie gateway hooks were not installed or approved");
   }
-  if (!object(params.body) || Buffer.byteLength(JSON.stringify(params.body)) > MAX_GATEWAY_REQUEST_BYTES) {
-    throw new Error("Gateway hook request body is invalid or exceeds its size limit");
+  if (
+    !object(params.body) ||
+    Buffer.byteLength(JSON.stringify(params.body)) > MAX_GATEWAY_REQUEST_BYTES
+  ) {
+    throw new Error(
+      "Gateway hook request body is invalid or exceeds its size limit",
+    );
   }
   let body = clone(params.body);
+  const requestBytes = Buffer.byteLength(JSON.stringify(body));
   const baseContext = object(params.context) ? clone(params.context) : {};
-  for (const hook of host.gatewayOnRequests) {
+  const requestId = text(params.requestId, 128) || randomUUID();
+  const run = { plugins: [], expires: Date.now() + 15 * 60 * 1000 };
+  if (gatewayRuns.size >= 64) {
+    const expired = [...gatewayRuns.entries()].find(
+      ([, item]) => item.expires <= Date.now(),
+    );
+    gatewayRuns.delete(expired?.[0] ?? gatewayRuns.keys().next().value);
+  }
+  for (const hook of host.gatewayModules) {
     let rejection;
     const context = {
       ...clone(baseContext),
+      // Magpie exposes request lazily. Retain only small request bodies in the
+      // cross-response context so many concurrent streams cannot pin large
+      // prompts in the plugin host's heap.
+      request: requestBytes <= 256 * 1024 ? clone(body) : undefined,
       options: clone(hook.options),
+      signal,
       state: {},
       reject: (status, message) => {
         if (!Number.isInteger(status) || status < 400 || status > 599) {
           throw new Error("Gateway hook rejection status must be 400–599");
         }
-        rejection = { status, message: text(message, 512) || "Request rejected by a Magpie gateway hook" };
+        rejection = {
+          status,
+          message:
+            text(message, 512) || "Request rejected by a Magpie gateway hook",
+        };
         throw new Error("gateway hook rejected the request");
       },
     };
+    run.plugins.push({ hook, context });
+    if (typeof hook.hooks.onRequest !== "function") continue;
     let result;
     try {
-      result = await bounded(Promise.resolve().then(() => hook.onRequest(body, context)), signal);
+      result = await bounded(
+        Promise.resolve().then(() => hook.hooks.onRequest(body, context)),
+        signal,
+      );
     } catch (error) {
       if (rejection) return { action: "reject", ...rejection };
-      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest failed: ${publicError(error, { body })}` }).catch(() => {});
+      await send({
+        event: "log",
+        level: "warn",
+        message: `Magpie ${hook.kind} onRequest failed: ${publicError(error, { body })}`,
+      }).catch(() => {});
       continue;
     }
     if (rejection) return { action: "reject", ...rejection };
     if (result === undefined) continue;
     if (!object(result)) {
-      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest returned a non-object body; result ignored` }).catch(() => {});
+      await send({
+        event: "log",
+        level: "warn",
+        message: `Magpie ${hook.kind} onRequest returned a non-object body; result ignored`,
+      }).catch(() => {});
       continue;
     }
     if (Buffer.byteLength(JSON.stringify(result)) > MAX_GATEWAY_REQUEST_BYTES) {
-      await send({ event: "log", level: "warn", message: `Magpie ${hook.kind} onRequest output exceeds its size limit; result ignored` }).catch(() => {});
+      await send({
+        event: "log",
+        level: "warn",
+        message: `Magpie ${hook.kind} onRequest output exceeds its size limit; result ignored`,
+      }).catch(() => {});
       continue;
     }
     body = clone(result);
   }
-  return { action: "continue", body };
+  gatewayRuns.set(requestId, run);
+  return { action: "continue", body, requestId };
+}
+
+async function magpieGatewayHook(params, signal, hookName) {
+  if (!host.gatewayModules.length) return { results: [] };
+  const hookPayload = hookName === "onSignIn" ? params.event : params.payload;
+  const payload =
+    hookPayload === null ? null : object(hookPayload) ? clone(hookPayload) : {};
+  const context = object(params.context) ? clone(params.context) : {};
+  const requestId = text(params.requestId, 128);
+  const run = requestId ? gatewayRuns.get(requestId) : undefined;
+  const modules =
+    run?.plugins ??
+    host.gatewayModules.map((hook) => ({
+      hook,
+      context: {
+        ...clone(context),
+        options: clone(hook.options),
+        signal,
+        state: {},
+      },
+    }));
+  const results = [];
+  for (const { hook: module, context: sharedContext } of modules) {
+    const hook = module.hooks[hookName];
+    if (typeof hook !== "function") continue;
+    if (
+      hookName === "onEvent" &&
+      module.events.length &&
+      !module.events.includes(context.event)
+    )
+      continue;
+    Object.assign(sharedContext, context, { signal });
+    try {
+      const result = await bounded(
+        Promise.resolve().then(() => hook(clone(payload), sharedContext)),
+        signal,
+      );
+      results.push(
+        result === undefined
+          ? { defined: false }
+          : { defined: true, value: clone(result) },
+      );
+    } catch (error) {
+      await send({
+        event: "log",
+        level: "warn",
+        message: `Magpie ${module.kind} ${hookName} failed: ${publicError(error, payload)}`,
+      }).catch(() => {});
+      results.push(null);
+    }
+  }
+  return { results };
+}
+
+function magpieStrategyList() {
+  const strategies = [];
+  for (const module of host.gatewayModules) {
+    for (const name of module.strategyNames ?? []) {
+      strategies.push({
+        pluginId: host.pluginId,
+        name: `${host.pluginId}/${name}`,
+      });
+    }
+  }
+  return { strategies };
+}
+
+async function magpieStrategyOrder(params, signal) {
+  const name = text(params.name, 128);
+  const prefix = `${host.pluginId}/`;
+  if (!name.startsWith(prefix))
+    throw new Error("Plugin strategy name belongs to another plugin");
+  const strategyName = name.slice(prefix.length);
+  const module = host.gatewayModules.find((candidate) =>
+    candidate.strategyNames?.includes(strategyName),
+  );
+  const definition = module?.strategies?.[strategyName];
+  if (!module || !definition)
+    throw new Error("Magpie plugin strategy is unavailable");
+  const seats = Array.isArray(params.seats) ? params.seats.slice(0, 64) : [];
+  if (
+    seats.length !== (Array.isArray(params.seats) ? params.seats.length : 0)
+  ) {
+    throw new Error("Magpie strategy seat count exceeds its limit");
+  }
+  if (seats.some((seat) => !object(seat)))
+    throw new Error("Magpie strategy seats are invalid");
+  const strategy =
+    typeof definition === "function" ? definition : definition.order;
+  if (typeof strategy !== "function")
+    throw new Error("Magpie strategy exports no order function");
+  const result = await bounded(
+    Promise.resolve().then(() =>
+      strategy(text(params.pool, 128), clone(seats), clone(module.options)),
+    ),
+    signal,
+  );
+  const order = Array.isArray(result)
+    ? result
+    : object(result)
+      ? result.order
+      : undefined;
+  if (!Array.isArray(order) || order.length !== seats.length) {
+    throw new Error("Magpie strategy returned an invalid seat order");
+  }
+  const seen = new Set();
+  const normalized = order.map((index) => {
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= seats.length ||
+      seen.has(index)
+    ) {
+      throw new Error(
+        "Magpie strategy order contains an invalid or duplicate seat index",
+      );
+    }
+    seen.add(index);
+    return index;
+  });
+  if (seen.size !== seats.length)
+    throw new Error("Magpie strategy order omits a seat");
+  return { order: normalized };
+}
+
+async function magpieUsage(params, signal) {
+  const row = object(params.row) ? clone(params.row) : {};
+  const results = [];
+  for (const module of host.gatewayModules) {
+    if (typeof module.onUsage !== "function") continue;
+    try {
+      // The caller supplies a strict allowlist row without prompt, headers,
+      // body, session IDs, errors or request IDs.
+      await bounded(
+        Promise.resolve().then(() =>
+          module.onUsage(row, clone(module.options)),
+        ),
+        signal,
+      );
+      results.push({ delivered: true });
+    } catch (error) {
+      await send({
+        event: "log",
+        level: "warn",
+        message: `Magpie ${module.kind} onUsage failed: ${publicError(error, row)}`,
+      }).catch(() => {});
+      results.push({ delivered: false });
+    }
+  }
+  return { results };
+}
+
+function finishGatewayRun(params) {
+  const requestId = text(params.requestId, 128);
+  if (requestId) gatewayRuns.delete(requestId);
+  return { closed: true };
 }
 
 function optionSchema(option) {
@@ -776,7 +1430,11 @@ function optionSchema(option) {
     if (!object(value)) return undefined;
     const out = {};
     for (const [language, word] of Object.entries(value).slice(0, 16)) {
-      if (/^[A-Za-z0-9_-]{1,16}$/.test(language) && typeof word === "string" && word.trim()) {
+      if (
+        /^[A-Za-z0-9_-]{1,16}$/.test(language) &&
+        typeof word === "string" &&
+        word.trim()
+      ) {
         out[language] = word.trim().slice(0, max);
       }
     }
@@ -790,9 +1448,13 @@ function optionSchema(option) {
   return {
     key,
     label,
-    ...(typeof option.description === "string" && option.description.trim() ? { description: option.description.trim().slice(0, 300) } : {}),
+    ...(typeof option.description === "string" && option.description.trim()
+      ? { description: option.description.trim().slice(0, 300) }
+      : {}),
     default: option.default === true,
-    ...(typeof option.confirm === "string" && option.confirm.trim() ? { confirm: option.confirm.trim().slice(0, 300) } : {}),
+    ...(typeof option.confirm === "string" && option.confirm.trim()
+      ? { confirm: option.confirm.trim().slice(0, 300) }
+      : {}),
     ...(labels ? { labels } : {}),
     ...(descriptions ? { descriptions } : {}),
     ...(confirms ? { confirms } : {}),
@@ -804,28 +1466,51 @@ function optionSchema(option) {
 function info() {
   return {
     protocolVersion: 1,
-    runtime: { name: globalThis.Bun ? "bun" : "node", version: globalThis.Bun?.version ?? process.versions.node },
+    runtime: {
+      name: globalThis.Bun ? "bun" : "node",
+      version: globalThis.Bun?.version ?? process.versions.node,
+    },
     tools: pluginToolList(),
     providers: [...host.providers].map(([id, entry]) => {
       const data = providerData(id);
       return {
         id,
         name: data.name,
-        methods: (Array.isArray(entry.auth.methods) ? entry.auth.methods : []).map(methodSchema),
+        methods: (Array.isArray(entry.auth.methods)
+          ? entry.auth.methods
+          : []
+        ).map(methodSchema),
         options: (Array.isArray(entry.auth.options) ? entry.auth.options : [])
           .map(optionSchema)
-          .filter((option, index, options) =>
-            option && options.findIndex((candidate) => candidate?.key === option.key) === index,
+          .filter(
+            (option, index, options) =>
+              option &&
+              options.findIndex(
+                (candidate) => candidate?.key === option.key,
+              ) === index,
           )
           .slice(0, 16),
         models: normalizeModels(data.models, id),
-        accounts: Object.values(host.accounts).filter((account) => account.provider === id).map(({ account, auth }) => ({ id: account, type: auth.type, authenticated: true })),
+        accounts: Object.values(host.accounts)
+          .filter((account) => account.provider === id)
+          .map(({ account, auth }) => ({
+            id: account,
+            type: auth.type,
+            authenticated: true,
+          })),
         capabilities: [
           ...(entry.auth.methods?.length ? ["login"] : []),
-          ...((entry.providerHook?.models || entry.auth.models || Object.keys(data.models).length) ? ["models"] : []),
+          ...(entry.providerHook?.models ||
+          entry.auth.models ||
+          Object.keys(data.models).length
+            ? ["models"]
+            : []),
           "transport",
           ...(typeof entry.auth.usage === "function" ? ["quota"] : []),
-          ...(typeof entry.auth.refresh === "function" && entry.auth.keepAlive !== false ? ["keepAlive"] : []),
+          ...(typeof entry.auth.refresh === "function" &&
+          entry.auth.keepAlive !== false
+            ? ["keepAlive"]
+            : []),
           ...(typeof entry.auth.checkin === "function" ? ["checkin"] : []),
         ],
       };
@@ -835,21 +1520,35 @@ function info() {
 
 function getMethod(context, params, expected) {
   const methods = context.registration.auth.methods ?? [];
-  const index = Number.isInteger(params.method) ? params.method : methods.findIndex((method) => method.type === expected);
+  const index = Number.isInteger(params.method)
+    ? params.method
+    : methods.findIndex((method) => method.type === expected);
   const method = methods[index];
-  if (!method || method.type !== expected) throw new Error(`Provider plugin has no ${expected} authorization method`);
+  if (!method || method.type !== expected)
+    throw new Error(`Provider plugin has no ${expected} authorization method`);
   const inputs = object(params.inputs) ? clone(params.inputs) : {};
   for (const prompt of method.prompts ?? []) {
-    if (typeof prompt.condition === "function" && !prompt.condition(inputs)) continue;
+    if (typeof prompt.condition === "function" && !prompt.condition(inputs))
+      continue;
     if (object(prompt.when)) {
       const match = inputs[prompt.when.key] === prompt.when.value;
       if (prompt.when.op === "eq" ? !match : match) continue;
     }
-    if (typeof prompt.validate === "function" && inputs[prompt.key] !== undefined) {
+    if (
+      typeof prompt.validate === "function" &&
+      inputs[prompt.key] !== undefined
+    ) {
       const reason = prompt.validate(String(inputs[prompt.key]));
-      if (typeof reason === "string" && reason) throw new Error(reason.slice(0, 512));
+      if (typeof reason === "string" && reason)
+        throw new Error(reason.slice(0, 512));
     }
-    if (prompt.type === "select" && inputs[prompt.key] !== undefined && !prompt.options?.some((option) => String(option.value) === String(inputs[prompt.key]))) {
+    if (
+      prompt.type === "select" &&
+      inputs[prompt.key] !== undefined &&
+      !prompt.options?.some(
+        (option) => String(option.value) === String(inputs[prompt.key]),
+      )
+    ) {
       throw new Error(`Invalid choice for ${text(prompt.key)}`);
     }
   }
@@ -857,44 +1556,91 @@ function getMethod(context, params, expected) {
 }
 
 function saved(context) {
-  return { ok: true, provider: context.provider, account: context.account, authenticated: true };
+  return {
+    ok: true,
+    provider: context.provider,
+    account: context.account,
+    authenticated: true,
+  };
 }
 
 async function authorize(params, signal) {
   const context = contextFor(params);
   const { method, inputs } = getMethod(context, params, "oauth");
-  if (typeof method.authorize !== "function") throw new Error("Provider plugin OAuth method has no authorize hook");
+  if (typeof method.authorize !== "function")
+    throw new Error("Provider plugin OAuth method has no authorize hook");
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });
   let result;
   try {
-    result = await inAccount(context, controller.signal, () => method.authorize(method.prompts?.length ? inputs : undefined, { signal: controller.signal }));
-  } finally { signal.removeEventListener("abort", cancel); }
-  if (result?.type === "failed" || result?.ok === false) throw new Error(text(result.error, 512) || "Provider plugin sign-in failed");
-  if (typeof result?.callback !== "function") throw new Error("Provider plugin authorization returned no callback");
+    result = await inAccount(context, controller.signal, () =>
+      method.authorize(method.prompts?.length ? inputs : undefined, {
+        signal: controller.signal,
+      }),
+    );
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+  if (result?.type === "failed" || result?.ok === false)
+    throw new Error(
+      text(result.error, 512) || "Provider plugin sign-in failed",
+    );
+  if (typeof result?.callback !== "function")
+    throw new Error("Provider plugin authorization returned no callback");
   const session = randomUUID();
-  sessions.set(session, { context, authorization: result, controller, expires: Date.now() + 10 * 60 * 1000 });
-  return { ok: true, session, url: typeof result.url === "string" ? result.url : "", instructions: typeof result.instructions === "string" ? result.instructions : "", method: result.method === "code" ? "code" : "auto", opened: result.opened === true };
+  sessions.set(session, {
+    context,
+    authorization: result,
+    controller,
+    expires: Date.now() + 10 * 60 * 1000,
+  });
+  return {
+    ok: true,
+    session,
+    url: typeof result.url === "string" ? result.url : "",
+    instructions:
+      typeof result.instructions === "string" ? result.instructions : "",
+    method: result.method === "code" ? "code" : "auto",
+    opened: result.opened === true,
+  };
 }
 
 async function callback(params, signal) {
   const id = text(params.session);
   const session = sessions.get(id);
-  if (!session || session.completing || session.expires < Date.now()) throw new Error("Provider plugin authorization session is absent, expired, or already completing");
+  if (!session || session.completing || session.expires < Date.now())
+    throw new Error(
+      "Provider plugin authorization session is absent, expired, or already completing",
+    );
   session.completing = true;
   const stop = () => session.controller.abort();
   signal.addEventListener("abort", stop, { once: true });
   try {
     const { context, authorization, controller } = session;
-    const code = authorization.method === "code" ? String(params.code ?? "") : undefined;
-    const result = await inAccount(context, controller.signal, () => authorization.callback(code, { signal: controller.signal }), { cancelled: () => sessions.get(id) !== session });
+    const code =
+      authorization.method === "code" ? String(params.code ?? "") : undefined;
+    const result = await inAccount(
+      context,
+      controller.signal,
+      () => authorization.callback(code, { signal: controller.signal }),
+      { cancelled: () => sessions.get(id) !== session },
+    );
     assertActive(controller.signal);
     if (sessions.get(id) !== session) throw aborted();
-    if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin sign-in failed");
+    if (result?.type !== "success")
+      throw new Error(
+        text(result?.error, 512) || "Provider plugin sign-in failed",
+      );
     const current = authFor(context.provider, context.account);
-    if (hasAuthCredentials(result)) keepAuth(context.provider, context.account, result, { signal: controller.signal });
-    else if (!validAuth(current)) throw new Error("Provider plugin sign-in completed without saving credentials");
+    if (hasAuthCredentials(result))
+      keepAuth(context.provider, context.account, result, {
+        signal: controller.signal,
+      });
+    else if (!validAuth(current))
+      throw new Error(
+        "Provider plugin sign-in completed without saving credentials",
+      );
     return saved(context);
   } finally {
     signal.removeEventListener("abort", stop);
@@ -905,7 +1651,10 @@ async function callback(params, signal) {
 async function cancelSignIn(params) {
   const id = text(params.session);
   const session = sessions.get(id);
-  if (session) { sessions.delete(id); session.controller.abort(); }
+  if (session) {
+    sessions.delete(id);
+    session.controller.abort();
+  }
   return { ok: true, cancelled: true };
 }
 
@@ -914,18 +1663,38 @@ async function apiKey(params, signal) {
   const { method, inputs } = getMethod(context, params, "api");
   const suppliedKey = text(params.key, 4096) || text(inputs.key, 4096);
   if (suppliedKey) inputs.key = suppliedKey;
-  let result = typeof method.authorize === "function"
-    ? await inAccount(context, signal, () => method.authorize(inputs, { signal }))
-    : { type: "success", key: suppliedKey };
-  if (result?.type === "success" && !("key" in result) && !("access" in result) && !("refresh" in result)) {
+  let result =
+    typeof method.authorize === "function"
+      ? await inAccount(context, signal, () =>
+          method.authorize(inputs, { signal }),
+        )
+      : { type: "success", key: suppliedKey };
+  if (
+    result?.type === "success" &&
+    !("key" in result) &&
+    !("access" in result) &&
+    !("refresh" in result)
+  ) {
     const current = authFor(context.provider, context.account);
     if (validAuth(current)) return saved(context);
   }
-  if (result?.type !== "success" && validAuth(authFor(context.provider, context.account))) return saved(context);
-  if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin API key sign-in failed");
-  if (!("key" in result) && !("access" in result) && !("refresh" in result)) result = { ...result, key: suppliedKey };
-  if (hasAuthCredentials(result)) keepAuth(context.provider, context.account, result, { signal });
-  else if (!validAuth(authFor(context.provider, context.account))) throw new Error("Provider plugin API key sign-in completed without saving credentials");
+  if (
+    result?.type !== "success" &&
+    validAuth(authFor(context.provider, context.account))
+  )
+    return saved(context);
+  if (result?.type !== "success")
+    throw new Error(
+      text(result?.error, 512) || "Provider plugin API key sign-in failed",
+    );
+  if (!("key" in result) && !("access" in result) && !("refresh" in result))
+    result = { ...result, key: suppliedKey };
+  if (hasAuthCredentials(result))
+    keepAuth(context.provider, context.account, result, { signal });
+  else if (!validAuth(authFor(context.provider, context.account)))
+    throw new Error(
+      "Provider plugin API key sign-in completed without saving credentials",
+    );
   return saved(context);
 }
 
@@ -936,40 +1705,80 @@ async function importAccounts(params, signal) {
     return saved(context);
   }
   const hook = context.registration.auth.import;
-  if (typeof hook !== "function") throw new Error("Provider plugin has no account import hook");
-  const texts = (Array.isArray(params.texts) ? params.texts : []).filter((value) => typeof value === "string");
-  const result = await inAccount(context, signal, () => hook(texts, { signal }));
+  if (typeof hook !== "function")
+    throw new Error("Provider plugin has no account import hook");
+  const texts = (Array.isArray(params.texts) ? params.texts : []).filter(
+    (value) => typeof value === "string",
+  );
+  const result = await inAccount(context, signal, () =>
+    hook(texts, { signal }),
+  );
   const list = (Array.isArray(result) ? result : [result]).slice(0, 100);
   const accounts = [];
   for (const value of list) {
     assertActive(signal);
-    if (value?.type !== "success") throw new Error(text(value?.error, 512) || "Provider plugin account import failed");
-    const account = list.length === 1 ? context.account : `${context.account}#${randomUUID()}`;
+    if (value?.type !== "success")
+      throw new Error(
+        text(value?.error, 512) || "Provider plugin account import failed",
+      );
+    const account =
+      list.length === 1
+        ? context.account
+        : `${context.account}#${randomUUID()}`;
     keepAuth(context.provider, account, value, { signal });
     accounts.push(account);
   }
-  return { ok: true, provider: context.provider, account: accounts[0], accounts, authenticated: accounts.length > 0 };
+  return {
+    ok: true,
+    provider: context.provider,
+    account: accounts[0],
+    accounts,
+    authenticated: accounts.length > 0,
+  };
 }
 
 async function refresh(context, signal, force = false) {
   const auth = authFor(context.provider, context.account);
   const hook = context.registration.auth.refresh;
-  const lead = Number.isFinite(context.registration.auth.refreshLead) ? Math.max(0, context.registration.auth.refreshLead) : 5 * 60 * 1000;
+  const lead = Number.isFinite(context.registration.auth.refreshLead)
+    ? Math.max(0, context.registration.auth.refreshLead)
+    : 5 * 60 * 1000;
   const expires = Number(auth?.expires ?? auth?.expiresAt);
-  const expiresAt = Number.isFinite(expires) ? (expires < 1e11 ? expires * 1000 : expires) : undefined;
-  if (!auth || typeof hook !== "function" || auth.type !== "oauth" || (!force && (!Number.isFinite(expiresAt) || expiresAt > Date.now() + lead))) return;
-  if (refreshes.has(context.key)) return bounded(refreshes.get(context.key), signal);
+  const expiresAt = Number.isFinite(expires)
+    ? expires < 1e11
+      ? expires * 1000
+      : expires
+    : undefined;
+  if (
+    !auth ||
+    typeof hook !== "function" ||
+    auth.type !== "oauth" ||
+    (!force && (!Number.isFinite(expiresAt) || expiresAt > Date.now() + lead))
+  )
+    return;
+  if (refreshes.has(context.key))
+    return bounded(refreshes.get(context.key), signal);
   const renewal = inAccount(context, signal, async () => {
     const result = await hook(clone(auth), providerData(context.provider));
     assertActive(signal);
     const next = hasAuthCredentials(result)
       ? normalizeAuth(result, auth)
       : authFor(context.provider, context.account);
-    if (!validAuth(next)) throw new Error("Provider plugin did not return refreshed credentials");
-    if (next !== auth) keepAuth(context.provider, context.account, next, { signal, expected: auth, merge: true });
+    if (!validAuth(next))
+      throw new Error("Provider plugin did not return refreshed credentials");
+    if (next !== auth)
+      keepAuth(context.provider, context.account, next, {
+        signal,
+        expected: auth,
+        merge: true,
+      });
   });
   refreshes.set(context.key, renewal);
-  try { await renewal; } finally { if (refreshes.get(context.key) === renewal) refreshes.delete(context.key); }
+  try {
+    await renewal;
+  } finally {
+    if (refreshes.get(context.key) === renewal) refreshes.delete(context.key);
+  }
 }
 
 async function keepAlive(params, signal) {
@@ -978,10 +1787,27 @@ async function keepAlive(params, signal) {
   if (!auth) throw new Error("Provider plugin account is not signed in");
   const hook = context.registration.auth.refresh;
   const expires = Number(auth.expires ?? auth.expiresAt);
-  const expiresAt = Number.isFinite(expires) ? (expires < 1e11 ? expires * 1000 : expires) : undefined;
-  const lead = Number.isFinite(context.registration.auth.refreshLead) ? Math.max(0, context.registration.auth.refreshLead) : 5 * 60 * 1000;
-  const due = typeof hook === "function" && context.registration.auth.keepAlive !== false && Number.isFinite(expiresAt) && Date.now() + lead >= expiresAt;
-  if (!due) return { due: false, renewed: false, waiting: false, gone: false, error: "" };
+  const expiresAt = Number.isFinite(expires)
+    ? expires < 1e11
+      ? expires * 1000
+      : expires
+    : undefined;
+  const lead = Number.isFinite(context.registration.auth.refreshLead)
+    ? Math.max(0, context.registration.auth.refreshLead)
+    : 5 * 60 * 1000;
+  const due =
+    typeof hook === "function" &&
+    context.registration.auth.keepAlive !== false &&
+    Number.isFinite(expiresAt) &&
+    Date.now() + lead >= expiresAt;
+  if (!due)
+    return {
+      due: false,
+      renewed: false,
+      waiting: false,
+      gone: false,
+      error: "",
+    };
   try {
     await refresh(context, signal, true);
     const current = authFor(context.provider, context.account);
@@ -989,7 +1815,13 @@ async function keepAlive(params, signal) {
     return { due: true, renewed, waiting: false, gone: false, error: "" };
   } catch (error) {
     if (signal?.aborted) throw error;
-    return { due: true, renewed: false, waiting: false, gone: false, error: publicError(error) };
+    return {
+      due: true,
+      renewed: false,
+      waiting: false,
+      gone: false,
+      error: publicError(error),
+    };
   }
 }
 
@@ -1000,25 +1832,44 @@ async function optionsFor(context, signal) {
   const cached = loaders.get(context.key);
   if (cached?.fingerprint === fingerprint) return cached.options;
   const loader = context.registration.auth.loader;
-  const options = typeof loader === "function"
-    ? await inAccount(context, signal, () => loader(async () => authFor(context.provider, context.account), providerData(context.provider))) ?? {}
-    : {};
+  const options =
+    typeof loader === "function"
+      ? ((await inAccount(context, signal, () =>
+          loader(
+            async () => authFor(context.provider, context.account),
+            providerData(context.provider),
+          ),
+        )) ?? {})
+      : {};
   assertActive(signal);
   const kept = { ...options };
   if (!kept.apiKey && auth?.type === "api") kept.apiKey = auth.key;
-  loaders.set(context.key, { fingerprint: JSON.stringify(authFor(context.provider, context.account)), options: kept });
+  loaders.set(context.key, {
+    fingerprint: JSON.stringify(authFor(context.provider, context.account)),
+    options: kept,
+  });
   return kept;
 }
 
 function normalizeModels(value, provider) {
   const models = object(value) && object(value.models) ? value.models : value;
-  const entries = Array.isArray(models) ? models.map((model, index) => [String(index), model]) : object(models) ? Object.entries(models) : [];
+  const entries = Array.isArray(models)
+    ? models.map((model, index) => [String(index), model])
+    : object(models)
+      ? Object.entries(models)
+      : [];
   const out = [];
   for (const [key, value] of entries.slice(0, 512)) {
-    const model = typeof value === "string" ? { id: value } : object(value) ? value : {};
+    const model =
+      typeof value === "string" ? { id: value } : object(value) ? value : {};
     const id = text(model.id ?? key);
     if (!id) continue;
-    out.push({ ...clone(model), id, name: text(model.name, 256) || id, ownedBy: provider });
+    out.push({
+      ...clone(model),
+      id,
+      name: text(model.name, 256) || id,
+      ownedBy: provider,
+    });
   }
   return out;
 }
@@ -1029,11 +1880,23 @@ async function models(params, signal) {
   const given = providerData(context.provider);
   const providerHook = context.registration.providerHook?.models;
   const authHook = context.registration.auth.models;
-  const result = typeof providerHook === "function"
-    ? await inAccount(context, signal, () => providerHook(given, { auth: authFor(context.provider, context.account), signal }))
-    : typeof authHook === "function"
-      ? await inAccount(context, signal, () => authHook(async () => authFor(context.provider, context.account), given, { signal }))
-      : given.models;
+  const result =
+    typeof providerHook === "function"
+      ? await inAccount(context, signal, () =>
+          providerHook(given, {
+            auth: authFor(context.provider, context.account),
+            signal,
+          }),
+        )
+      : typeof authHook === "function"
+        ? await inAccount(context, signal, () =>
+            authHook(
+              async () => authFor(context.provider, context.account),
+              given,
+              { signal },
+            ),
+          )
+        : given.models;
   return { models: normalizeModels(result, context.provider) };
 }
 
@@ -1042,44 +1905,168 @@ function timestamp(value) {
     const date = new Date(value < 1e11 ? value * 1000 : value);
     return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
-  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
+  if (typeof value === "string" && Number.isFinite(Date.parse(value)))
+    return new Date(value).toISOString();
   return null;
+}
+
+function normalizeUsageActions(actions) {
+  if (!Array.isArray(actions)) return [];
+  const seen = new Set();
+  const normalized = [];
+  for (const action of actions) {
+    if (!object(action)) continue;
+    const id = text(action.id, 40);
+    const label = text(action.label, 40);
+    if (!/^[a-z0-9_-]{1,40}$/.test(id) || !label || seen.has(id)) continue;
+    seen.add(id);
+    normalized.push({
+      id,
+      label,
+      ...(text(action.confirm, 300)
+        ? { confirm: text(action.confirm, 300) }
+        : {}),
+    });
+    if (normalized.length >= 4) break;
+  }
+  return normalized;
 }
 
 async function usage(params, signal) {
   const context = contextFor(params);
   await refresh(context, signal);
   const hook = context.registration.auth.usage;
-  if (typeof hook !== "function") throw new Error("Provider plugin does not provide usage");
-  const result = await inAccount(context, signal, () => hook(async () => authFor(context.provider, context.account), providerData(context.provider), { signal }));
-  if (!object(result)) throw new Error("Provider plugin returned invalid usage");
-  if (Array.isArray(result.tiers) && typeof result.success === "boolean") return { ...result, tool: context.provider, queriedAt: Date.now() };
+  if (typeof hook !== "function")
+    throw new Error("Provider plugin does not provide usage");
+  const result = await inAccount(context, signal, () =>
+    hook(
+      async () => authFor(context.provider, context.account),
+      providerData(context.provider),
+      { signal },
+    ),
+  );
+  if (!object(result))
+    throw new Error("Provider plugin returned invalid usage");
+  const actions = normalizeUsageActions(result.actions);
+  usageActions.set(context.key, new Set(actions.map((action) => action.id)));
+  if (Array.isArray(result.tiers) && typeof result.success === "boolean")
+    return {
+      ...result,
+      actions,
+      tool: context.provider,
+      queriedAt: Date.now(),
+    };
   const tiers = [];
-  for (const window of (Array.isArray(result.windows) ? result.windows : []).slice(0, 64)) {
+  for (const window of (Array.isArray(result.windows)
+    ? result.windows
+    : []
+  ).slice(0, 64)) {
     // A window without a share is unknown. It must never be displayed as 0%.
     if (!Number.isFinite(window?.used)) continue;
     const name = text(window.name, 64);
     if (!name) continue;
-    tiers.push({ name, utilization: Math.min(100, Math.max(0, window.used)), resetsAt: timestamp(window.resetsAt) ?? (Number.isFinite(window.resetSecs) ? new Date(Date.now() + window.resetSecs * 1000).toISOString() : null), ...(Number.isFinite(window.span) && window.span > 0 ? { paceWindow: { seconds: Math.round(window.span) } } : {}) });
+    tiers.push({
+      name,
+      utilization: Math.min(100, Math.max(0, window.used)),
+      resetsAt:
+        timestamp(window.resetsAt) ??
+        (Number.isFinite(window.resetSecs)
+          ? new Date(Date.now() + window.resetSecs * 1000).toISOString()
+          : null),
+      ...(Number.isFinite(window.span) && window.span > 0
+        ? { paceWindow: { seconds: Math.round(window.span) } }
+        : {}),
+    });
   }
-  return { tool: context.provider, credentialStatus: result.signIn === "expired" ? "expired" : "valid", credentialMessage: result.error ? text(result.error, 512) : null, success: !result.error, tiers, extraUsage: null, planName: text(result.plan, 200) || undefined, error: result.error ? text(result.error, 512) : null, queriedAt: Date.now() };
+  return {
+    tool: context.provider,
+    credentialStatus: result.signIn === "expired" ? "expired" : "valid",
+    credentialMessage: result.error ? text(result.error, 512) : null,
+    success: !result.error,
+    tiers,
+    extraUsage: null,
+    planName: text(result.plan, 200) || undefined,
+    error: result.error ? text(result.error, 512) : null,
+    actions,
+    queriedAt: Date.now(),
+  };
+}
+
+async function providerAction(params, signal) {
+  const context = contextFor(params);
+  const id = text(params.id, 40);
+  const permitted = usageActions.get(context.key);
+  if (!permitted?.has(id))
+    throw new Error(
+      "Plugin action was not offered in this account's latest usage result",
+    );
+  const hook = context.registration.auth.action;
+  if (typeof hook !== "function")
+    throw new Error("Provider plugin does not provide account actions");
+  await refresh(context, signal);
+  const result = await inAccount(context, signal, () =>
+    hook(
+      async () => authFor(context.provider, context.account),
+      providerData(context.provider),
+      { id, signal },
+    ),
+  );
+  const url = typeof result?.url === "string" ? result.url.trim() : "";
+  if (url) {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error("Provider plugin returned an invalid action URL");
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password)
+      throw new Error(
+        "Provider plugin action URL must use HTTPS and contain no credentials",
+      );
+  }
+  return { message: text(result?.message, 300), ...(url ? { url } : {}) };
 }
 
 async function checkin(params, signal) {
   const context = contextFor(params);
-  if (!authFor(context.provider, context.account)) throw new Error("Provider plugin account is not signed in");
+  if (!authFor(context.provider, context.account))
+    throw new Error("Provider plugin account is not signed in");
   await refresh(context, signal);
   const hook = context.registration.auth.checkin;
-  if (typeof hook !== "function") throw new Error("Provider plugin has no checkin hook");
-  const result = await inAccount(context, signal, () => hook(async () => authFor(context.provider, context.account), providerData(context.provider)));
-  const outcomes = new Set(["claimed", "done", "ineligible", "inactive", "captcha", "action_required", "failed"]);
+  if (typeof hook !== "function")
+    throw new Error("Provider plugin has no checkin hook");
+  const result = await inAccount(context, signal, () =>
+    hook(
+      async () => authFor(context.provider, context.account),
+      providerData(context.provider),
+    ),
+  );
+  const outcomes = new Set([
+    "claimed",
+    "done",
+    "ineligible",
+    "inactive",
+    "captcha",
+    "action_required",
+    "failed",
+  ]);
   const outcome = outcomes.has(result?.outcome) ? result.outcome : "failed";
-  const untilNumber = typeof result?.until === "number" ? result.until : typeof result?.until === "string" ? Date.parse(result.until) : NaN;
-  const until = Number.isFinite(untilNumber) && untilNumber > 0 ? new Date(untilNumber).toISOString() : "";
+  const untilNumber =
+    typeof result?.until === "number"
+      ? result.until
+      : typeof result?.until === "string"
+        ? Date.parse(result.until)
+        : NaN;
+  const until =
+    Number.isFinite(untilNumber) && untilNumber > 0
+      ? new Date(untilNumber).toISOString()
+      : "";
   return {
     outcome,
     credit: Number.isFinite(result?.credit) ? Math.max(0, result.credit) : 0,
-    streak: Number.isFinite(result?.streak) ? Math.max(0, Math.round(result.streak)) : 0,
+    streak: Number.isFinite(result?.streak)
+      ? Math.max(0, Math.round(result.streak))
+      : 0,
     message: text(result?.message, 512),
     until,
   };
@@ -1087,7 +2074,9 @@ async function checkin(params, signal) {
 
 function createUpload(id) {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
   return {
     id,
     chunks: [],
@@ -1097,12 +2086,21 @@ function createUpload(id) {
     promise,
     push(encoded) {
       if (this.ended) return;
-      if (typeof encoded !== "string" || encoded.length > Math.ceil(MAX_UPLOAD_CHUNK_BYTES * 4 / 3) + 8 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+      if (
+        typeof encoded !== "string" ||
+        encoded.length > Math.ceil((MAX_UPLOAD_CHUNK_BYTES * 4) / 3) + 8 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+          encoded,
+        )
+      ) {
         this.fail("Provider request body chunk is invalid");
         return;
       }
       const chunk = Buffer.from(encoded, "base64");
-      if (chunk.length > MAX_UPLOAD_CHUNK_BYTES || this.bytes + chunk.length > MAX_UPLOAD_BYTES) {
+      if (
+        chunk.length > MAX_UPLOAD_CHUNK_BYTES ||
+        this.bytes + chunk.length > MAX_UPLOAD_BYTES
+      ) {
         this.fail("Provider request body exceeded its size limit");
         return;
       }
@@ -1123,14 +2121,21 @@ function createUpload(id) {
       this.chunks = [];
       resolve(null);
     },
-    cancel() { this.fail("Provider request body upload was cancelled"); },
+    cancel() {
+      this.fail("Provider request body upload was cancelled");
+    },
   };
 }
 
 async function waitCredit(record) {
   assertActive(record.controller.signal);
   if (record.credit > 0) return;
-  await bounded(new Promise((resolve) => { record.creditWaiter = resolve; }), record.controller.signal);
+  await bounded(
+    new Promise((resolve) => {
+      record.creditWaiter = resolve;
+    }),
+    record.controller.signal,
+  );
   record.creditWaiter = undefined;
   assertActive(record.controller.signal);
 }
@@ -1139,20 +2144,28 @@ function resolveFetchUrl(rawValue, loaderBase, defaultBase) {
   const raw = String(rawValue ?? "");
   // Existing/custom runtime callers may pass a complete URL. Keep it intact.
   if (URL.canParse(raw)) return new URL(raw).href;
-  const baseValue = typeof loaderBase === "string" && loaderBase.trim()
-    ? loaderBase.trim()
-    : typeof defaultBase === "string" ? defaultBase.trim() : "";
-  if (!baseValue || !URL.canParse(baseValue)) throw new Error("Provider plugin fetch URL is relative and no valid baseURL is available");
+  const baseValue =
+    typeof loaderBase === "string" && loaderBase.trim()
+      ? loaderBase.trim()
+      : typeof defaultBase === "string"
+        ? defaultBase.trim()
+        : "";
+  if (!baseValue || !URL.canParse(baseValue))
+    throw new Error(
+      "Provider plugin fetch URL is relative and no valid baseURL is available",
+    );
   const base = new URL(baseValue);
-  if (!["https:", "http:"].includes(base.protocol)) throw new Error("Provider plugin baseURL requires HTTP or HTTPS");
+  if (!["https:", "http:"].includes(base.protocol))
+    throw new Error("Provider plugin baseURL requires HTTP or HTTPS");
   const markerOrigin = "http://cc-switch-plugin-route.invalid";
   const route = new URL(raw, markerOrigin);
-  if (route.origin !== markerOrigin || route.username || route.password) throw new Error("Provider plugin route must be relative");
+  if (route.origin !== markerOrigin || route.username || route.password)
+    throw new Error("Provider plugin route must be relative");
   // URL(path, base) discards a base pathname when path starts with `/`.
   // Join route suffixes explicitly so /v1 on a manifest/loader base remains.
   const prefix = base.pathname.replace(/\/+$/, "");
   const suffix = route.pathname.replace(/^\/+/, "");
-  base.pathname = suffix ? `${prefix}/${suffix}` : (prefix || "/");
+  base.pathname = suffix ? `${prefix}/${suffix}` : prefix || "/";
   if (route.search) base.search = route.search;
   if (route.hash) base.hash = route.hash;
   return base.href;
@@ -1163,7 +2176,8 @@ async function fetchProvider(id, params, record) {
   const signal = record.controller.signal;
   if (params.bodyStream) {
     const upload = record.upload;
-    if (!upload) throw new Error("Provider request body upload was not registered");
+    if (!upload)
+      throw new Error("Provider request body upload was not registered");
     const body = await bounded(upload.promise, signal);
     if (upload.error) throw new Error(upload.error);
     if (!Buffer.isBuffer(body)) throw aborted();
@@ -1175,35 +2189,86 @@ async function fetchProvider(id, params, record) {
     const headers = new Headers(options.headers ?? {});
     const npm = text(params.npm ?? config.npm);
     if (options.apiKey) {
-      if (npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google-vertex/anthropic") headers.set("x-api-key", options.apiKey);
-      else if (npm === "@ai-sdk/google") headers.set("x-goog-api-key", options.apiKey);
+      if (
+        npm === "@ai-sdk/anthropic" ||
+        npm === "@ai-sdk/google-vertex/anthropic"
+      )
+        headers.set("x-api-key", options.apiKey);
+      else if (npm === "@ai-sdk/google")
+        headers.set("x-goog-api-key", options.apiKey);
       else headers.set("authorization", `Bearer ${options.apiKey}`);
     }
-    for (const [key, value] of Object.entries(params.headers ?? {})) headers.set(key, String(value));
+    for (const [key, value] of Object.entries(params.headers ?? {}))
+      headers.set(key, String(value));
     for (const hooks of host.hooks) {
       if (typeof hooks["chat.headers"] !== "function") continue;
       const output = { headers: {} };
-      await hooks["chat.headers"]({ sessionID: text(params.session), agent: "build", model: { id: text(params.model), providerID: context.provider, api: { id: text(params.model), npm } }, provider: { source: "custom", info: config, options } }, output);
-      for (const [key, value] of Object.entries(output.headers ?? {})) headers.set(key, String(value));
+      await hooks["chat.headers"](
+        {
+          sessionID: text(params.session),
+          agent: "build",
+          model: {
+            id: text(params.model),
+            providerID: context.provider,
+            api: { id: text(params.model), npm },
+          },
+          provider: { source: "custom", info: config, options },
+        },
+        output,
+      );
+      for (const [key, value] of Object.entries(output.headers ?? {}))
+        headers.set(key, String(value));
     }
     assertActive(signal);
-    const url = resolveFetchUrl(params.url, options.baseURL, params.defaultBaseURL);
+    const url = resolveFetchUrl(
+      params.url,
+      options.baseURL,
+      params.defaultBaseURL,
+    );
     const parsed = new URL(url);
-    if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("Provider plugin fetch requires HTTP or HTTPS");
+    if (!["https:", "http:"].includes(parsed.protocol))
+      throw new Error("Provider plugin fetch requires HTTP or HTTPS");
     const method = String(params.method ?? "POST").toUpperCase();
-    const body = Buffer.isBuffer(params.bodyBytes) ? params.bodyBytes : params.bodyEncoding === "base64" ? Buffer.from(String(params.body ?? ""), "base64") : params.body === undefined ? undefined : String(params.body);
-    const implementation = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
-    const response = await bounded(implementation(url, { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body }), signal }), signal);
-    if (!response || typeof response.status !== "number" || !response.headers) throw new Error("Provider plugin fetch returned no Response");
+    const body = Buffer.isBuffer(params.bodyBytes)
+      ? params.bodyBytes
+      : params.bodyEncoding === "base64"
+        ? Buffer.from(String(params.body ?? ""), "base64")
+        : params.body === undefined
+          ? undefined
+          : String(params.body);
+    const implementation =
+      typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
+    const response = await bounded(
+      implementation(url, {
+        method,
+        headers,
+        ...(method === "GET" || method === "HEAD" ? {} : { body }),
+        signal,
+      }),
+      signal,
+    );
+    if (!response || typeof response.status !== "number" || !response.headers)
+      throw new Error("Provider plugin fetch returned no Response");
     record.body = response.body;
     const responseHeaders = {};
     let headerBytes = 0;
-    response.headers.forEach((value, key) => { headerBytes += Buffer.byteLength(key) + Buffer.byteLength(value); responseHeaders[key] = value; });
-    if (Object.keys(responseHeaders).length > 256 || headerBytes > 64 * 1024) throw new Error("Provider plugin response headers exceeded their size limit");
+    response.headers.forEach((value, key) => {
+      headerBytes += Buffer.byteLength(key) + Buffer.byteLength(value);
+      responseHeaders[key] = value;
+    });
+    if (Object.keys(responseHeaders).length > 256 || headerBytes > 64 * 1024)
+      throw new Error(
+        "Provider plugin response headers exceeded their size limit",
+      );
     // Node/Bun fetch decodes response bodies before handing them to a plugin.
     delete responseHeaders["content-encoding"];
     delete responseHeaders["content-length"];
-    await send({ id, event: "head", status: response.status, headers: responseHeaders });
+    await send({
+      id,
+      event: "head",
+      status: response.status,
+      headers: responseHeaders,
+    });
     if (!response.body) return;
     const reader = response.body.getReader();
     record.reader = reader;
@@ -1216,10 +2281,15 @@ async function fetchProvider(id, params, record) {
         if (part.done) break;
         const bytes = Buffer.from(part.value);
         total += bytes.length;
-        if (total > MAX_RESPONSE_BYTES) throw new Error("Provider plugin response exceeded its size limit");
-        for (let offset = 0; offset < bytes.length;) {
+        if (total > MAX_RESPONSE_BYTES)
+          throw new Error("Provider plugin response exceeded its size limit");
+        for (let offset = 0; offset < bytes.length; ) {
           await waitCredit(record);
-          const count = Math.min(CHUNK_BYTES, record.credit, bytes.length - offset);
+          const count = Math.min(
+            CHUNK_BYTES,
+            record.credit,
+            bytes.length - offset,
+          );
           record.credit -= count;
           const chunk = bytes.subarray(offset, offset + count);
           offset += count;
@@ -1243,15 +2313,43 @@ const handlers = {
   "plugin.search.execute": pluginSearchExecute,
   "plugin.search.read": pluginSearchRead,
   "plugin.gateway.onRequest": magpieGatewayOnRequest,
+  "plugin.gateway.onResponse": (params, signal) =>
+    magpieGatewayHook(params, signal, "onResponse"),
+  "plugin.gateway.onSignIn": (params, signal) =>
+    magpieGatewayHook(params, signal, "onSignIn"),
+  "plugin.gateway.onProvider": (params, signal) =>
+    magpieGatewayHook(params, signal, "onProvider"),
+  "plugin.gateway.onAccount": (params, signal) =>
+    magpieGatewayHook(params, signal, "onAccount"),
+  "plugin.gateway.onEvent": (params, signal) =>
+    magpieGatewayHook(params, signal, "onEvent"),
+  "plugin.gateway.finish": finishGatewayRun,
+  "plugin.gateway.strategies.list": magpieStrategyList,
+  "plugin.gateway.strategy.order": magpieStrategyOrder,
+  "plugin.gateway.usage": magpieUsage,
   "plugin.tools.list": async () => ({ tools: pluginToolList() }),
   "plugin.tools.call": callPluginTool,
+  "provider.action": providerAction,
   "provider.authorize": authorize,
   "provider.callback": callback,
   "provider.cancel": cancelSignIn,
   "provider.apiKey": apiKey,
   "provider.import": importAccounts,
-  "provider.logout": async (params) => { const context = contextFor(params); removeAuth(context.provider, context.account); return { ok: true, provider: context.provider, account: context.account, authenticated: false }; },
-  "provider.refresh": async (params, signal) => { const context = contextFor(params); await refresh(context, signal, true); return saved(context); },
+  "provider.logout": async (params) => {
+    const context = contextFor(params);
+    removeAuth(context.provider, context.account);
+    return {
+      ok: true,
+      provider: context.provider,
+      account: context.account,
+      authenticated: false,
+    };
+  },
+  "provider.refresh": async (params, signal) => {
+    const context = contextFor(params);
+    await refresh(context, signal, true);
+    return saved(context);
+  },
   "provider.keepAlive": keepAlive,
   "provider.checkin": checkin,
   "provider.models": models,
@@ -1270,8 +2368,12 @@ function abortRequest(id) {
 }
 
 function handle(message) {
-  if (!object(message)) throw new Error("Provider plugin RPC frame must be an object");
-  if (message.method === "abort") { abortRequest(message.params?.id); return; }
+  if (!object(message))
+    throw new Error("Provider plugin RPC frame must be an object");
+  if (message.method === "abort") {
+    abortRequest(message.params?.id);
+    return;
+  }
   if (message.method === "body") {
     const id = message.params?.id;
     const record = requests.get(id);
@@ -1302,14 +2404,30 @@ function handle(message) {
     return;
   }
   const id = message.id;
-  if (!Number.isSafeInteger(id) || id < 0) throw new Error("Provider plugin RPC request id is invalid");
-  if (requests.has(id)) { void send({ id, error: { message: "Provider plugin RPC request id is already in use" } }); return; }
-  if (requests.size >= MAX_CALLS) { void send({ id, error: { message: "Provider plugin has too many in-flight calls" } }); return; }
+  if (!Number.isSafeInteger(id) || id < 0)
+    throw new Error("Provider plugin RPC request id is invalid");
+  if (requests.has(id)) {
+    void send({
+      id,
+      error: { message: "Provider plugin RPC request id is already in use" },
+    });
+    return;
+  }
+  if (requests.size >= MAX_CALLS) {
+    void send({
+      id,
+      error: { message: "Provider plugin has too many in-flight calls" },
+    });
+    return;
+  }
   const params = object(message.params) ? message.params : {};
   let upload;
   if (message.method === "provider.fetch" && params.bodyStream) {
     if (params.bodyStream.id !== id || uploads.has(id)) {
-      void send({ id, error: { message: "Provider request body stream id is invalid" } });
+      void send({
+        id,
+        error: { message: "Provider request body stream id is invalid" },
+      });
       return;
     }
     upload = createUpload(id);
@@ -1321,19 +2439,25 @@ function handle(message) {
     try {
       if (message.method !== "provider.init") {
         if (initPromise) await bounded(initPromise, record.controller.signal);
-        if (!initialized) throw new Error("Provider plugin host has not been initialized");
+        if (!initialized)
+          throw new Error("Provider plugin host has not been initialized");
       }
       let result;
-      if (message.method === "provider.fetch") await fetchProvider(id, params, record);
+      if (message.method === "provider.fetch")
+        await fetchProvider(id, params, record);
       else {
         const handler = handlers[message.method];
-        if (!handler) throw new Error("Provider plugin RPC method is not supported");
+        if (!handler)
+          throw new Error("Provider plugin RPC method is not supported");
         result = await handler(params, record.controller.signal);
       }
       assertActive(record.controller.signal);
       await send({ id, result: result ?? null });
     } catch (error) {
-      await send({ id, error: { message: publicError(error, message.params) } }).catch(() => {});
+      await send({
+        id,
+        error: { message: publicError(error, message.params) },
+      }).catch(() => {});
     } finally {
       requests.delete(id);
       uploads.delete(id);
@@ -1351,7 +2475,10 @@ function close() {
 
 const expiryTimer = setInterval(() => {
   for (const [id, session] of sessions) {
-    if (session.expires < Date.now()) { sessions.delete(id); session.controller.abort(); }
+    if (session.expires < Date.now()) {
+      sessions.delete(id);
+      session.controller.abort();
+    }
   }
 }, 30_000);
 expiryTimer.unref();
@@ -1360,17 +2487,38 @@ process.stdin.on("data", (chunk) => {
   inputBuffer = Buffer.concat([inputBuffer, chunk]);
   let newline;
   while ((newline = inputBuffer.indexOf(10)) !== -1) {
-    if (newline + 1 > MAX_FRAME) { close(); process.exitCode = 1; process.stdin.destroy(); return; }
+    if (newline + 1 > MAX_FRAME) {
+      close();
+      process.exitCode = 1;
+      process.stdin.destroy();
+      return;
+    }
     const line = inputBuffer.subarray(0, newline).toString("utf8");
     inputBuffer = inputBuffer.subarray(newline + 1);
     if (!line.trim()) continue;
-    try { handle(JSON.parse(line)); }
-    catch { close(); process.exitCode = 1; process.stdin.destroy(); return; }
+    try {
+      handle(JSON.parse(line));
+    } catch {
+      close();
+      process.exitCode = 1;
+      process.stdin.destroy();
+      return;
+    }
   }
-  if (inputBuffer.length > MAX_FRAME) { close(); process.exitCode = 1; process.stdin.destroy(); }
+  if (inputBuffer.length > MAX_FRAME) {
+    close();
+    process.exitCode = 1;
+    process.stdin.destroy();
+  }
 });
 process.stdin.on("end", close);
 process.stdin.on("error", close);
 process.stdout.on("error", close);
-process.on("SIGTERM", () => { close(); process.exit(0); });
-process.on("SIGINT", () => { close(); process.exit(0); });
+process.on("SIGTERM", () => {
+  close();
+  process.exit(0);
+});
+process.on("SIGINT", () => {
+  close();
+  process.exit(0);
+});

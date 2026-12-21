@@ -273,6 +273,12 @@ fn model_id_of(item: &Value) -> Option<String> {
 /// Apply explicitly granted Magpie `magpie.hooks.onRequest` hooks before
 /// request routing. Hook failures fail open, matching Magpie's advisory hook
 /// behavior. Only an explicit `ctx.reject` result blocks the request.
+#[derive(Default)]
+struct MagpieGatewayRequestResult {
+    body_changed: bool,
+    runs: Vec<super::handler_context::MagpieGatewayRun>,
+}
+
 async fn apply_magpie_gateway_request_hooks(
     state: &ProxyState,
     app_type: &AppType,
@@ -281,9 +287,9 @@ async fn apply_magpie_gateway_request_hooks(
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,
     body: &mut Value,
-) -> Result<bool, ProxyError> {
+) -> Result<MagpieGatewayRequestResult, ProxyError> {
     if !body.is_object() {
-        return Ok(false);
+        return Ok(MagpieGatewayRequestResult::default());
     }
     let registry = match state.db.get_provider_plugin_registry() {
         Ok(registry) => registry,
@@ -291,7 +297,7 @@ async fn apply_magpie_gateway_request_hooks(
             log::warn!(
                 "[Magpie hooks] Could not read plugin registry, passing request through: {error}"
             );
-            return Ok(false);
+            return Ok(MagpieGatewayRequestResult::default());
         }
     };
     let plugins = registry
@@ -313,7 +319,7 @@ async fn apply_magpie_gateway_request_hooks(
         })
         .collect::<Vec<_>>();
     if plugins.is_empty() {
-        return Ok(false);
+        return Ok(MagpieGatewayRequestResult::default());
     }
     let body_size = serde_json::to_vec(body)
         .map_err(|error| {
@@ -322,7 +328,7 @@ async fn apply_magpie_gateway_request_hooks(
         .len();
     if body_size > 4 * 1024 * 1024 {
         log::warn!("[Magpie hooks] Request body exceeds 4 MiB; gateway hooks were skipped");
-        return Ok(false);
+        return Ok(MagpieGatewayRequestResult::default());
     }
     let model = body
         .get("model")
@@ -394,7 +400,8 @@ async fn apply_magpie_gateway_request_hooks(
         },
         "key": key,
     });
-    let mut changed = false;
+    let request_id = uuid::Uuid::new_v4().simple().to_string();
+    let mut request_result = MagpieGatewayRequestResult::default();
     for (plugin_id, plugin) in plugins {
         let host = match crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
             .host_for(&plugin_id, &plugin)
@@ -408,7 +415,7 @@ async fn apply_magpie_gateway_request_hooks(
                 continue;
             }
         };
-        let input = serde_json::json!({"body":body,"context":context});
+        let input = serde_json::json!({"body":body,"context":context,"requestId":request_id});
         let output = match tokio::time::timeout(
             std::time::Duration::from_secs(2),
             host.call("plugin.gateway.onRequest", input),
@@ -442,6 +449,19 @@ async fn apply_magpie_gateway_request_hooks(
                 body: Some(serde_json::json!({"error":{"message":message,"type":"magpie_gateway_hook_rejection"}}).to_string()),
             });
         }
+        if output
+            .get("requestId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id == request_id)
+        {
+            request_result
+                .runs
+                .push(super::handler_context::MagpieGatewayRun::new(
+                    plugin_id.clone(),
+                    request_id.clone(),
+                    host.clone(),
+                ));
+        }
         let Some(next) = output.get("body").filter(|value| value.is_object()) else {
             log::warn!("[Magpie hooks] {plugin_id} returned an invalid body; ignoring its result");
             continue;
@@ -457,10 +477,10 @@ async fn apply_magpie_gateway_request_hooks(
             log::warn!("[Magpie hooks] {plugin_id} output exceeds 4 MiB; ignoring its result");
             continue;
         }
-        changed |= next != body;
+        request_result.body_changed |= next != body;
         *body = next.clone();
     }
-    Ok(changed)
+    Ok(request_result)
 }
 
 // ============================================================================
@@ -664,7 +684,7 @@ async fn handle_messages_for_app(
     let mut body_bytes = read_request_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
-    if apply_magpie_gateway_request_hooks(
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
         &state,
         &app_type,
         &method,
@@ -675,8 +695,8 @@ async fn handle_messages_for_app(
         &extensions,
         &mut body,
     )
-    .await?
-    {
+    .await?;
+    if gateway_hooks.body_changed {
         body_bytes = serde_json::to_vec(&body)
             .map_err(|error| {
                 ProxyError::InvalidRequest(format!(
@@ -702,6 +722,7 @@ async fn handle_messages_for_app(
         uri.path().ends_with("/messages"),
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
 
     ctx.track_route(&extensions, &headers, &body);
     let raw_endpoint = uri
@@ -1734,7 +1755,7 @@ pub async fn handle_chat_completions(
     let mut body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
-    if apply_magpie_gateway_request_hooks(
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
         &state,
         &AppType::Codex,
         &method,
@@ -1745,8 +1766,8 @@ pub async fn handle_chat_completions(
         &extensions,
         &mut body,
     )
-    .await?
-    {
+    .await?;
+    if gateway_hooks.body_changed {
         body_bytes = serde_json::to_vec(&body)
             .map_err(|error| {
                 ProxyError::InvalidRequest(format!(
@@ -1771,6 +1792,7 @@ pub async fn handle_chat_completions(
         extensions.get::<crate::proxy::gateway_auth::AuthedKey>(),
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, "/chat/completions");
 
@@ -1899,7 +1921,7 @@ async fn handle_responses_for_app(
     let mut body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
-    if apply_magpie_gateway_request_hooks(
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
         &state,
         &app_type,
         &method,
@@ -1910,8 +1932,8 @@ async fn handle_responses_for_app(
         &extensions,
         &mut body,
     )
-    .await?
-    {
+    .await?;
+    if gateway_hooks.body_changed {
         body_bytes = serde_json::to_vec(&body)
             .map_err(|error| {
                 ProxyError::InvalidRequest(format!(
@@ -1940,6 +1962,7 @@ async fn handle_responses_for_app(
         responses_endpoint == ResponsesEndpoint::Responses && !compaction_request,
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, responses_endpoint.path());
 
@@ -2222,9 +2245,31 @@ async fn handle_codex_standalone_passthrough(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
+    let mut body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
     let mut body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
+        &state,
+        &AppType::Codex,
+        &method,
+        uri.path_and_query()
+            .map(|value| value.as_str())
+            .unwrap_or(uri.path()),
+        &headers,
+        &extensions,
+        &mut body,
+    )
+    .await?;
+    if gateway_hooks.body_changed {
+        body_bytes = serde_json::to_vec(&body)
+            .map_err(|error| {
+                ProxyError::InvalidRequest(format!(
+                    "Could not encode gateway-hook request: {error}"
+                ))
+            })?
+            .into();
+    }
 
     let stack = if canonical_endpoint == "/alpha/search" {
         match resolve_stack_target(&state, &AppType::Codex, &mut body) {
@@ -2247,6 +2292,7 @@ async fn handle_codex_standalone_passthrough(
         false,
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
     ctx.track_route(&extensions, &headers, &body);
     let endpoint = endpoint_with_query(&uri, canonical_endpoint);
 
@@ -3957,7 +4003,7 @@ pub async fn handle_gemini(
     let method = parts.method.clone();
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
+    let mut body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let mut body: Value = if body_bytes.is_empty() {
@@ -3970,7 +4016,7 @@ pub async fn handle_gemini(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or(uri.path());
-    if apply_magpie_gateway_request_hooks(
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
         &state,
         &AppType::Gemini,
         &method,
@@ -3979,9 +4025,8 @@ pub async fn handle_gemini(
         &extensions,
         &mut body,
     )
-    .await?
-        && !body.is_null()
-    {
+    .await?;
+    if gateway_hooks.body_changed && !body.is_null() {
         body_bytes = serde_json::to_vec(&body)
             .map_err(|error| {
                 ProxyError::InvalidRequest(format!(
@@ -4000,6 +4045,7 @@ pub async fn handle_gemini(
         extensions.get::<crate::proxy::gateway_auth::AuthedKey>(),
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
     if uri.path().ends_with(":generateContent") || uri.path().ends_with(":streamGenerateContent") {
         ctx.track_route(&extensions, &headers, &body);
     }
@@ -4088,7 +4134,7 @@ pub async fn handle_agy(
         .path_and_query()
         .map(|value| value.as_str())
         .unwrap_or(uri.path());
-    if apply_magpie_gateway_request_hooks(
+    let gateway_hooks = apply_magpie_gateway_request_hooks(
         &state,
         &AppType::Agy,
         &method,
@@ -4097,9 +4143,8 @@ pub async fn handle_agy(
         &extensions,
         &mut body,
     )
-    .await?
-        && !body.is_null()
-    {
+    .await?;
+    if gateway_hooks.body_changed && !body.is_null() {
         body_bytes = serde_json::to_vec(&body)
             .map_err(|error| {
                 ProxyError::InvalidRequest(format!(
@@ -4171,6 +4216,7 @@ pub async fn handle_agy(
         user_chat,
     )
     .await?;
+    ctx.magpie_gateway_runs = gateway_hooks.runs;
     if user_chat {
         ctx.track_route(&extensions, &headers, &body);
     }

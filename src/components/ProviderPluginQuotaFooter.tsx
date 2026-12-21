@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AppId } from "@/lib/api";
@@ -13,6 +13,15 @@ import { useQuotaPolicy } from "@/lib/query/quotaPolicy";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
 import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
+import { providerPluginsApi } from "@/lib/api/providerPlugins";
+import { settingsApi } from "@/lib/api/settings";
+import { toast } from "@/lib/toast";
+
+interface PluginQuotaAction {
+  id: string;
+  label: string;
+  confirm?: string;
+}
 
 export const providerPluginQuotaKey = (
   appId: AppId,
@@ -65,6 +74,7 @@ export default function ProviderPluginQuotaFooter({
   autoQueryInterval = 0,
 }: ProviderPluginQuotaFooterProps) {
   const display = useQuotaDisplay();
+  const [actionBusy, setActionBusy] = useState(false);
   const policy = useQuotaPolicy();
   const queryClient = useQueryClient();
   const pluginId = provider.meta?.gatewayPluginId?.trim() ?? "";
@@ -154,15 +164,60 @@ export default function ProviderPluginQuotaFooter({
           queriedAt: null,
         }
       : undefined);
+  const rawQuota = result.data ?? snapshot;
+  const actions = Array.isArray(
+    (rawQuota as (SubscriptionQuota & { actions?: unknown[] }) | undefined)
+      ?.actions,
+  )
+    ? ((rawQuota as SubscriptionQuota & { actions: PluginQuotaAction[] })
+        .actions ?? [])
+    : [];
+  const runAction = async (action: PluginQuotaAction) => {
+    if (actionBusy || (action.confirm && !window.confirm(action.confirm)))
+      return;
+    setActionBusy(true);
+    try {
+      const result = await providerPluginsApi.runAccountAction(
+        appId,
+        provider.id,
+        pluginId,
+        action.id,
+      );
+      if (result.message) toast.success(result.message);
+      if (result.url) await settingsApi.openExternal(result.url);
+      await query.refetch();
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   return (
-    <SubscriptionQuotaView
-      quota={quota}
-      loading={query.isFetching}
-      refetch={query.refetch}
-      idle={quota === undefined}
-      inline={inline}
-      display={display}
-    />
+    <div className="space-y-2">
+      <SubscriptionQuotaView
+        quota={quota}
+        loading={query.isFetching}
+        refetch={query.refetch}
+        idle={quota === undefined}
+        inline={inline}
+        display={display}
+      />
+      {actions.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {actions.slice(0, 4).map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              className="rounded-control border border-border px-2 py-1 text-caption text-fg-2 hover:bg-surface-raised disabled:opacity-50"
+              disabled={actionBusy || !provider.id}
+              onClick={() => void runAction(action)}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

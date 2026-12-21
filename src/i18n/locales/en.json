@@ -646,7 +646,14 @@
         "filterToolResults": "Also filter tool results",
         "filterToolResultsDescription": "Tool results such as file contents and command output are replaced too. The model then sees only placeholders: Edit / apply_patch can fail because they no longer match the original text, and a full-file rewrite can write placeholders into your real files. Turn this on only if you accept that.",
         "restoreReversible": "Restore this session's masked values in replies",
-        "restoreReversibleDescription": "The upstream still receives random placeholders. CC Switch keeps a bounded app/session mapping in memory and restores only placeholders it generated in user-visible replies and tool arguments. Mappings expire after 30 minutes, are never written to disk or logs, and requests fail closed if capacity is exceeded. Routing/Aggregation mode only."
+        "restoreReversibleDescription": "The upstream still receives random placeholders. CC Switch keeps a bounded app/session mapping in memory and restores only placeholders it generated in user-visible replies and tool arguments. Mappings expire after 30 minutes, are never written to disk or logs, and requests fail closed if capacity is exceeded. Routing/Aggregation mode only.",
+        "magpieRulePlugin": "Magpie privacy rule pack",
+        "magpieRuleNone": "None",
+        "magpieRuleUnavailable": "The selected privacy rule pack is unavailable. Requests will fail closed until a permitted package is prepared.",
+        "magpieRuleDiscover": "Prepare and inspect selected rule pack",
+        "magpieRuleDiscovering": "Preparing rule pack…",
+        "magpieRuleDiscoverHint": "Discovery may install the already approved package and run its package-manager scripts. No helper runs until requests explicitly use this selected pack.",
+        "magpieRuleMissing": "The selected package does not declare a privacyRules pack."
       },
       "optimizer": {
         "title": "Bedrock Request Optimizer",
@@ -1408,7 +1415,16 @@
       "serviceEnabled": "Search MCP enabled",
       "serviceUnavailable": "Search MCP enabled; proxy stopped",
       "pendingEnabled": "The enable setting has unsaved changes. Save to apply.",
-      "proxyStatusUnknown": "Shared local proxy status awaiting refresh"
+      "proxyStatusUnknown": "Shared local proxy status awaiting refresh",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only"
     }
   },
   "apps": {
@@ -6915,6 +6931,30 @@
     "saveProviderSelectionFirst": "Save the selected Provider before account actions.",
     "rollbackPermissionReview": "This rollback requests these permissions. Review and approve them to continue.",
     "discover": "Read plugin Providers and login methods",
+    "magpieDiscover": "Discover Magpie extensions",
+    "magpieExtensionsTitle": "Magpie extension discovery",
+    "magpieDiscoveryOnly": "This confirms manifest declarations and package resources. Approved Agent packages can use the separate JSON-only connector. Page and panel files have an isolated visual preview, without Magpie APIs or service access. Menu actions are listed but not wired into provider or agent menus. Privacy helpers are not connected to request masking yet. If process execution was already approved, discovery may prepare the package with npm/Bun, which can run package-manager scripts.",
+    "magpieResourceNoTitle": "No title declared",
+    "magpieReplaces": "replaces the {{page}} page",
+    "magpieServicePort": "local service port {{port}}",
+    "magpieExternalLauncher": "PATH or external launcher",
+    "magpieDefaultOn": "on by default",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "Page",
+      "panel": "Panel",
+      "action": "Menu action",
+      "privacyModels": "Privacy model launcher",
+      "privacyRules": "Privacy rule pack"
+    },
+    "magpieStatus": {
+      "discovered": "Extension declarations found",
+      "noMagpieExtensions": "No Magpie extension declarations in this package",
+      "noPackage": "This plugin has no JavaScript package",
+      "notPrepared": "The package is not prepared or could not be located safely",
+      "permissionRequired": "Approve plugin process execution first",
+      "invalidManifest": "The manifest is invalid or a resource path failed validation"
+    },
     "runtimeProvider": "Provider in plugin",
     "runtimeOptions": "Provider options",
     "runtimeOptionFiltersModels": "This option filters the models shown by the plugin.",
@@ -6949,6 +6989,9 @@
     "result": "Plugin call result",
     "accountCount": "{{count}} authorized accounts",
     "accountObjectRequired": "Account settings must be a JSON object",
-    "settingsObjectRequired": "Plugin settings must be a JSON object"
+    "settingsObjectRequired": "Plugin settings must be a JSON object",
+    "magpieActionContext": "This plugin action receives only the selected Provider ID and name.",
+    "providerCapabilityPermission": "Include Provider login/model/quota hooks. Disable this for packages that only contain Agent, Page, Tools, Search, middleware or privacy extensions.",
+    "magpieExtensionsPermission": "Discover Magpie Agent, Page, panel/action and privacy declarations in this package. This does not grant a runtime bridge to every declaration."
   }
 }

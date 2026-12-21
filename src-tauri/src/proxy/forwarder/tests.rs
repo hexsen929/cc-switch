@@ -773,14 +773,16 @@ fn codex_failover_model_mapping_skips_standalone_endpoints() {
 /// Copilot 清洗会把孤儿 tool_result 降级成用户文本。按 forward() 用的同一组函数、同一顺序：
 /// 客户端那一遍（子开关关闭，工具结果保留）→ 清洗 / 合并并再过滤 → 确定性请求 ID
 /// （对已过滤正文算 SHA-256）。只差在被遮盖口令上的两个请求，ID 相同，正文里也没有口令。
-#[test]
-fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
+#[tokio::test]
+async fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
     let fwd = test_forwarder(Duration::ZERO, Duration::ZERO).privacy_filter(PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
         restore_reversible: false,
+        magpie_rule_plugin_id: String::new(),
+        magpie_rule_categories: Default::default(),
     });
-    let id = |password: &str| {
+    async fn id(fwd: &RequestForwarder, password: &str) -> String {
         let mut body = json!({
             "metadata": { "session_id": "known-session" },
             "messages": [
@@ -792,16 +794,18 @@ fn copilot_orphan_tool_results_are_redacted_before_the_request_id() {
             ]
         });
         fwd.apply_privacy_filter(&AppType::Claude, &mut body, "client")
+            .await
             .unwrap();
         // 子开关关闭：客户端那一遍不碰工具结果
         assert!(body.to_string().contains(password), "{body}");
         let body = fwd
             .copilot_rewrite_tool_results(&AppType::Claude, body)
+            .await
             .unwrap();
         assert!(!body.to_string().contains(password), "{body}");
         super::super::copilot_optimizer::deterministic_request_id(&body, "known-session")
-    };
-    assert_eq!(id("4937"), id("4938"));
+    }
+    assert_eq!(id(&fwd, "4937").await, id(&fwd, "4938").await);
 }
 
 #[tokio::test]
@@ -3744,6 +3748,8 @@ mod codex_stack {
             enabled: true,
             filter_tool_results,
             restore_reversible: false,
+            magpie_rule_plugin_id: String::new(),
+            magpie_rule_categories: Default::default(),
         };
         for api_format in ["openai_responses", "openai_chat", "anthropic"] {
             // 总开关打开、子开关关闭：只剩工具结果里的原文
@@ -3830,6 +3836,8 @@ mod codex_stack {
                     enabled: true,
                     filter_tool_results: false,
                     restore_reversible: false,
+                    magpie_rule_plugin_id: String::new(),
+                    magpie_rule_categories: Default::default(),
                 }),
                 &upstream,
                 provider,
@@ -5661,6 +5669,8 @@ mod bookkeeping {
             enabled: true,
             filter_tool_results: false,
             restore_reversible: false,
+            magpie_rule_plugin_id: String::new(),
+            magpie_rule_categories: Default::default(),
         });
 
         let result = send(
@@ -6266,6 +6276,8 @@ mod bookkeeping {
             enabled: true,
             filter_tool_results: false,
             restore_reversible: false,
+            magpie_rule_plugin_id: String::new(),
+            magpie_rule_categories: Default::default(),
         });
         let body = json!({
             "model": "claude-sonnet-4-5",

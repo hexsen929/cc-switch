@@ -10,6 +10,7 @@ import {
   type ProviderPluginRegistry,
   type ProviderPluginRuntimeInfo,
   type ProviderPluginRuntimeOption,
+  type ProviderPluginMagpieExtensionsDiscovery,
 } from "@/lib/api/providerPlugins";
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
@@ -22,6 +23,7 @@ import { PROXY_APP_IDS } from "@/config/appConfig";
 import { SubscriptionQuotaView } from "@/components/SubscriptionQuotaFooter";
 import { useQuotaDisplay } from "@/components/quota/useQuotaDisplay";
 import type { SubscriptionQuota } from "@/types/subscription";
+import { MagpiePackageViewer } from "@/components/proxy/MagpiePackageViewer";
 
 const PROVIDER_PLUGIN_APPS: AppId[] = [
   "claude",
@@ -161,6 +163,9 @@ export function ProviderPluginsPanel() {
   const [packageBaseUrl, setPackageBaseUrl] = useState(
     "https://api.anthropic.com/v1",
   );
+  const [providerHooksApproved, setProviderHooksApproved] = useState(true);
+  const [magpieExtensionsApproved, setMagpieExtensionsApproved] =
+    useState(true);
   const [bundleText, setBundleText] = useState("");
   const [approved, setApproved] = useState(false);
   const [gatewayHooksApproved, setGatewayHooksApproved] = useState(false);
@@ -172,6 +177,8 @@ export function ProviderPluginsPanel() {
   const [pluginSettings, setPluginSettings] = useState("{}");
   const [runtimeInfo, setRuntimeInfo] =
     useState<ProviderPluginRuntimeInfo | null>(null);
+  const [magpieDiscovery, setMagpieDiscovery] =
+    useState<ProviderPluginMagpieExtensionsDiscovery | null>(null);
   const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runtimeAccountId, setRuntimeAccountId] = useState("");
   const [runtimeOptionValues, setRuntimeOptionValues] = useState<
@@ -217,19 +224,33 @@ export function ProviderPluginsPanel() {
     if (!packageSource.trim()) return null;
     const sourceVersion = pinnedNpmVersion(packageSource);
     if (!isLocalPackageSource(packageSource) && !sourceVersion) return null;
-    let baseUrl: URL;
-    try {
-      baseUrl = new URL(packageBaseUrl);
-    } catch {
-      return null;
+    let baseUrl: URL | undefined;
+    if (providerHooksApproved || gatewayHooksApproved || searchApproved) {
+      try {
+        baseUrl = new URL(packageBaseUrl);
+      } catch {
+        return null;
+      }
     }
+    const capabilities: ProviderPluginCapability[] = [
+      ...(providerHooksApproved
+        ? (["login", "models", "transport", "quota"] as const)
+        : []),
+      ...(magpieExtensionsApproved
+        ? (["agent", "page", "privacy"] as const)
+        : []),
+      ...(pluginToolsApproved ? (["tools"] as const) : []),
+      ...(gatewayHooksApproved ? (["gatewayHooks"] as const) : []),
+      ...(searchApproved ? (["search"] as const) : []),
+    ];
+    if (capabilities.length === 0) return null;
     return {
       manifest: {
         id: packageId.trim() || packageSlug(packageSource),
         name: packageName.trim() || packageSlug(packageSource),
         version: sourceVersion ?? packageVersion.trim(),
         api: "^1.0",
-        baseUrl: baseUrl.toString(),
+        ...(baseUrl ? { baseUrl: baseUrl.toString() } : {}),
         runtime: {
           package: {
             source: packageSource.trim(),
@@ -239,27 +260,21 @@ export function ProviderPluginsPanel() {
               : {}),
           },
         },
-        capabilities: [
-          "login",
-          "models",
-          "transport",
-          "quota",
-          ...(pluginToolsApproved ? (["tools"] as const) : []),
-          ...(gatewayHooksApproved ? (["gatewayHooks"] as const) : []),
-          ...(searchApproved ? (["search"] as const) : []),
-        ],
+        capabilities,
         permissions: {
           processExecution: true,
-          requestDataAccess: true,
+          requestDataAccess: providerHooksApproved,
           gatewayHooks: gatewayHooksApproved,
           search: searchApproved,
           networkOrigins: [
-            baseUrl.origin,
+            ...(baseUrl ? [baseUrl.origin] : []),
             ...(!isLocalPackageSource(packageSource)
               ? ["https://registry.npmjs.org"]
               : []),
           ],
-          secretScopes: ["pluginAccounts", "pluginSettings"],
+          secretScopes: providerHooksApproved
+            ? ["pluginAccounts", "pluginSettings"]
+            : [],
         },
       },
       hooks: {},
@@ -274,6 +289,8 @@ export function ProviderPluginsPanel() {
     packageRuntime,
     packageProvider,
     pluginToolsApproved,
+    providerHooksApproved,
+    magpieExtensionsApproved,
     gatewayHooksApproved,
     searchApproved,
     packageBaseUrl,
@@ -297,7 +314,12 @@ export function ProviderPluginsPanel() {
       : declaredCapabilities;
   const manualCapabilities = selectedPlugin?.bundle.manifest.runtime?.package
     ? availableCapabilities.filter(
-        (item) => item !== "transport" && item !== "tools",
+        (item) =>
+          item !== "transport" &&
+          item !== "tools" &&
+          item !== "agent" &&
+          item !== "page" &&
+          item !== "privacy",
       )
     : availableCapabilities;
   const activeCapability = manualCapabilities.includes(capability)
@@ -413,6 +435,7 @@ export function ProviderPluginsPanel() {
     setRuntimeInfo(null);
     setRuntimeProviderId("");
     setRuntimeAccountId("");
+    setMagpieDiscovery(null);
   }, [pluginId]);
   useEffect(() => {
     if (!runtimeInfo?.providers.length) return;
@@ -504,6 +527,19 @@ export function ProviderPluginsPanel() {
       setPackageRuntime(pkg.runtime);
       setPackageProvider(pkg.providerId ?? "");
       setPackageBaseUrl(manifest.baseUrl ?? "https://api.anthropic.com/v1");
+      setProviderHooksApproved(
+        ["login", "models", "transport", "quota"].some((capability) =>
+          manifest.capabilities.includes(capability as Capability),
+        ),
+      );
+      setMagpieExtensionsApproved(
+        ["agent", "page", "privacy"].some((capability) =>
+          manifest.capabilities.includes(capability as Capability),
+        ),
+      );
+      setPluginToolsApproved(manifest.capabilities.includes("tools"));
+      setGatewayHooksApproved(manifest.capabilities.includes("gatewayHooks"));
+      setSearchApproved(manifest.capabilities.includes("search"));
     } else {
       setInstallMode("json");
       setBundleText(
@@ -538,6 +574,21 @@ export function ProviderPluginsPanel() {
       toast.error(String(error));
     } finally {
       setBusy(false);
+    }
+  };
+  const discoverMagpieExtensions = async () => {
+    if (!pluginId || operationBusy) return;
+    const generation = selectionGeneration.current;
+    setBusy(true);
+    try {
+      const report =
+        await providerPluginsApi.discoverMagpieExtensions(pluginId);
+      if (generation !== selectionGeneration.current) return;
+      setMagpieDiscovery(report);
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      if (generation === selectionGeneration.current) setBusy(false);
     }
   };
   const bind = async () => {
@@ -1029,20 +1080,50 @@ export function ProviderPluginsPanel() {
               disabled={!isLocalPackageSource(packageSource)}
               onChange={(event) => setPackageVersion(event.target.value)}
             />
-            <Input
-              aria-label={t("providerPlugins.packageProvider")}
-              value={packageProvider}
-              onChange={(event) => setPackageProvider(event.target.value)}
-            />
-            <Input
-              className="sm:col-span-2"
-              aria-label={t("providerPlugins.packageBaseUrl")}
-              value={packageBaseUrl}
-              onChange={(event) => setPackageBaseUrl(event.target.value)}
-            />
             <p className="text-xs text-fg-2 sm:col-span-2">
               {t("providerPlugins.packageRuntimeHint")}
             </p>
+            <div className="space-y-2 sm:col-span-2">
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={providerHooksApproved}
+                  onChange={(event) => {
+                    setProviderHooksApproved(event.target.checked);
+                    setApproved(false);
+                  }}
+                />
+                <span>{t("providerPlugins.providerCapabilityPermission")}</span>
+              </label>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={magpieExtensionsApproved}
+                  onChange={(event) => {
+                    setMagpieExtensionsApproved(event.target.checked);
+                    setApproved(false);
+                  }}
+                />
+                <span>{t("providerPlugins.magpieExtensionsPermission")}</span>
+              </label>
+            </div>
+            {providerHooksApproved && (
+              <Input
+                aria-label={t("providerPlugins.packageProvider")}
+                value={packageProvider}
+                onChange={(event) => setPackageProvider(event.target.value)}
+              />
+            )}
+            {(providerHooksApproved ||
+              gatewayHooksApproved ||
+              searchApproved) && (
+              <Input
+                className="sm:col-span-2"
+                aria-label={t("providerPlugins.packageBaseUrl")}
+                value={packageBaseUrl}
+                onChange={(event) => setPackageBaseUrl(event.target.value)}
+              />
+            )}
           </div>
         ) : (
           <Textarea
@@ -1384,15 +1465,145 @@ export function ProviderPluginsPanel() {
             {t("providerPlugins.bind")}
           </Button>
           {selectedPlugin?.bundle.manifest.runtime?.package && (
-            <Button
-              variant="neutral"
-              disabled={operationBusy}
-              onClick={() => void discover()}
-            >
-              {t("providerPlugins.discover")}
-            </Button>
+            <>
+              <Button
+                variant="neutral"
+                disabled={operationBusy}
+                onClick={() => void discoverMagpieExtensions()}
+              >
+                {t("providerPlugins.magpieDiscover")}
+              </Button>
+              <Button
+                variant="neutral"
+                disabled={
+                  operationBusy ||
+                  !selectedPlugin.enabled ||
+                  !selectedPlugin.grantedPermissions.processExecution
+                }
+                onClick={() => void discover()}
+              >
+                {t("providerPlugins.discover")}
+              </Button>
+            </>
           )}
         </div>
+        {magpieDiscovery?.pluginId === pluginId && (
+          <section className="space-y-2 rounded-panel border border-border p-3">
+            <p className="text-sm font-medium">
+              {t("providerPlugins.magpieExtensionsTitle")}
+            </p>
+            <p role="status" className="text-xs text-fg-2">
+              {t(`providerPlugins.magpieStatus.${magpieDiscovery.status}`)}
+              {magpieDiscovery.packageName
+                ? ` · ${magpieDiscovery.packageName}${magpieDiscovery.packageVersion ? `@${magpieDiscovery.packageVersion}` : ""}`
+                : ""}
+            </p>
+            {magpieDiscovery.message && (
+              <p className="text-xs text-fg-2">{magpieDiscovery.message}</p>
+            )}
+            {magpieDiscovery.extensions && (
+              <>
+                <p className="text-xs text-warning">
+                  {t("providerPlugins.magpieDiscoveryOnly")}
+                </p>
+                <div className="space-y-1 text-xs">
+                  {magpieDiscovery.extensions.agent && (
+                    <p>
+                      <strong>{t("providerPlugins.magpieType.agent")}</strong>
+                      {" · "}
+                      {magpieDiscovery.extensions.agent.relative}
+                    </p>
+                  )}
+                  {magpieDiscovery.extensions.page && (
+                    <p>
+                      <strong>{t("providerPlugins.magpieType.page")}</strong>
+                      {" · "}
+                      {optionText(
+                        magpieDiscovery.extensions.page.titles,
+                        magpieDiscovery.extensions.page.title,
+                      ) || t("providerPlugins.magpieResourceNoTitle")}
+                      {" · "}
+                      {magpieDiscovery.extensions.page.file.relative}
+                      {magpieDiscovery.extensions.page.replaces
+                        ? ` · ${t("providerPlugins.magpieReplaces", { page: magpieDiscovery.extensions.page.replaces })}`
+                        : ""}
+                      {magpieDiscovery.extensions.page.service
+                        ? ` · ${t("providerPlugins.magpieServicePort", { port: magpieDiscovery.extensions.page.service.port })}`
+                        : ""}
+                    </p>
+                  )}
+                  {magpieDiscovery.extensions.panels.map((panel, index) => (
+                    <p key={`${panel.slot}-${panel.file.relative}-${index}`}>
+                      <strong>{t("providerPlugins.magpieType.panel")}</strong>
+                      {" · "}
+                      {panel.slot}
+                      {" · "}
+                      {optionText(panel.titles, panel.title) ||
+                        t("providerPlugins.magpieResourceNoTitle")}
+                      {" · "}
+                      {panel.file.relative}
+                    </p>
+                  ))}
+                  {magpieDiscovery.extensions.actions.map((action) => (
+                    <p key={action.id}>
+                      <strong>{t("providerPlugins.magpieType.action")}</strong>
+                      {" · "}
+                      {action.menu}
+                      {" · "}
+                      {optionText(action.titles, action.title) || action.id}
+                    </p>
+                  ))}
+                  {magpieDiscovery.extensions.privacyModels && (
+                    <p>
+                      <strong>
+                        {t("providerPlugins.magpieType.privacyModels")}
+                      </strong>
+                      {" · "}
+                      {magpieDiscovery.extensions.privacyModels.launcher
+                        .packageFile?.relative ??
+                        t("providerPlugins.magpieExternalLauncher")}
+                    </p>
+                  )}
+                  {magpieDiscovery.extensions.privacyRules && (
+                    <div>
+                      <p>
+                        <strong>
+                          {t("providerPlugins.magpieType.privacyRules")}
+                        </strong>
+                        {" · "}
+                        {magpieDiscovery.extensions.privacyRules.launcher
+                          .packageFile?.relative ??
+                          t("providerPlugins.magpieExternalLauncher")}
+                      </p>
+                      <ul className="ml-4 list-disc">
+                        {magpieDiscovery.extensions.privacyRules.categories.map(
+                          (category) => (
+                            <li key={category.id}>
+                              {optionText(category.name.values, category.id) ||
+                                category.id}
+                              {` · ${category.label}`}
+                              {category.enabledByDefault
+                                ? ` · ${t("providerPlugins.magpieDefaultOn")}`
+                                : ""}
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                {(magpieDiscovery.extensions.page ||
+                  magpieDiscovery.extensions.panels.length > 0) &&
+                  selectedPlugin?.enabled && (
+                    <MagpiePackageViewer
+                      pluginId={pluginId}
+                      extensions={magpieDiscovery.extensions}
+                    />
+                  )}
+              </>
+            )}
+          </section>
+        )}
         {runtimeInfo && (
           <div className="space-y-2 rounded-panel border border-border p-3">
             <label className="space-y-1 text-xs">

@@ -4,6 +4,96 @@
 
 use crate::proxy::types::*;
 use crate::store::AppState;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieRoutingStrategyOption {
+    pub plugin_id: String,
+    pub name: String,
+    pub selector: String,
+}
+
+/// Discover installed Magpie middleware strategies that have an explicit
+/// gateway-hook process grant. Package code runs only through the already
+/// approved plugin host and the returned names are manifest/runtime results.
+#[tauri::command]
+pub async fn list_magpie_routing_strategies(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<MagpieRoutingStrategyOption>, String> {
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let mut output = Vec::new();
+    for (plugin_id, plugin) in &registry.plugins {
+        if !plugin.enabled
+            || !plugin.granted_permissions.process_execution
+            || !plugin.granted_permissions.gateway_hooks
+            || !plugin
+                .bundle
+                .manifest
+                .capabilities
+                .contains(&crate::proxy::provider_plugins::ProviderPluginCapability::GatewayHooks)
+            || !plugin
+                .bundle
+                .manifest
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.package.is_some())
+        {
+            continue;
+        }
+        let host = match crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
+            .host_for(plugin_id, plugin)
+            .await
+        {
+            Ok(host) => host,
+            Err(error) => {
+                log::warn!("Could not discover Magpie strategies for {plugin_id}: {error}");
+                continue;
+            }
+        };
+        let listed = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            host.call("plugin.gateway.strategies.list", serde_json::json!({})),
+        )
+        .await;
+        let Ok(Ok(listed)) = listed else {
+            continue;
+        };
+        let Some(strategies) = listed
+            .get("strategies")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        for strategy in strategies.iter().take(32) {
+            let Some(name) = strategy.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(local_name) = name.strip_prefix(&format!("{plugin_id}/")) else {
+                continue;
+            };
+            if local_name.is_empty()
+                || local_name.len() > 64
+                || !local_name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            {
+                continue;
+            }
+            output.push(MagpieRoutingStrategyOption {
+                plugin_id: plugin_id.clone(),
+                name: local_name.to_owned(),
+                selector: format!("plugin:{plugin_id}/{local_name}"),
+            });
+        }
+    }
+    output.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id).then(a.name.cmp(&b.name)));
+    output.dedup_by(|a, b| a.selector == b.selector);
+    Ok(output)
+}
 
 /// 获取 Claude 模型路由全局开关（Fork 扩展）
 #[tauri::command]

@@ -36,9 +36,10 @@ pub struct SearchSource {
     pub key_optional: bool,
     pub need_url: bool,
     pub reads: bool,
-    /// Auth-bound Search APIs are discovered but held disabled until the
-    /// plugin-account binding path can safely select a card per call.
+    /// Provider id used by an account-backed plugin Search API.
     pub auth_provider: String,
+    /// Opaque CC Switch card id in the plugin's private account store.
+    pub auth_account: String,
     pub enabled: bool,
     /// Optional user-configured relay. SearXNG requires one.
     pub base_url: String,
@@ -62,6 +63,7 @@ impl Default for SearchSource {
             need_url: false,
             reads: false,
             auth_provider: String::new(),
+            auth_account: String::new(),
             enabled: false,
             base_url: String::new(),
             keys: Vec::new(),
@@ -164,9 +166,27 @@ impl SearchMcpConfig {
                     "该插件 Search API 需要填写地址".into(),
                 ));
             }
-            if source.engine == "plugin" && source.enabled && !source.auth_provider.is_empty() {
+            source.auth_provider = source.auth_provider.trim().to_owned();
+            source.auth_account = source.auth_account.trim().to_owned();
+            if source.auth_account.len() > 128 || source.auth_account.chars().any(char::is_control)
+            {
+                return Err(AppError::InvalidInput("插件搜索账号标识无效".into()));
+            }
+            if source.engine == "plugin"
+                && source.auth_provider.is_empty()
+                && !source.auth_account.is_empty()
+            {
                 return Err(AppError::InvalidInput(
-                    "需要 Magpie Provider 登录的插件搜索暂未支持；请改用 API Key 型搜索源".into(),
+                    "未绑定 Provider 的插件搜索不能指定账号".into(),
+                ));
+            }
+            if source.engine == "plugin"
+                && source.enabled
+                && !source.auth_provider.is_empty()
+                && source.auth_account.is_empty()
+            {
+                return Err(AppError::InvalidInput(
+                    "需要选择一个已登录的插件账号".into(),
                 ));
             }
             if source.clear_keys {
@@ -206,7 +226,8 @@ impl SearchMcpConfig {
             if source.enabled
                 && source.keys.is_empty()
                 && !["searxng", "you"].contains(&source.engine.as_str())
-                && !(source.engine == "plugin" && source.key_optional)
+                && !(source.engine == "plugin"
+                    && (source.key_optional || !source.auth_provider.is_empty()))
             {
                 return Err(AppError::InvalidInput(format!(
                     "{} 需要 API 密钥",
@@ -242,6 +263,7 @@ pub struct PluginSearchDefinition {
     pub need_url: bool,
     pub reads: bool,
     pub auth: Option<String>,
+    pub accounts: Vec<String>,
 }
 
 #[tauri::command]
@@ -259,6 +281,7 @@ pub async fn discover_plugin_search_apis(
         .filter(|plugin| {
             plugin.enabled
                 && plugin.granted_permissions.process_execution
+                && plugin.granted_permissions.search
                 && plugin
                     .bundle
                     .manifest
@@ -314,6 +337,20 @@ pub async fn discover_plugin_search_apis(
                     .get("auth")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
+                accounts: search
+                    .get("accounts")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|account| {
+                        !account.is_empty()
+                            && account.len() <= 128
+                            && !account.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned)
+                    .take(64)
+                    .collect(),
             })
         })
         .take(64)

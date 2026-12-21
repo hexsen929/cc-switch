@@ -254,6 +254,61 @@ pub async fn handle_streaming(
     }
 }
 
+async fn run_magpie_response_hooks(
+    ctx: &RequestContext,
+    status: http::StatusCode,
+    reply: Option<Value>,
+    finish: bool,
+) {
+    if ctx.magpie_gateway_runs.is_empty() {
+        return;
+    }
+    for run in &ctx.magpie_gateway_runs {
+        if let Some(reply) = reply.as_ref() {
+            let context = serde_json::json!({
+                "status": status.as_u16(),
+                "success": status.is_success(),
+                "protocol": ctx.app_type.as_str(),
+                "model": ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
+                "session": ctx.session_id,
+                "agent": ctx.app_type_str,
+                "request": ctx.magpie_gateway_request.as_ref().filter(|request| {
+                    serde_json::to_vec(request)
+                        .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
+                }),
+            });
+            if let Err(error) = tokio::time::timeout(
+                Duration::from_secs(2),
+                run.host.call(
+                    "plugin.gateway.onResponse",
+                    serde_json::json!({
+                        "requestId": run.request_id,
+                        "payload": reply,
+                        "context": context,
+                    }),
+                ),
+            )
+            .await
+            {
+                log::warn!(
+                    "[Magpie hooks] onResponse timed out for {}: {error}",
+                    run.plugin_id
+                );
+            }
+        }
+        if finish {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                run.host.call(
+                    "plugin.gateway.finish",
+                    serde_json::json!({ "requestId": run.request_id }),
+                ),
+            )
+            .await;
+        }
+    }
+}
+
 /// 处理非流式响应
 pub async fn handle_non_streaming(
     response: ProxyResponse,
@@ -272,7 +327,13 @@ pub async fn handle_non_streaming(
             Duration::ZERO
         };
     let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+        match read_decoded_body(response, ctx.tag, body_timeout).await {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                run_magpie_response_hooks(ctx, StatusCode::BAD_GATEWAY, None, true).await;
+                return Err(error);
+            }
+        };
     if terminal_hook.is_some()
         && status.is_success()
         && terminal_json_response_succeeded(&body_bytes)
@@ -399,6 +460,14 @@ pub async fn handle_non_streaming(
         }
     }
 
+    if !ctx.magpie_gateway_runs.is_empty() {
+        let reply = serde_json::from_slice::<Value>(&body_bytes).ok();
+        let reply = reply.filter(|reply| {
+            serde_json::to_vec(reply).is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
+        });
+        run_magpie_response_hooks(ctx, status, reply, true).await;
+    }
+
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
     for (key, value) in response_headers.iter() {
@@ -424,11 +493,196 @@ pub async fn process_response(
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
     let response = if is_sse_response(&response, request_is_stream) {
-        Ok(handle_streaming(response, ctx, state, parser_config, connection_guard).await)
+        let response =
+            handle_streaming(response, ctx, state, parser_config, connection_guard).await;
+        if ctx.magpie_gateway_runs.is_empty() {
+            Ok(response)
+        } else {
+            let status = response.status();
+            Ok(finish_magpie_runs_after_stream(
+                response,
+                ctx.magpie_gateway_runs.clone(),
+                serde_json::json!({
+                    "status": status.as_u16(),
+                    "success": status.is_success(),
+                    "protocol": ctx.app_type.as_str(),
+                    "model": ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
+                    "session": ctx.session_id,
+                    "agent": ctx.app_type_str,
+                    "request": ctx.magpie_gateway_request.as_ref().filter(|request| {
+                        serde_json::to_vec(request)
+                            .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
+                    }),
+                }),
+            ))
+        }
     } else {
         handle_non_streaming(response, ctx, state, parser_config, connection_guard).await
     }?;
     ctx.restore_response(response)
+}
+
+fn finish_magpie_runs_after_stream(
+    response: Response,
+    runs: Vec<super::handler_context::MagpieGatewayRun>,
+    base_context: Value,
+) -> Response {
+    if runs.is_empty() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    parts.headers.remove(http::header::CONTENT_LENGTH);
+    let status = parts.status;
+    let stream = async_stream::stream! {
+        let mut incoming = body.into_data_stream();
+        let mut pending = Vec::<u8>::new();
+        let mut context = base_context;
+        context["status"] = serde_json::json!(status.as_u16());
+        context["success"] = serde_json::json!(status.is_success());
+        while let Some(item) = incoming.next().await {
+            match item {
+                Ok(bytes) => {
+                    pending.extend_from_slice(&bytes);
+                    while let Some((end, next)) = sse_frame_boundary(&pending) {
+                        let frame = pending.drain(..end).collect::<Vec<_>>();
+                        let _separator = pending.drain(..next - end).collect::<Vec<_>>();
+                        match magpie_event_frame(frame, &runs, &context).await {
+                            Some(frame) => {
+                                let mut output = frame;
+                                output.extend_from_slice(b"\n\n");
+                                yield Ok::<Bytes, std::io::Error>(Bytes::from(output));
+                            }
+                            None => {}
+                        }
+                    }
+                    if pending.len() > 64 * 1024 {
+                        // An oversized/undelimited event is passed through rather
+                        // than buffered without bound or handed to a plugin.
+                        yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
+                    }
+                },
+                Err(error) => yield Err(std::io::Error::other(error.to_string())),
+            }
+        }
+        if !pending.is_empty() {
+            yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
+        }
+        for run in runs {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(500),
+                run.host.call(
+                    "plugin.gateway.onResponse",
+                    serde_json::json!({
+                        "requestId":run.request_id,
+                        "payload":null,
+                        "context":context,
+                    }),
+                ),
+            )
+            .await;
+            let _ = run.host.call("plugin.gateway.finish", serde_json::json!({ "requestId": run.request_id })).await;
+        }
+    };
+    Response::from_parts(parts, axum::body::Body::from_stream(stream))
+}
+
+fn sse_frame_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
+    for index in 0..bytes.len().saturating_sub(1) {
+        if bytes[index..].starts_with(b"\n\n") {
+            return Some((index, index + 2));
+        }
+        if bytes[index..].starts_with(b"\r\n\r\n") {
+            return Some((index, index + 4));
+        }
+    }
+    None
+}
+
+async fn magpie_event_frame(
+    frame: Vec<u8>,
+    runs: &[super::handler_context::MagpieGatewayRun],
+    base_context: &Value,
+) -> Option<Vec<u8>> {
+    let text = String::from_utf8(frame.clone()).ok()?;
+    let mut event_name = "message".to_owned();
+    let mut data_lines = Vec::new();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("event:") {
+            event_name = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data_lines.push(value.strip_prefix(' ').unwrap_or(value));
+        }
+    }
+    if data_lines.is_empty() {
+        return Some(frame);
+    }
+    let Ok(mut payload) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+        return Some(frame);
+    };
+    if !payload.is_object() {
+        return Some(frame);
+    }
+    let mut drop_event = false;
+    let mut changed = false;
+    for run in runs {
+        let mut context = base_context.clone();
+        context["event"] = Value::String(event_name.clone());
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run.host.call(
+                "plugin.gateway.onEvent",
+                serde_json::json!({
+                    "requestId":run.request_id,
+                    "payload":payload,
+                    "context":context,
+                }),
+            ),
+        )
+        .await;
+        let Ok(Ok(result)) = result else { continue };
+        let Some(results) = result.get("results").and_then(Value::as_array) else {
+            continue;
+        };
+        for result in results {
+            if result.get("defined").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(value) = result.get("value") else {
+                continue;
+            };
+            if value.is_null() {
+                drop_event = true;
+                break;
+            }
+            if value.is_object()
+                && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 64 * 1024)
+            {
+                changed |= value != &payload;
+                payload = value.clone();
+            }
+        }
+        if drop_event {
+            break;
+        }
+    }
+    if drop_event {
+        return None;
+    }
+    if !changed {
+        return Some(frame);
+    }
+    let serialized = serde_json::to_string(&payload).ok()?;
+    let mut output = String::new();
+    for line in text.lines() {
+        if line.starts_with("data:") {
+            continue;
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    output.push_str("data: ");
+    output.push_str(&serialized);
+    Some(output.into_bytes())
 }
 
 // ============================================================================
@@ -919,7 +1173,8 @@ fn spawn_log_usage(
     status_code: u16,
     is_streaming: bool,
 ) {
-    if !usage_collection_enabled(state, ctx.gateway_key_id.as_deref()) {
+    let collect_usage = usage_collection_enabled(state, ctx.gateway_key_id.as_deref());
+    if !collect_usage && ctx.magpie_gateway_runs.is_empty() {
         return;
     }
 
@@ -940,29 +1195,75 @@ fn spawn_log_usage(
     let gateway_key_id = ctx.gateway_key_id.clone();
     let diagnostics = ctx.diagnostics.clone();
     let usage_request_id = ctx.usage_request_id.clone();
+    let magpie_runs = ctx.magpie_gateway_runs.clone();
+    let requested = request_model.clone();
+    let served = model.clone();
+    let safe_account_kind = ctx
+        .provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.auth_binding.as_ref())
+        .and_then(|binding| binding.auth_provider.clone());
+    let safe_usage_row = serde_json::json!({
+        "time": chrono::Utc::now().timestamp(),
+        "operation": "chat",
+        "agent": app_type_str.clone(),
+        "provider": provider_id.clone(),
+        "account": safe_account_kind,
+        "model": served,
+        "requested": requested,
+        "served": model.clone(),
+        "tokens": {
+            "input": usage.input_tokens,
+            "output": usage.output_tokens,
+            "cacheRead": usage.cache_read_tokens,
+            "cacheCreation": usage.cache_creation_tokens,
+        },
+        "ms": latency_ms,
+        "status": status_code,
+        "kind": if is_streaming { "stream" } else { "request" },
+        "rejected": !(200..300).contains(&status_code),
+        "tries": 1,
+    });
 
     tokio::spawn(async move {
-        log_usage_internal(
-            &state,
-            &provider_id,
-            rates,
-            fast,
-            &app_type_str,
-            &model,
-            &request_model,
-            &outbound_model,
-            reasoning_effort.as_deref(),
-            usage,
-            latency_ms,
-            None,
-            is_streaming,
-            status_code,
-            Some(session_id),
-            gateway_key_id,
-            diagnostics,
-            usage_request_id,
-        )
-        .await;
+        if collect_usage {
+            log_usage_internal(
+                &state,
+                &provider_id,
+                rates,
+                fast,
+                &app_type_str,
+                &model,
+                &request_model,
+                &outbound_model,
+                reasoning_effort.as_deref(),
+                usage,
+                latency_ms,
+                None,
+                is_streaming,
+                status_code,
+                Some(session_id),
+                gateway_key_id,
+                diagnostics,
+                usage_request_id,
+            )
+            .await;
+        }
+        // Magpie's `onUsage` receives a deliberately small allowlist. No
+        // request/response body, session ID, request ID, headers, credentials
+        // or error text crosses this boundary. The callback runs off the
+        // response path and has its own deadline.
+        for run in magpie_runs {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                run.host.call(
+                    "plugin.gateway.usage",
+                    serde_json::json!({ "row": &safe_usage_row }),
+                ),
+            )
+            .await;
+        }
     });
 }
 

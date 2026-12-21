@@ -121,6 +121,8 @@ const installedPlugin = {
   grantedPermissions: {
     processExecution: true,
     requestDataAccess: true,
+    gatewayHooks: false,
+    search: false,
     networkOrigins: ["https://api.example.test", "https://registry.npmjs.org"],
     secretScopes: ["pluginAccounts", "pluginSettings"],
   },

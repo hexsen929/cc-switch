@@ -646,7 +646,14 @@
         "filterToolResults": "Auch Tool-Ergebnisse filtern",
         "filterToolResultsDescription": "Tool-Ergebnisse wie Dateiinhalte und Befehlsausgaben werden ebenfalls ersetzt. Das Modell sieht dann nur Platzhalter: Edit / apply_patch können fehlschlagen, weil sie nicht mehr zum Originaltext passen, und ein vollständiges Neuschreiben einer Datei kann Platzhalter in Ihre echten Dateien schreiben. Aktivieren Sie dies nur, wenn Sie das in Kauf nehmen.",
         "restoreReversible": "Maskierte Werte dieser Sitzung in Antworten wiederherstellen",
-        "restoreReversibleDescription": "An den Anbieter werden weiterhin nur zufällige Platzhalter gesendet. CC Switch speichert die Zuordnung begrenzt im Arbeitsspeicher pro App/Sitzung und stellt nur selbst erzeugte Platzhalter in sichtbaren Antworten und Tool-Argumenten wieder her. Nach 30 Minuten läuft sie ab und wird nie auf Datenträger oder in Logs geschrieben. Bei überschrittener Kapazität wird die Anfrage abgelehnt, statt Klartext zu senden. Nur Routing-/Aggregationsmodus."
+        "restoreReversibleDescription": "An den Anbieter werden weiterhin nur zufällige Platzhalter gesendet. CC Switch speichert die Zuordnung begrenzt im Arbeitsspeicher pro App/Sitzung und stellt nur selbst erzeugte Platzhalter in sichtbaren Antworten und Tool-Argumenten wieder her. Nach 30 Minuten läuft sie ab und wird nie auf Datenträger oder in Logs geschrieben. Bei überschrittener Kapazität wird die Anfrage abgelehnt, statt Klartext zu senden. Nur Routing-/Aggregationsmodus.",
+        "magpieRulePlugin": "Magpie-Datenschutzregelpaket",
+        "magpieRuleNone": "Keine Plugin-Regeln",
+        "magpieRuleUnavailable": "Das ausgewählte Regelpaket ist nicht verfügbar. Anfragen werden bis zur Bereitstellung eines genehmigten Pakets abgelehnt.",
+        "magpieRuleDiscover": "Ausgewähltes Regelpaket vorbereiten und prüfen",
+        "magpieRuleDiscovering": "Regelpaket wird vorbereitet…",
+        "magpieRuleDiscoverHint": "Die Erkennung kann das bereits genehmigte Paket installieren und Paketmanager-Skripte ausführen. Der Helfer startet erst bei einer Anfrage, die dieses Paket verwendet.",
+        "magpieRuleMissing": "Das ausgewählte Paket deklariert kein privacyRules-Paket."
       },
       "optimizer": {
         "title": "Bedrock-Anfrageoptimierer",
@@ -1394,6 +1401,15 @@
       "description": "Share web_search and web_fetch across clients, trying search sources in the order below. Off by default; existing client search stays available.",
       "stopped": "Shared local proxy stopped",
       "proxyStatusUnknown": "Shared local proxy status awaiting refresh",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only",
       "keys": "API keys",
       "backoff": "Deprioritize rejected or rate-limited keys temporarily",
       "timeout": "Total timeout (5–120 seconds)",
@@ -6915,6 +6931,30 @@
     "saveProviderSelectionFirst": "Speichern Sie den Provider vor Kontoaktionen.",
     "rollbackPermissionReview": "Für das Rollback werden zusätzliche Berechtigungen angefordert. Bitte prüfen und bestätigen.",
     "discover": "Provider und Anmeldemethoden des Plugins lesen",
+    "magpieDiscover": "Magpie-Erweiterungen entdecken",
+    "magpieExtensionsTitle": "Erkennung von Magpie-Erweiterungen",
+    "magpieDiscoveryOnly": "Dies bestätigt Manifestdeklarationen und Paketressourcen. Genehmigte Agent-Pakete können den separaten JSON-Konfigurationsadapter verwenden. Pages und Panels sind nur isolierte visuelle Vorschauen ohne Magpie-API oder Dienstzugriff. Menüaktionen werden erkannt, sind aber noch nicht in Provider- oder Agent-Menüs eingebunden. Privacy-Helfer sind noch nicht mit der Anfragefilterung verbunden. Bei genehmigter Prozessausführung kann npm/Bun das Paket samt Paketskripten vorbereiten.",
+    "magpieResourceNoTitle": "Kein Titel angegeben",
+    "magpieReplaces": "ersetzt die Seite {{page}}",
+    "magpieServicePort": "lokaler Dienstport {{port}}",
+    "magpieExternalLauncher": "PATH- oder externes Startprogramm",
+    "magpieDefaultOn": "standardmäßig aktiviert",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "Seite",
+      "panel": "Panel",
+      "action": "Menüaktion",
+      "privacyModels": "Startprogramm für Datenschutzmodell",
+      "privacyRules": "Datenschutz-Regelpaket"
+    },
+    "magpieStatus": {
+      "discovered": "Erweiterungsdeklarationen gefunden",
+      "noMagpieExtensions": "Keine Magpie-Erweiterungen in diesem Paket",
+      "noPackage": "Dieses Plugin hat kein JavaScript-Paket",
+      "notPrepared": "Paket nicht vorbereitet oder nicht sicher auffindbar",
+      "permissionRequired": "Zuerst die Prozessausführung genehmigen",
+      "invalidManifest": "Manifest ungültig oder Ressourcenpfad nicht zulässig"
+    },
     "runtimeProvider": "Provider im Plugin",
     "runtimeOptions": "Provider-Optionen",
     "runtimeOptionFiltersModels": "Diese Option filtert die vom Plugin angezeigten Modelle.",
@@ -6925,8 +6965,6 @@
     "gatewayHooksPermission": "Erlaubt dem Plugin, jeden weitergeleiteten Anfragetext vor der Providerauswahl zu lesen und zu ändern.",
     "toolsCapabilityPermission": "Die OpenCode-Tool-Hooks dieses Pakets über CC Switch MCP für ausgewählte Clients bereitstellen.",
     "searchCapabilityPermission": "Der Search API dieses Pakets den Zugriff auf die CC-Switch-Websuche erlauben.",
-    "toolsMcpDisable": "Plugin-Tools für {{client}} deaktivieren",
-    "toolsMcpDisabled": "Plugin-Tools für {{client}} wurden deaktiviert.",
     "toolsMcpNotice": "Plugin-Tools laufen mit den genehmigten Prozessrechten. Gib Tools nur vertrauenswürdigen Paketen frei.",
     "runtimeAccount": "Plugin-Konto",
     "thisCardAccount": "Konto dieser Karte",
@@ -6951,6 +6989,9 @@
     "result": "Plugin-Ergebnis",
     "accountCount": "{{count}} autorisierte Konten",
     "accountObjectRequired": "Kontoeinstellungen müssen ein JSON-Objekt sein",
-    "settingsObjectRequired": "Plugineinstellungen müssen ein JSON-Objekt sein"
+    "settingsObjectRequired": "Plugineinstellungen müssen ein JSON-Objekt sein",
+    "magpieActionContext": "Diese Plugin-Aktion erhält nur ID und Namen des ausgewählten Providers.",
+    "providerCapabilityPermission": "Provider-Anmeldung, Modelle, Kontingente und Transport-Hooks einschließen. Für Pakete mit ausschließlich Agent-, Seiten-, Tool-, Search-, Middleware- oder Privacy-Erweiterungen deaktivieren.",
+    "magpieExtensionsPermission": "Magpie-Agent-, Seiten-, Panel-/Action- und Privacy-Deklarationen dieses Pakets erkennen. Die Erkennung bedeutet nicht, dass jede Deklaration ausführbar ist."
   }
 }

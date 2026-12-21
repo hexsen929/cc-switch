@@ -301,6 +301,7 @@ async fn plugin_host(
         .filter(|plugin| {
             plugin.enabled
                 && plugin.granted_permissions.process_execution
+                && plugin.granted_permissions.search
                 && plugin
                     .bundle
                     .manifest
@@ -312,6 +313,10 @@ async fn plugin_host(
                     .runtime
                     .as_ref()
                     .is_some_and(|runtime| runtime.package.is_some())
+                && (source.auth_provider.is_empty()
+                    || plugin.granted_permissions.secret_scopes.contains(
+                        &crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts,
+                    ))
         })
         .ok_or_else(|| AppError::Message("Plugin search source is unavailable".into()))?;
     provider_plugin_rpc::ProviderPluginRuntimeManager::global()
@@ -337,6 +342,8 @@ async fn search_plugin(
                 "count": count,
                 "key": key,
                 "url": source.base_url,
+                "provider": source.auth_provider,
+                "account": source.auth_account,
             }),
         )
         .await
@@ -372,18 +379,17 @@ pub(super) async fn plugin_read(
         Ok(page) => page,
         Err(error) => return Some(Err(error)),
     };
-    for source in config.sources.iter().filter(|source| {
-        source.engine == "plugin"
-            && source.enabled
-            && source.reads
-            && source.auth_provider.is_empty()
-    }) {
+    for source in config
+        .sources
+        .iter()
+        .filter(|source| source.engine == "plugin" && source.enabled && source.reads)
+    {
         let result = async {
             let host = plugin_host(state, source).await?;
             let value = host
                 .call(
                     "plugin.search.read",
-                    json!({"searchId":source.search_id,"page":page.as_str(),"key":source.keys.first().map(String::as_str).unwrap_or_default(),"url":source.base_url}),
+                    json!({"searchId":source.search_id,"page":page.as_str(),"key":source.keys.first().map(String::as_str).unwrap_or_default(),"url":source.base_url,"provider":source.auth_provider,"account":source.auth_account}),
                 )
                 .await
                 .map_err(|error| AppError::Message(error.to_string()))?;

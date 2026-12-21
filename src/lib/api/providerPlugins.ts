@@ -8,7 +8,10 @@ export type ProviderPluginCapability =
   | "quota"
   | "tools"
   | "gatewayHooks"
-  | "search";
+  | "search"
+  | "agent"
+  | "page"
+  | "privacy";
 export interface ProviderPluginBundle {
   manifest: {
     id: string;
@@ -53,6 +56,8 @@ export interface InstalledProviderPlugin {
   grantedPermissions: {
     requestDataAccess: boolean;
     processExecution: boolean;
+    gatewayHooks: boolean;
+    search: boolean;
     networkOrigins: string[];
     secretScopes: string[];
   };
@@ -63,6 +68,75 @@ export interface InstalledProviderPlugin {
 }
 export interface ProviderPluginRegistry {
   plugins: Record<string, InstalledProviderPlugin>;
+}
+
+export interface MagpiePackageFile {
+  relative: string;
+}
+
+export interface MagpiePackageLauncher {
+  command: string;
+  packageFile?: MagpiePackageFile | null;
+  args: string[];
+}
+
+export interface MagpiePrivacyRulesDescriptor {
+  launcher: MagpiePackageLauncher;
+  name: { values: Record<string, string> };
+  summary: { values: Record<string, string> };
+  categories: {
+    id: string;
+    name: { values: Record<string, string> };
+    summary: { values: Record<string, string> };
+    label: string;
+    enabledByDefault: boolean;
+  }[];
+}
+
+export interface MagpiePackageExtensions {
+  packageName?: string | null;
+  packageVersion?: string | null;
+  hasHostEntry: boolean;
+  page?: {
+    title: string;
+    titles: Record<string, string>;
+    file: MagpiePackageFile;
+    icon?: MagpiePackageFile | null;
+    replaces?: string | null;
+    service?: { port: number; option?: string | null } | null;
+    keepAlive: boolean;
+  } | null;
+  panels: {
+    slot: string;
+    title: string;
+    titles: Record<string, string>;
+    file: MagpiePackageFile;
+  }[];
+  actions: {
+    id: string;
+    menu: "provider" | "agent";
+    title: string;
+    titles: Record<string, string>;
+  }[];
+  agent?: MagpiePackageFile | null;
+  privacyModels?: { launcher: MagpiePackageLauncher } | null;
+  privacyRules?: MagpiePrivacyRulesDescriptor | null;
+}
+
+export interface ProviderPluginMagpieExtensionsDiscovery {
+  pluginId: string;
+  enabled: boolean;
+  status:
+    | "discovered"
+    | "noMagpieExtensions"
+    | "noPackage"
+    | "notPrepared"
+    | "permissionRequired"
+    | "invalidManifest";
+  packageName?: string | null;
+  packageVersion?: string | null;
+  extensions?: MagpiePackageExtensions | null;
+  message?: string | null;
 }
 
 export interface ProviderPluginAuthPrompt {
@@ -117,6 +191,11 @@ export interface ProviderPluginRuntimeInfo {
 export const providerPluginsApi = {
   getRegistry: () =>
     invoke<ProviderPluginRegistry>("get_provider_plugin_registry"),
+  discoverMagpieExtensions: (id: string) =>
+    invoke<ProviderPluginMagpieExtensionsDiscovery>(
+      "discover_provider_plugin_magpie_extensions",
+      { id },
+    ),
   install: (bundle: ProviderPluginBundle, permissionsConfirmed: boolean) =>
     invoke<ProviderPluginRegistry>("install_provider_plugin", {
       bundle,
@@ -230,4 +309,19 @@ export const providerPluginsApi = {
     }),
   setToolsMcpForApp: (app: AppId, enabled: boolean) =>
     invoke<void>("set_plugin_tools_mcp_for_app", { app, enabled }),
+  runAccountAction: (
+    app: AppId,
+    providerId: string,
+    pluginId: string,
+    actionId: string,
+  ) =>
+    invoke<{ message: string; url?: string }>(
+      "run_provider_plugin_account_action",
+      {
+        app,
+        providerId,
+        pluginId,
+        actionId,
+      },
+    ),
 };

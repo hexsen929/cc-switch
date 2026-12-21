@@ -770,7 +770,9 @@ export function ProviderCard({
             </div>
           </div>
           <ProviderCardActions
+            providerId={provider.id}
             providerName={provider.name}
+            magpiePluginId={provider.meta?.gatewayPluginId}
             presentation={presentation}
             onEdit={() => onEdit(provider)}
             onDelete={() => onDelete(provider)}

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// 代理服务器配置
 #[derive(Debug, Clone)]
@@ -258,6 +259,14 @@ pub struct PrivacyFilterConfig {
     /// This is separately opt-in because the gateway keeps the originals in bounded memory.
     #[serde(default)]
     pub restore_reversible: bool,
+    /// Magpie privacyRules plugin selected by the user. Empty means no
+    /// external rule helper is asked. This is independent of process grant.
+    #[serde(default)]
+    pub magpie_rule_plugin_id: String,
+    /// Per-category user overrides. Categories absent from the map use the
+    /// manifest's declared default. An empty map preserves legacy settings.
+    #[serde(default)]
+    pub magpie_rule_categories: BTreeMap<String, bool>,
 }
 
 /// Copilot 优化器配置

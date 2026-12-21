@@ -646,7 +646,14 @@
         "filterToolResults": "ツールの実行結果もフィルタする",
         "filterToolResultsDescription": "ファイル内容やコマンド出力などのツール実行結果も置き換えます。モデルにはプレースホルダーしか見えないため、Edit / apply_patch が元のテキストと一致せず失敗したり、ファイル全体の書き直しでプレースホルダーが実際のファイルに書き込まれたりすることがあります。これを許容できる場合のみオンにしてください。",
         "restoreReversible": "返信でこのセッションのマスク値を復元",
-        "restoreReversibleDescription": "上流にはランダムなプレースホルダーだけが送られます。CC Switch はアプリ/セッションごとの対応表を制限付きでメモリに保持し、ユーザー向け返信とツール引数で自生成のプレースホルダーだけを復元します。最長 30 分で期限切れとなり、ディスクやログには保存しません。容量超過時は元の値を送らずリクエストを失敗させます。ルーティング/集約モードのみ対応。"
+        "restoreReversibleDescription": "上流にはランダムなプレースホルダーだけが送られます。CC Switch はアプリ/セッションごとの対応表を制限付きでメモリに保持し、ユーザー向け返信とツール引数で自生成のプレースホルダーだけを復元します。最長 30 分で期限切れとなり、ディスクやログには保存しません。容量超過時は元の値を送らずリクエストを失敗させます。ルーティング/集約モードのみ対応。",
+        "magpieRulePlugin": "Magpie プライバシールールパック",
+        "magpieRuleNone": "プラグインルールを使わない",
+        "magpieRuleUnavailable": "選択したプライバシールールパックは利用できません。許可済みパッケージを準備するまでリクエストは拒否されます。",
+        "magpieRuleDiscover": "選択したルールパックを準備して確認",
+        "magpieRuleDiscovering": "ルールパックを準備しています…",
+        "magpieRuleDiscoverHint": "検出時に、既に許可されたパッケージをインストールしてパッケージスクリプトを実行する場合があります。ヘルパーはこのパックを使用するリクエストが来るまで起動しません。",
+        "magpieRuleMissing": "選択したパッケージに privacyRules の宣言がありません。"
       },
       "optimizer": {
         "title": "Bedrock リクエストオプティマイザー",
@@ -1408,7 +1415,16 @@
       "serviceEnabled": "検索 MCP は有効",
       "serviceUnavailable": "検索 MCP は有効、プロキシは停止中",
       "pendingEnabled": "有効化設定に未保存の変更があります。保存すると適用されます。",
-      "proxyStatusUnknown": "共用ローカルプロキシの状態を再取得してください"
+      "proxyStatusUnknown": "共用ローカルプロキシの状態を再取得してください",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only"
     }
   },
   "apps": {
@@ -6915,6 +6931,30 @@
     "saveProviderSelectionFirst": "アカウント操作の前に選択した Provider を保存してください。",
     "rollbackPermissionReview": "このロールバックでは権限の追加が必要です。内容を確認して承認してください。",
     "discover": "プラグインの Provider とログイン方法を読み込む",
+    "magpieDiscover": "Magpie 拡張を検出",
+    "magpieExtensionsTitle": "Magpie 拡張の検出結果",
+    "magpieDiscoveryOnly": "ここではマニフェスト宣言とパッケージ内リソースを確認します。許可済み Agent パッケージは、別の JSON 設定コネクタを使用できます。Page と Panel は隔離 iframe での表示プレビューのみで、Magpie API やサービス接続はありません。メニュー Action は検出されますが、Provider/Agent メニューには未接続です。Privacy helper はリクエストのマスキングに未接続です。プロセス実行が許可済みの場合、npm/Bun による準備でパッケージスクリプトが実行される可能性があります。",
+    "magpieResourceNoTitle": "タイトル未指定",
+    "magpieReplaces": "{{page}} ページを置き換え",
+    "magpieServicePort": "ローカルサービスのポート {{port}}",
+    "magpieExternalLauncher": "PATH または外部ランチャー",
+    "magpieDefaultOn": "既定で有効",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "ページ",
+      "panel": "パネル",
+      "action": "メニューアクション",
+      "privacyModels": "プライバシーモデルランチャー",
+      "privacyRules": "プライバシールールパック"
+    },
+    "magpieStatus": {
+      "discovered": "拡張宣言を検出しました",
+      "noMagpieExtensions": "このパッケージに Magpie 拡張宣言はありません",
+      "noPackage": "このプラグインに JavaScript パッケージはありません",
+      "notPrepared": "パッケージ未準備、または安全に場所を確認できません",
+      "permissionRequired": "先にプラグインの実行権限を承認してください",
+      "invalidManifest": "マニフェストが無効、またはリソースパスの検証に失敗しました"
+    },
     "runtimeProvider": "プラグイン内の Provider",
     "runtimeOptions": "Provider オプション",
     "runtimeOptionFiltersModels": "このオプションはプラグインが表示するモデルを絞り込みます。",
@@ -6925,8 +6965,6 @@
     "gatewayHooksPermission": "Provider の選択前に、各ルーティングリクエストを読み取り・変更することを許可します。",
     "toolsCapabilityPermission": "このパッケージの OpenCode ツールフックを CC Switch MCP 経由で選択したクライアントに公開します。",
     "searchCapabilityPermission": "このパッケージの Search API を CC Switch の統合検索に追加します。",
-    "toolsMcpDisable": "{{client}} のプラグインツールを無効化",
-    "toolsMcpDisabled": "{{client}} のプラグインツールを無効化しました。",
     "toolsMcpNotice": "プラグインツールは承認済みのプロセス権限で動作します。信頼できるパッケージのツールのみ公開してください。",
     "runtimeAccount": "プラグインアカウント",
     "thisCardAccount": "このカードのアカウント",
@@ -6951,6 +6989,9 @@
     "result": "プラグイン実行結果",
     "accountCount": "認証済みアカウント {{count}} 件",
     "accountObjectRequired": "アカウント設定は JSON オブジェクトである必要があります",
-    "settingsObjectRequired": "プラグイン設定は JSON オブジェクトである必要があります"
+    "settingsObjectRequired": "プラグイン設定は JSON オブジェクトである必要があります",
+    "magpieActionContext": "このプラグイン操作には、選択した Provider の ID と名前のみが渡されます。",
+    "providerCapabilityPermission": "Provider のログイン、モデル、利用量、転送フックを含めます。Agent、Page、Tools、Search、middleware、Privacy だけのパッケージでは無効にできます。",
+    "magpieExtensionsPermission": "パッケージ内の Magpie Agent、Page、Panel/Action、Privacy 宣言を検出します。検出は実行ブリッジの対応を意味しません。"
   }
 }

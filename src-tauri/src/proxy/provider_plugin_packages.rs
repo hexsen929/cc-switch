@@ -71,6 +71,76 @@ fn package_name(source: &str) -> Option<&str> {
     }
 }
 
+/// Return a package directory that was already prepared in the managed plugin
+/// store, without installing or executing any package scripts.
+pub(crate) fn prepared_package_directory(
+    plugin_id: &str,
+    plugin: &InstalledProviderPlugin,
+) -> Result<PathBuf, String> {
+    if Path::new(plugin_id).components().count() != 1
+        || !plugin_id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
+    {
+        return Err("The installed plugin identifier is invalid".to_owned());
+    }
+    let package = plugin
+        .bundle
+        .manifest
+        .runtime
+        .as_ref()
+        .and_then(|runtime| runtime.package.as_ref())
+        .ok_or_else(|| "Provider plugin has no package runtime".to_owned())?;
+    let target = if Path::new(&package.source).is_absolute() {
+        std::fs::canonicalize(&package.source)
+            .map_err(|_| "The selected local Provider package path is unavailable".to_owned())?
+    } else {
+        if !valid_package_source(&package.source) {
+            return Err("The installed package source is invalid".to_owned());
+        }
+        let root = crate::config::get_app_config_dir()
+            .join("provider-plugins")
+            .join(plugin_id);
+        let plugin_root = root
+            .canonicalize()
+            .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+        let node_modules = root.join("npm").join("node_modules");
+        let node_modules = node_modules
+            .canonicalize()
+            .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+        if !node_modules.starts_with(&plugin_root)
+            || !marker_matches(
+                &root.join("npm").join("cc-switch-source.txt"),
+                &package.source,
+            )
+        {
+            return Err("The package has not been prepared by its runtime".to_owned());
+        }
+        let target = node_modules.join(
+            package_name(&package.source).ok_or_else(|| "Invalid npm package name".to_owned())?,
+        );
+        let target = target
+            .canonicalize()
+            .map_err(|_| "The package has not been prepared by its runtime".to_owned())?;
+        if !target.starts_with(&node_modules) {
+            return Err("The installed package path escapes its plugin directory".to_owned());
+        }
+        target
+    };
+    let target = if target.is_file() {
+        target
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "The installed package file has no parent directory".to_owned())?
+    } else {
+        target
+    };
+    if !target.is_dir() {
+        return Err("The installed Provider package directory is unavailable".to_owned());
+    }
+    Ok(target)
+}
+
 fn private_directory(path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(path)
         .map_err(|_| "Could not create the private Provider plugin directory".to_owned())?;
@@ -318,7 +388,10 @@ fn effective_path(runtime_program: &Path) -> OsString {
     std::env::join_paths(paths).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
-async fn prepare_package(
+/// Ensure a package runtime's local files are present and return its launch
+/// payload without starting the embedded Provider host. Callers must gate this
+/// behind the already-recorded process-execution grant.
+pub(crate) async fn prepare_package(
     plugin_id: &str,
     plugin: &InstalledProviderPlugin,
 ) -> Result<(PathBuf, Value), String> {

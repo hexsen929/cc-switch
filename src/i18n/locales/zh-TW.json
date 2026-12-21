@@ -646,7 +646,14 @@
         "filterToolResults": "同時過濾工具結果",
         "filterToolResultsDescription": "檔案內容、命令輸出等工具結果也會被替換。模型只能看到佔位符：Edit / apply_patch 可能因對不上原文而失敗，整檔重寫時佔位符可能被寫回你的真實檔案。請確認能接受後再開啟。",
         "restoreReversible": "在回覆中還原本工作階段的遮蔽值",
-        "restoreReversibleDescription": "上游仍只會收到隨機佔位符；閘道會在本機記憶體中依應用程式和工作階段保存還原對照，並在使用者可見回覆及工具參數中還原本機產生的佔位符。對照最多保留 30 分鐘，數量和總大小均有限制，不會寫入磁碟或日誌。超出限制時請求會失敗，不會改用原文放行。僅適用於路由/聚合模式。"
+        "restoreReversibleDescription": "上游仍只會收到隨機佔位符；閘道會在本機記憶體中依應用程式和工作階段保存還原對照，並在使用者可見回覆及工具參數中還原本機產生的佔位符。對照最多保留 30 分鐘，數量和總大小均有限制，不會寫入磁碟或日誌。超出限制時請求會失敗，不會改用原文放行。僅適用於路由/聚合模式。",
+        "magpieRulePlugin": "Magpie 隱私規則包",
+        "magpieRuleNone": "不使用外掛規則",
+        "magpieRuleUnavailable": "所選隱私規則包目前無法使用。準備好已授權的套件前，請求會安全拒絕。",
+        "magpieRuleDiscover": "準備並檢查所選規則包",
+        "magpieRuleDiscovering": "正在準備規則包…",
+        "magpieRuleDiscoverHint": "探索操作可能安裝已授權套件，並執行套件管理器腳本。只有請求明確選用此規則包時才會啟動輔助程序。",
+        "magpieRuleMissing": "所選套件未宣告 privacyRules 規則包。"
       },
       "optimizer": {
         "title": "Bedrock 請求最佳化工具",
@@ -1408,7 +1415,16 @@
       "serviceEnabled": "搜尋 MCP 已啟用",
       "serviceUnavailable": "搜尋 MCP 已啟用，代理未執行",
       "pendingEnabled": "啟用狀態尚未儲存，按下儲存後生效。",
-      "proxyStatusUnknown": "共用本機代理狀態待重新整理"
+      "proxyStatusUnknown": "共用本機代理狀態待重新整理",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only"
     }
   },
   "apps": {
@@ -6915,6 +6931,30 @@
     "saveProviderSelectionFirst": "執行帳戶操作前，請先儲存所選 Provider。",
     "rollbackPermissionReview": "回復版本會要求這些權限。請審查後勾選核准。",
     "discover": "讀取外掛 Provider 與登入方式",
+    "magpieDiscover": "探索 Magpie 擴充功能",
+    "magpieExtensionsTitle": "Magpie 擴充功能探索結果",
+    "magpieDiscoveryOnly": "这里只確認 manifest 宣告與套件資源。已授權 Agent 套件可使用獨立的 JSON 設定連接器。頁面和面板僅能在隔離 iframe 中預覽，暫不提供 Magpie API 或服務存取。選單動作會顯示但尚未接入供應商和 Agent 選單。隱私輔助程式尚未接入請求脫敏流程。若已核准程序執行，探索時可能透過 npm/Bun 準備套件，套件管理器腳本也可能執行。",
+    "magpieResourceNoTitle": "未指定標題",
+    "magpieReplaces": "取代 {{page}} 頁面",
+    "magpieServicePort": "本機服務埠 {{port}}",
+    "magpieExternalLauncher": "PATH 或外部啟動程式",
+    "magpieDefaultOn": "預設開啟",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "頁面",
+      "panel": "面板",
+      "action": "選單動作",
+      "privacyModels": "隱私模型啟動程式",
+      "privacyRules": "隱私規則套件"
+    },
+    "magpieStatus": {
+      "discovered": "已找到擴充宣告",
+      "noMagpieExtensions": "套件中沒有 Magpie 擴充宣告",
+      "noPackage": "此插件沒有 JavaScript 套件",
+      "notPrepared": "套件尚未準備好或無法安全定位",
+      "permissionRequired": "請先核准插件程式執行權限",
+      "invalidManifest": "manifest 無效或資源路徑驗證失敗"
+    },
     "runtimeProvider": "外掛中的 Provider",
     "runtimeOptions": "Provider 選項",
     "runtimeOptionFiltersModels": "此選項會篩選外掛顯示的模型。",
@@ -6925,8 +6965,6 @@
     "gatewayHooksPermission": "允許外掛在選擇 Provider 前讀取並修改每個路由請求本文。",
     "toolsCapabilityPermission": "透過 CC Switch MCP 將此套件的 OpenCode 工具提供給所選客戶端。",
     "searchCapabilityPermission": "允許此套件將 Search API 加入 CC Switch 統一網路搜尋。",
-    "toolsMcpDisable": "對 {{client}} 停用外掛工具",
-    "toolsMcpDisabled": "已對 {{client}} 停用外掛工具。",
     "toolsMcpNotice": "外掛工具會以已核准的程序權限執行。僅向信任的外掛套件開放工具。",
     "runtimeAccount": "外掛帳戶",
     "thisCardAccount": "此卡片的帳戶",
@@ -6951,6 +6989,9 @@
     "result": "外掛呼叫結果",
     "accountCount": "已授權 {{count}} 個帳戶",
     "accountObjectRequired": "帳戶設定必須是 JSON 物件",
-    "settingsObjectRequired": "外掛設定必須是 JSON 物件"
+    "settingsObjectRequired": "外掛設定必須是 JSON 物件",
+    "magpieActionContext": "此插件動作只會收到所選 Provider 的 ID 和名稱。",
+    "providerCapabilityPermission": "包含 Provider 登入、模型、額度和轉發介面。僅含 Agent、頁面、工具、搜尋、中介軟體或隱私擴充的套件可關閉。",
+    "magpieExtensionsPermission": "探索套件中的 Magpie Agent、頁面、面板/動作和隱私宣告。探索不代表每項宣告都有執行介面。"
   }
 }

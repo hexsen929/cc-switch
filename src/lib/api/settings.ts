@@ -641,6 +641,8 @@ export interface PrivacyFilterConfig {
   enabled: boolean;
   filterToolResults: boolean;
   restoreReversible: boolean;
+  magpieRulePluginId: string;
+  magpieRuleCategories: Record<string, boolean>;
 }
 
 export interface LogConfig {

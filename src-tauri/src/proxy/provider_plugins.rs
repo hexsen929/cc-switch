@@ -38,6 +38,12 @@ pub enum ProviderPluginCapability {
     GatewayHooks,
     /// Magpie `search[id]` web-search and page-read APIs.
     Search,
+    /// Declarative Magpie `magpie.agent` wiring plugin.
+    Agent,
+    /// Declarative Magpie page, panel and menu-action extensions.
+    Page,
+    /// Magpie local privacy model and rule-pack declarations.
+    Privacy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -299,6 +305,9 @@ pub(crate) fn run_hook_with_permissions(
         ProviderPluginCapability::Tools => None,
         ProviderPluginCapability::GatewayHooks => None,
         ProviderPluginCapability::Search => None,
+        ProviderPluginCapability::Agent => None,
+        ProviderPluginCapability::Page => None,
+        ProviderPluginCapability::Privacy => None,
     }
     .ok_or(ProviderPluginError::HookNotFound)?
     .to_owned();

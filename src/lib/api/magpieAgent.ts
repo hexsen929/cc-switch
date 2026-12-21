@@ -1,0 +1,96 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface MagpieAgentDescriptor {
+  id: string;
+  name: string;
+  config: string;
+  format: string;
+  model: string;
+  prefix: string;
+  bin: string;
+  dir: string;
+  ua: string[];
+  notice: string;
+  merge: string[];
+  base: string;
+}
+
+export interface MagpieAgentPackage {
+  packageName: string;
+  packageVersion: string;
+  agent: MagpieAgentDescriptor;
+  packageRoot: string;
+  descriptorPath: string;
+  sourceKind: "magpieInstalled" | "ccSwitchProviderPlugin" | "both";
+  providerPluginId: string | null;
+}
+
+export interface MagpieAgentDiscoveryResult {
+  agents: MagpieAgentPackage[];
+  notices: string[];
+}
+
+export interface MagpieAgentConnectInput {
+  agentId: string;
+  packageName: string;
+  pluginsRoot: string;
+  packageRoot: string;
+  providerPluginId: string;
+  gateway: { url: string; v1: string; key: string };
+  model: string;
+  models: Array<{ id: string; name: string; [key: string]: unknown }>;
+}
+
+export interface MagpieAgentChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+  redacted: boolean;
+}
+
+export interface MagpieAgentPreview {
+  agentId: string;
+  agentName: string;
+  packageName: string;
+  configPath: string;
+  configFormat: string;
+  planToken: string;
+  changes: MagpieAgentChange[];
+  ownModels: unknown[];
+  note: string;
+}
+
+export interface MagpieAgentApplyReceipt {
+  receiptId: string;
+  targetPath: string;
+  backupPath: string | null;
+  appliedSha256: string;
+  createdTarget: boolean;
+}
+
+export const magpieAgentApi = {
+  discover: (pluginsRoot?: string) =>
+    invoke<MagpieAgentPackage[]>("discover_magpie_agent_packages", {
+      pluginsRoot: pluginsRoot?.trim() || null,
+    }),
+  discoverWithProviderPackages: (
+    pluginsRoot: string | undefined,
+    packagePreparationConfirmed: boolean,
+  ) =>
+    invoke<MagpieAgentDiscoveryResult>(
+      "discover_provider_plugin_magpie_agents",
+      {
+        pluginsRoot: pluginsRoot?.trim() || null,
+        packagePreparationConfirmed,
+      },
+    ),
+  preview: (input: MagpieAgentConnectInput) =>
+    invoke<MagpieAgentPreview>("preview_magpie_agent_config", { input }),
+  apply: (input: MagpieAgentConnectInput, planToken: string) =>
+    invoke<MagpieAgentApplyReceipt>("apply_magpie_agent_config", {
+      input,
+      planToken,
+    }),
+  rollback: (receipt: MagpieAgentApplyReceipt) =>
+    invoke<void>("rollback_magpie_agent_config", { receipt }),
+};

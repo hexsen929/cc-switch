@@ -646,7 +646,14 @@
         "filterToolResults": "도구 결과도 필터링",
         "filterToolResultsDescription": "파일 내용이나 명령 출력 등 도구 실행 결과에 포함된 민감한 정보도 대체 텍스트로 바꿉니다. 모델은 원래 정보 대신 대체 텍스트를 보게 되므로, Edit / apply_patch 실행 시 원문과 일치하지 않아 편집에 실패할 수 있습니다. 또한 파일 전체를 다시 작성하면 대체 텍스트가 실제 파일에 저장될 수 있습니다. 이러한 위험을 이해하고 동의하는 경우에만 켜세요.",
         "restoreReversible": "응답에서 이 세션의 마스킹 값 복원",
-        "restoreReversibleDescription": "업스트림에는 무작위 플레이스홀더만 전송됩니다. CC Switch는 앱/세션별 복원 매핑을 제한된 크기로 메모리에 보관하고 사용자 응답과 도구 인자에서 직접 생성한 플레이스홀더만 복원합니다. 매핑은 최대 30분 후 만료되고 디스크나 로그에는 저장되지 않습니다. 용량을 초과하면 원문을 보내지 않고 요청을 실패 처리합니다. 라우팅/집계 모드에서만 적용됩니다."
+        "restoreReversibleDescription": "업스트림에는 무작위 플레이스홀더만 전송됩니다. CC Switch는 앱/세션별 복원 매핑을 제한된 크기로 메모리에 보관하고 사용자 응답과 도구 인자에서 직접 생성한 플레이스홀더만 복원합니다. 매핑은 최대 30분 후 만료되고 디스크나 로그에는 저장되지 않습니다. 용량을 초과하면 원문을 보내지 않고 요청을 실패 처리합니다. 라우팅/집계 모드에서만 적용됩니다.",
+        "magpieRulePlugin": "Magpie 개인정보 보호 규칙 팩",
+        "magpieRuleNone": "플러그인 규칙 사용 안 함",
+        "magpieRuleUnavailable": "선택한 개인정보 규칙 팩을 사용할 수 없습니다. 승인된 패키지를 준비할 때까지 요청이 거부됩니다.",
+        "magpieRuleDiscover": "선택한 규칙 팩 준비 및 확인",
+        "magpieRuleDiscovering": "규칙 팩 준비 중…",
+        "magpieRuleDiscoverHint": "검색 시 이미 승인된 패키지를 설치하고 패키지 관리자 스크립트를 실행할 수 있습니다. 요청에서 이 팩을 선택하기 전에는 도우미를 시작하지 않습니다.",
+        "magpieRuleMissing": "선택한 패키지에 privacyRules 선언이 없습니다."
       },
       "optimizer": {
         "title": "Bedrock 요청 최적화",
@@ -1391,6 +1398,15 @@
       "moveDown": "Move down",
       "serviceUnavailable": "Search MCP enabled; proxy stopped",
       "proxyStatusUnknown": "Shared local proxy status awaiting refresh",
+      "pluginNoSearches": "This plugin has no usable Search API",
+      "pluginAuthUnsupported": "Only API-key or custom-URL plugin Search APIs are supported currently",
+      "pluginSearchApis": "Magpie plugin Search APIs",
+      "selectSearchPlugin": "Select an enabled search plugin",
+      "discoverPluginSearches": "Discover Search APIs",
+      "addPluginSearch": "Add",
+      "pluginBaseUrlOptional": "Plugin API URL (optional)",
+      "pluginReadsPage": "This API can also be used for web_fetch",
+      "pluginSearchOnly": "Used for web_search only",
       "readQuota": "Check saved-key quotas",
       "clearKeys": "Clear saved keys",
       "timeout": "Total timeout (5–120 seconds)",
@@ -6915,6 +6931,30 @@
     "saveProviderSelectionFirst": "계정 작업 전에 선택한 Provider를 저장하세요.",
     "rollbackPermissionReview": "롤백에 추가 권한이 필요합니다. 내용을 확인하고 승인하세요.",
     "discover": "플러그인 Provider 및 로그인 방법 읽기",
+    "magpieDiscover": "Magpie 확장 검색",
+    "magpieExtensionsTitle": "Magpie 확장 검색 결과",
+    "magpieDiscoveryOnly": "매니페스트 선언과 패키지 리소스를 확인합니다. 승인된 Agent 패키지는 별도의 JSON 설정 연결기를 사용할 수 있습니다. Page와 Panel은 Magpie API나 서비스 연결 없이 격리된 iframe에서 시각적으로 미리보기만 합니다. 메뉴 Action은 검색되지만 Provider/Agent 메뉴에는 아직 연결되지 않았습니다. Privacy 도우미는 요청 마스킹에 연결되지 않았습니다. 프로세스 실행이 승인된 경우 npm/Bun 준비 과정에서 패키지 스크립트가 실행될 수 있습니다.",
+    "magpieResourceNoTitle": "제목 없음",
+    "magpieReplaces": "{{page}} 페이지 대체",
+    "magpieServicePort": "로컬 서비스 포트 {{port}}",
+    "magpieExternalLauncher": "PATH 또는 외부 실행 프로그램",
+    "magpieDefaultOn": "기본 켜짐",
+    "magpieType": {
+      "agent": "Agent",
+      "page": "페이지",
+      "panel": "패널",
+      "action": "메뉴 작업",
+      "privacyModels": "개인정보 모델 실행기",
+      "privacyRules": "개인정보 규칙 팩"
+    },
+    "magpieStatus": {
+      "discovered": "확장 선언을 찾았습니다",
+      "noMagpieExtensions": "패키지에 Magpie 확장 선언이 없습니다",
+      "noPackage": "이 플러그인에 JavaScript 패키지가 없습니다",
+      "notPrepared": "패키지가 준비되지 않았거나 안전하게 찾을 수 없습니다",
+      "permissionRequired": "먼저 플러그인 실행 권한을 승인하세요",
+      "invalidManifest": "매니페스트가 잘못되었거나 리소스 경로 검증에 실패했습니다"
+    },
     "runtimeProvider": "플러그인의 Provider",
     "runtimeOptions": "Provider 옵션",
     "runtimeOptionFiltersModels": "이 옵션은 플러그인이 표시하는 모델을 필터링합니다.",
@@ -6925,8 +6965,6 @@
     "gatewayHooksPermission": "Provider 선택 전에 라우팅 요청 본문을 읽고 수정하도록 플러그인에 허용합니다.",
     "toolsCapabilityPermission": "이 패키지의 OpenCode 도구 후크를 CC Switch MCP를 통해 선택한 클라이언트에 제공합니다.",
     "searchCapabilityPermission": "이 패키지의 Search API를 CC Switch 통합 웹 검색에 추가합니다.",
-    "toolsMcpDisable": "{{client}}의 플러그인 도구 비활성화",
-    "toolsMcpDisabled": "{{client}}의 플러그인 도구가 비활성화되었습니다.",
     "toolsMcpNotice": "플러그인 도구는 승인된 프로세스 권한으로 실행됩니다. 신뢰하는 패키지의 도구만 노출하세요.",
     "runtimeAccount": "플러그인 계정",
     "thisCardAccount": "이 카드의 계정",
@@ -6951,6 +6989,9 @@
     "result": "플러그인 호출 결과",
     "accountCount": "인증된 계정 {{count}}개",
     "accountObjectRequired": "계정 설정은 JSON 객체여야 합니다",
-    "settingsObjectRequired": "플러그인 설정은 JSON 객체여야 합니다"
+    "settingsObjectRequired": "플러그인 설정은 JSON 객체여야 합니다",
+    "magpieActionContext": "이 플러그인 작업에는 선택한 Provider의 ID와 이름만 전달됩니다.",
+    "providerCapabilityPermission": "Provider 로그인, 모델, 할당량, 전송 훅을 포함합니다. Agent, Page, Tools, Search, middleware 또는 privacy 확장만 있는 패키지는 끌 수 있습니다.",
+    "magpieExtensionsPermission": "패키지의 Magpie Agent, Page, Panel/Action, Privacy 선언을 검색합니다. 검색은 모든 선언의 실행 지원을 의미하지 않습니다."
   }
 }

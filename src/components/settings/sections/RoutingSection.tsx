@@ -28,6 +28,7 @@ import { IntentRoutingPanel } from "@/components/proxy/IntentRoutingPanel";
 import { PiiRedactionPanel } from "@/components/proxy/PiiRedactionPanel";
 import { ReliabilityPanel } from "@/components/proxy/ReliabilityPanel";
 import { ProviderPluginsPanel } from "@/components/proxy/ProviderPluginsPanel";
+import { MagpieAgentPanel } from "@/components/proxy/MagpieAgentPanel";
 import { GatewayKeysPanel } from "@/components/proxy/GatewayKeysPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -486,6 +487,18 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
       >
         <div className="rounded-panel border border-border bg-surface p-5">
           <ProviderPluginsPanel />
+        </div>
+      </SettingsBlock>
+
+      <SettingsBlock
+        title="Magpie Agent 连接"
+        help={{
+          title: "Magpie Agent 连接",
+          body: "读取本机 Magpie 已安装的 magpie.agent 包，预览其 connect() 输出后再应用到 Agent 的 JSON 配置。",
+        }}
+      >
+        <div className="rounded-panel border border-border bg-surface p-5">
+          <MagpieAgentPanel />
         </div>
       </SettingsBlock>
 

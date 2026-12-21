@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -12,7 +20,10 @@ import test from "node:test";
 // packages and contact no network service. Each test loads an actual temporary
 // OpenCode v1 package through the public JSON-lines protocol.
 const hostPath = fileURLToPath(
-  new URL("../../src-tauri/src/proxy/provider_plugin_host.mjs", import.meta.url),
+  new URL(
+    "../../src-tauri/src/proxy/provider_plugin_host.mjs",
+    import.meta.url,
+  ),
 );
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, message) {
@@ -119,7 +130,20 @@ export default async function fixture(input, options) {
       },
       usage: async (getAuth) => {
         if (!(await getAuth())) throw new Error("fixture account is missing");
-        return { plan: "Fixture Plan", windows: [{ name: "five_hour", used: 42, resetsAt: "2030-01-01T00:00:00.000Z" }] };
+        return {
+          plan: "Fixture Plan",
+          windows: [{ name: "five_hour", used: 42, resetsAt: "2030-01-01T00:00:00.000Z" }],
+          actions: [
+            { id: "claim", label: "Claim reward", confirm: "Claim now?" },
+            { id: "claim", label: "Duplicate", confirm: "ignored" },
+            { id: "bad id", label: "Invalid" },
+            { id: "extra", label: "Too many" },
+          ],
+        };
+      },
+      action: async (getAuth, _provider, { id }) => {
+        if (!(await getAuth())) throw new Error("fixture account is missing");
+        return { message: "Action " + id, url: "https://example.invalid/action" };
       },
     },
     provider: {
@@ -171,6 +195,18 @@ export default async function fixture(input, options) {
           text: "read:" + key + ":" + base,
         }),
       },
+      signed: {
+        name: "Signed Search",
+        auth: "fixture",
+        execute: async ({ query }, context) => {
+          const auth = await context.getAuth();
+          return [{ title: "Signed result", url: "https://search.example.invalid/signed", text: query + ":" + (auth.key ?? auth.access) }];
+        },
+        read: async ({ url }, context) => {
+          const auth = await context.getAuth();
+          return { url, text: "signed-read:" + (auth.key ?? auth.access) };
+        },
+      },
     },
   };
 }
@@ -217,7 +253,9 @@ class RpcClient {
     });
     child.on("error", (error) => this.failAll(error));
     child.on("exit", (code, signal) => {
-      this.failAll(new Error(`Host exited (${code ?? signal}): ${this.stderr}`));
+      this.failAll(
+        new Error(`Host exited (${code ?? signal}): ${this.stderr}`),
+      );
     });
   }
 
@@ -283,43 +321,93 @@ class RpcClient {
 }
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cc-switch-provider-host-"));
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "cc-switch-provider-host-"),
+  );
   const target = path.join(root, "package");
   const storageDir = path.join(root, "private");
   await mkdir(target);
-  await writeFile(path.join(target, "package.json"), JSON.stringify({
-    name: "fixture-provider",
-    type: "module",
-    main: "wrong-main.mjs",
-    exports: { "./server": { import: "./server.mjs" } },
-    magpie: { hooks: "gateway.mjs", middleware: "middleware.mjs" },
-  }));
-  await writeFile(path.join(target, "wrong-main.mjs"), 'throw new Error("main must not beat exports ./server")\n');
+  await writeFile(
+    path.join(target, "package.json"),
+    JSON.stringify({
+      name: "fixture-provider",
+      type: "module",
+      main: "wrong-main.mjs",
+      exports: { "./server": { import: "./server.mjs" } },
+      magpie: { hooks: "gateway.mjs", middleware: "middleware.mjs" },
+    }),
+  );
+  await writeFile(
+    path.join(target, "wrong-main.mjs"),
+    'throw new Error("main must not beat exports ./server")\n',
+  );
   await writeFile(path.join(target, "server.mjs"), fixtureSource);
-  await writeFile(path.join(target, "gateway.mjs"), `export default {
+  await writeFile(
+    path.join(target, "gateway.mjs"),
+    `export default {
+    events: ["message"],
     onRequest(body, ctx) {
+      ctx.state.called = "gateway-onRequest";
       if (body.model === "reject") ctx.reject(403, "blocked by fixture");
       if (ctx.model === "rewrite-me") return { ...body, model: "rewritten" };
       return undefined;
+    },
+    onProvider(body, ctx) {
+      return { ...body, providerHookSeen: ctx.provider };
+    },
+    onAccount(account) {
+      return account?.skipMe ? { skip: true } : undefined;
+    },
+    onEvent(event, ctx) {
+      return { ...event, gatewayEvent: ctx.event };
+    },
+    onResponse(reply, ctx) {
+      return { ...reply, responseHookSeen: ctx.success, stateSeen: ctx.state.called };
+    },
+    onSignIn(event) {
+      return { ...event, signInHookSeen: true };
+    },
+    strategies: {
+      reverse(_pool, seats) {
+        return seats.map((_seat, index) => seats.length - index - 1);
+      },
+      invalid(_pool, seats) {
+        return seats.map(() => 0);
+      },
+    },
+    onUsage(row, options) {
+      if (!row?.status || options?.value !== "from-options") {
+        throw new Error("sanitized usage row or module options missing");
+      }
     }
-  }\n`);
-  await writeFile(path.join(target, "middleware.mjs"), `export default {
+  }\n`,
+  );
+  await writeFile(
+    path.join(target, "middleware.mjs"),
+    `export default {
+    onEvent(event, ctx) {
+      return { ...event, middlewareEvent: ctx.event };
+    },
     onRequest(body, ctx) {
       if (body.model === "rewritten") return { ...body, middlewareSeen: ctx.protocol };
       return undefined;
     }
-  }\n`);
+  }\n`,
+  );
   const clients = new Set();
   const launch = async () => {
-    const client = new RpcClient(spawn(process.execPath, [hostPath], {
-      cwd: root,
-      stdio: ["pipe", "pipe", "pipe"],
-    }));
+    const client = new RpcClient(
+      spawn(process.execPath, [hostPath], {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
+    );
     clients.add(client);
     const initialized = await client.call("provider.init", {
       target,
       storageDir,
       providerId: "fixture",
+      pluginId: "fixture-provider",
       gatewayHooksGranted: true,
       options: { value: "from-options" },
     });
@@ -342,7 +430,7 @@ async function privateFiles(directory) {
   const files = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const name = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await privateFiles(name));
+    if (entry.isDirectory()) files.push(...(await privateFiles(name)));
     else if (entry.isFile()) files.push(name);
   }
   return files;
@@ -352,11 +440,21 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   const { launch } = await fixture(t);
   const { client, initialized } = await launch();
   assert.equal(initialized.protocolVersion, 1);
-  assert.ok(initialized.providers.some((provider) => provider.id === "fixture"));
-  const schema = initialized.providers.find((provider) => provider.id === "fixture");
+  assert.ok(
+    initialized.providers.some((provider) => provider.id === "fixture"),
+  );
+  const schema = initialized.providers.find(
+    (provider) => provider.id === "fixture",
+  );
   assert.equal(schema.methods[1].prompts[0].label, "Account label");
   assert.deepEqual(schema.options, [
-    { key: "freeOnly", label: "Free models only", labels: { zh: "仅免费模型" }, default: false, filtersModels: true },
+    {
+      key: "freeOnly",
+      label: "Free models only",
+      labels: { zh: "仅免费模型" },
+      default: false,
+      filtersModels: true,
+    },
     { key: "fast", label: "Use fast path", default: true },
   ]);
   assert.ok(schema.capabilities.includes("keepAlive"));
@@ -394,6 +492,15 @@ test("loads the package server export and isolates API-key accounts", async (t) 
         needURL: true,
         reads: true,
       },
+      {
+        id: "signed",
+        name: "Signed Search",
+        keyOptional: false,
+        needURL: false,
+        reads: true,
+        auth: "fixture",
+        accounts: [],
+      },
     ],
   });
   assert.deepEqual(
@@ -430,11 +537,105 @@ test("loads the package server export and isolates API-key accounts", async (t) 
       },
     },
   );
-  const accountA = await client.call("provider.apiKey", { account: "card-A", method: 1, key: "key-A", inputs: { label: "Account A" } });
+  const accountA = await client.call("provider.apiKey", {
+    account: "card-A",
+    method: 1,
+    key: "key-A",
+    inputs: { label: "Account A" },
+  });
   assert.equal(accountA.authenticated, true);
   assert.equal(Object.hasOwn(accountA, "accountCredentials"), false);
-  await client.call("provider.apiKey", { account: "card-B", method: 1, key: "key-B" });
-  assert.ok(modelIds(await client.call("provider.models", { providerId: "card-A" })).includes("model-key-A"));
+  await client.call("provider.apiKey", {
+    account: "card-B",
+    method: 1,
+    key: "key-B",
+  });
+  assert.deepEqual(await client.call("plugin.search.list"), {
+    searches: [
+      {
+        id: "fixture",
+        name: "Fixture Search",
+        keysURL: "https://search.example.invalid/keys",
+        keyOptional: false,
+        needURL: true,
+        reads: true,
+      },
+      {
+        id: "signed",
+        name: "Signed Search",
+        keyOptional: false,
+        needURL: false,
+        reads: true,
+        auth: "fixture",
+        accounts: ["card-A", "card-B"],
+      },
+    ],
+  });
+  assert.deepEqual(
+    await client.call("plugin.search.execute", {
+      searchId: "signed",
+      provider: "fixture",
+      account: "card-A",
+      query: "private",
+    }),
+    {
+      pages: [
+        {
+          title: "Signed result",
+          url: "https://search.example.invalid/signed",
+          text: "private:key-A",
+          age: "",
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.search.read", {
+      searchId: "signed",
+      provider: "fixture",
+      account: "card-A",
+      page: "https://page.example.invalid/signed",
+    }),
+    {
+      page: {
+        title: "",
+        url: "https://page.example.invalid/signed",
+        text: "signed-read:key-A",
+      },
+    },
+  );
+  await assert.rejects(
+    client.call("plugin.search.execute", {
+      searchId: "signed",
+      provider: "fixture",
+      account: "card-missing",
+      query: "private",
+    }),
+    /not signed in|signed out|credentials/,
+  );
+  assert.deepEqual(
+    await client.call("plugin.search.execute", {
+      searchId: "signed",
+      provider: "fixture",
+      account: "card-B",
+      query: "private",
+    }),
+    {
+      pages: [
+        {
+          title: "Signed result",
+          url: "https://search.example.invalid/signed",
+          text: "private:key-B",
+          age: "",
+        },
+      ],
+    },
+  );
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { providerId: "card-A" }),
+    ).includes("model-key-A"),
+  );
   const filtered = await client.call("provider.models", {
     provider: "fixture",
     account: "card-A",
@@ -449,37 +650,73 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   });
   assert.ok(!modelIds(unfiltered).includes("model-free-only"));
   assert.ok(modelIds(unfiltered).includes("model-fast"));
-  assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "card-B" }),
+    ).includes("model-key-B"),
+  );
   const usage = await client.call("provider.usage", { account: "card-A" });
   assert.equal(usage.success, true);
+  assert.deepEqual(usage.actions, [
+    { id: "claim", label: "Claim reward", confirm: "Claim now?" },
+  ]);
+  assert.deepEqual(
+    await client.call("provider.action", {
+      provider: "fixture",
+      account: "card-A",
+      id: "claim",
+    }),
+    { message: "Action claim", url: "https://example.invalid/action" },
+  );
+  await assert.rejects(
+    client.call("provider.action", {
+      provider: "fixture",
+      account: "card-A",
+      id: "other",
+    }),
+  );
   assert.equal(usage.credentialStatus, "valid");
   assert.equal(usage.planName, "Fixture Plan");
   assert.equal(usage.tiers[0].utilization, 42);
   const checkin = await client.call("provider.checkin", { account: "card-A" });
   assert.equal(checkin.outcome, "claimed");
   assert.equal(checkin.credit, 5);
-  await client.call("provider.apiKey", { account: "action-account", method: 1, key: "action-key" });
-  const actionRequired = await client.call("provider.checkin", { account: "action-account" });
+  await client.call("provider.apiKey", {
+    account: "action-account",
+    method: 1,
+    key: "action-key",
+  });
+  const actionRequired = await client.call("provider.checkin", {
+    account: "action-account",
+  });
   assert.equal(actionRequired.outcome, "action_required");
   assert.equal(actionRequired.message, "Finish setup in the vendor portal");
   await client.call("provider.logout", { account: "card-A" });
   await assert.rejects(client.call("provider.models", { account: "card-A" }));
-  assert.ok(modelIds(await client.call("provider.models", { account: "card-B" })).includes("model-key-B"));
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "card-B" }),
+    ).includes("model-key-B"),
+  );
 });
 
 test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
-  assert.deepEqual(
-    await client.call("plugin.gateway.onRequest", {
-      body: { model: "rewrite-me", messages: [] },
-      context: { model: "rewrite-me", protocol: "claude" },
-    }),
-    {
-      action: "continue",
-      body: { model: "rewritten", messages: [], middlewareSeen: "claude" },
-    },
-  );
+  const rewritten = await client.call("plugin.gateway.onRequest", {
+    body: { model: "rewrite-me", messages: [] },
+    context: { model: "rewrite-me", protocol: "claude" },
+  });
+  assert.equal(rewritten.action, "continue");
+  assert.equal(typeof rewritten.requestId, "string");
+  assert.deepEqual(rewritten.body, {
+    model: "rewritten",
+    messages: [],
+    middlewareSeen: "claude",
+  });
+  await client.call("plugin.gateway.finish", {
+    requestId: rewritten.requestId,
+  });
   assert.deepEqual(
     await client.call("plugin.gateway.onRequest", {
       body: { model: "reject" },
@@ -487,33 +724,179 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
     }),
     { action: "reject", status: 403, message: "blocked by fixture" },
   );
+  const started = await client.call("plugin.gateway.onRequest", {
+    body: { model: "ordinary", messages: [] },
+    context: { model: "ordinary", protocol: "claude" },
+  });
+  assert.equal(typeof started.requestId, "string");
+  assert.deepEqual(
+    await client.call("plugin.gateway.onResponse", {
+      requestId: started.requestId,
+      payload: { ok: true },
+      context: { success: true },
+    }),
+    {
+      results: [
+        {
+          defined: true,
+          value: {
+            ok: true,
+            responseHookSeen: true,
+            stateSeen: "gateway-onRequest",
+          },
+        },
+        null,
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onProvider", {
+      requestId: started.requestId,
+      payload: { model: "ordinary" },
+      context: { provider: { id: "upstream" } },
+    }),
+    {
+      results: [
+        {
+          defined: true,
+          value: { model: "ordinary", providerHookSeen: { id: "upstream" } },
+        },
+        null,
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onAccount", {
+      payload: { skipMe: true },
+      context: { provider: "upstream" },
+    }),
+    { results: [{ defined: true, value: { skip: true } }, null] },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onEvent", {
+      requestId: started.requestId,
+      payload: { message: "hello" },
+      context: { event: "message" },
+    }),
+    {
+      results: [
+        { defined: true, value: { message: "hello", gatewayEvent: "message" } },
+        {
+          defined: true,
+          value: { message: "hello", middlewareEvent: "message" },
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.onSignIn", {
+      payload: { provider: "fixture", account: "card-A", state: "signed_in" },
+    }),
+    {
+      results: [
+        {
+          defined: true,
+          value: {
+            provider: "fixture",
+            account: "card-A",
+            state: "signed_in",
+            signInHookSeen: true,
+          },
+        },
+        null,
+      ],
+    },
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.finish", {
+      requestId: started.requestId,
+    }),
+    { closed: true },
+  );
+  assert.deepEqual(await client.call("plugin.gateway.strategies.list"), {
+    strategies: [
+      { pluginId: "fixture-provider", name: "fixture-provider/reverse" },
+      { pluginId: "fixture-provider", name: "fixture-provider/invalid" },
+    ],
+  });
+  assert.deepEqual(
+    await client.call("plugin.gateway.strategy.order", {
+      name: "fixture-provider/reverse",
+      pool: "claude",
+      seats: [{ key: "a" }, { key: "b" }, { key: "c" }],
+    }),
+    { order: [2, 1, 0] },
+  );
+  await assert.rejects(
+    client.call("plugin.gateway.strategy.order", {
+      name: "fixture-provider/invalid",
+      pool: "claude",
+      seats: [{ key: "a" }, { key: "b" }],
+    }),
+    /duplicate seat index/,
+  );
+  assert.deepEqual(
+    await client.call("plugin.gateway.usage", {
+      row: { status: 200, model: "safe" },
+    }),
+    { results: [{ delivered: true }] },
+  );
 });
 
 test("supports code and automatic OAuth callbacks and cancels late credentials", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
-  const code = await client.call("provider.authorize", { account: "code-account", method: 0, inputs: { label: "Code account" } });
+  const code = await client.call("provider.authorize", {
+    account: "code-account",
+    method: 0,
+    inputs: { label: "Code account" },
+  });
   assert.equal(code.method, "code");
   assert.equal(code.url, "https://example.invalid/authorize");
-  const codeResult = await client.call("provider.callback", { session: code.session, code: "CODE" });
+  const codeResult = await client.call("provider.callback", {
+    session: code.session,
+    code: "CODE",
+  });
   assert.equal(codeResult.ok, true);
   assert.equal(codeResult.account, "code-account");
   assert.equal(codeResult.authenticated, true);
   assert.equal(Object.hasOwn(codeResult, "accountCredentials"), false);
-  assert.ok(modelIds(await client.call("provider.models", { account: "code-account" })).includes("model-code-access"));
-  const automatic = await client.call("provider.authorize", { account: "auto-account", method: 2 });
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "code-account" }),
+    ).includes("model-code-access"),
+  );
+  const automatic = await client.call("provider.authorize", {
+    account: "auto-account",
+    method: 2,
+  });
   assert.equal(automatic.method, "auto");
-  const autoResult = await client.call("provider.callback", { session: automatic.session });
+  const autoResult = await client.call("provider.callback", {
+    session: automatic.session,
+  });
   assert.equal(autoResult.authenticated, true);
   assert.equal(Object.hasOwn(autoResult, "accountCredentials"), false);
-  assert.ok(modelIds(await client.call("provider.models", { account: "auto-account" })).includes("model-auto-access"));
-  const slow = await client.call("provider.authorize", { account: "cancel-account", method: 0, inputs: { slow: true } });
-  const completion = client.call("provider.callback", { session: slow.session, code: "CODE" });
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "auto-account" }),
+    ).includes("model-auto-access"),
+  );
+  const slow = await client.call("provider.authorize", {
+    account: "cancel-account",
+    method: 0,
+    inputs: { slow: true },
+  });
+  const completion = client.call("provider.callback", {
+    session: slow.session,
+    code: "CODE",
+  });
   await delay(20);
   await client.call("provider.cancel", { session: slow.session });
   await assert.rejects(completion);
   await delay(150);
-  await assert.rejects(client.call("provider.models", { account: "cancel-account" }));
+  await assert.rejects(
+    client.call("provider.models", { account: "cancel-account" }),
+  );
 });
 
 test("persists private accounts across restarts and refreshes an account once", async (t) => {
@@ -521,45 +904,90 @@ test("persists private accounts across restarts and refreshes an account once", 
   const first = await launch();
   const imported = await first.client.call("provider.import", {
     account: "persisted-account",
-    auth: { type: "oauth", access: "old-access", refresh: "refresh-token", expires: Date.now() + 3600000 },
+    auth: {
+      type: "oauth",
+      access: "old-access",
+      refresh: "refresh-token",
+      expires: Date.now() + 3600000,
+    },
   });
   assert.equal(imported.authenticated, true);
   assert.equal(Object.hasOwn(imported, "accountCredentials"), false);
   await first.client.stop();
   const stored = await privateFiles(storageDir);
   assert.ok(stored.length > 0, "account credentials were stored");
-  assert.ok((await Promise.all(stored.map((file) => readFile(file, "utf8")))).some((text) => text.includes("refresh-token")));
+  assert.ok(
+    (await Promise.all(stored.map((file) => readFile(file, "utf8")))).some(
+      (text) => text.includes("refresh-token"),
+    ),
+  );
   if (process.platform !== "win32") {
-    for (const file of stored) assert.equal((await stat(file)).mode & 0o777, 0o600);
+    for (const file of stored)
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
   }
   const { client } = await launch();
-  assert.ok(modelIds(await client.call("provider.models", { account: "persisted-account" })).includes("model-old-access"));
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "persisted-account" }),
+    ).includes("model-old-access"),
+  );
   const refreshed = await Promise.all([
     client.call("provider.refresh", { account: "persisted-account" }),
     client.call("provider.refresh", { account: "persisted-account" }),
   ]);
   assert.ok(refreshed.every((result) => result.authenticated === true));
-  assert.ok(refreshed.every((result) => !Object.hasOwn(result, "accountCredentials")));
-  const models = modelIds(await client.call("provider.models", { account: "persisted-account" }));
+  assert.ok(
+    refreshed.every((result) => !Object.hasOwn(result, "accountCredentials")),
+  );
+  const models = modelIds(
+    await client.call("provider.models", { account: "persisted-account" }),
+  );
   assert.ok(models.includes("model-refreshed-1"));
   assert.ok(models.includes("refresh-count-1"));
-  const notDue = await client.call("provider.keepAlive", { account: "persisted-account" });
+  const notDue = await client.call("provider.keepAlive", {
+    account: "persisted-account",
+  });
   assert.equal(notDue.due, false);
   await client.call("provider.import", {
     account: "expiring-account",
-    auth: { type: "oauth", access: "expiring-access", refresh: "expiring-refresh", expires: Date.now() - 1000 },
+    auth: {
+      type: "oauth",
+      access: "expiring-access",
+      refresh: "expiring-refresh",
+      expires: Date.now() - 1000,
+    },
   });
-  const renewed = await client.call("provider.keepAlive", { account: "expiring-account" });
-  assert.deepEqual(renewed, { due: true, renewed: true, waiting: false, gone: false, error: "" });
-  assert.ok(modelIds(await client.call("provider.models", { account: "expiring-account" })).includes("model-refreshed-2"));
+  const renewed = await client.call("provider.keepAlive", {
+    account: "expiring-account",
+  });
+  assert.deepEqual(renewed, {
+    due: true,
+    renewed: true,
+    waiting: false,
+    gone: false,
+    error: "",
+  });
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "expiring-account" }),
+    ).includes("model-refreshed-2"),
+  );
 });
 
 test("streams the loader fetch with zero initial credit and isolates abort by request id", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
-  await client.call("provider.apiKey", { account: "stream-account", method: 1, key: "stream-key" });
+  await client.call("provider.apiKey", {
+    account: "stream-account",
+    method: 1,
+    key: "stream-key",
+  });
   const stream = client.request("provider.fetch", {
-    account: "stream-account", url: "https://example.invalid/v1/stream", method: "POST", headers: {}, body: "{}",
+    account: "stream-account",
+    url: "https://example.invalid/v1/stream",
+    method: "POST",
+    headers: {},
+    body: "{}",
   });
   const head = await stream.headers;
   assert.equal(head.status, 201);
@@ -567,30 +995,49 @@ test("streams the loader fetch with zero initial credit and isolates abort by re
   await delay(30);
   assert.equal(stream.chunks.length, 0, "no payload is sent without credit");
   client.credit(stream.id, 4);
-  await waitFor(() => Buffer.concat(stream.chunks).length >= 4, "first credit was consumed");
+  await waitFor(
+    () => Buffer.concat(stream.chunks).length >= 4,
+    "first credit was consumed",
+  );
   assert.equal(Buffer.concat(stream.chunks).toString(), "abcd");
   client.credit(stream.id, 64);
   await stream.result;
   assert.equal(Buffer.concat(stream.chunks).toString(), "abcdefghijkl");
   const hold = client.request("provider.fetch", {
-    account: "stream-account", url: "https://example.invalid/v1/hold", method: "GET", headers: {},
+    account: "stream-account",
+    url: "https://example.invalid/v1/hold",
+    method: "GET",
+    headers: {},
   });
   await hold.headers;
   client.credit(hold.id, 32);
-  await waitFor(() => Buffer.concat(hold.chunks).length >= 5, "holding stream produced its first chunk");
+  await waitFor(
+    () => Buffer.concat(hold.chunks).length >= 5,
+    "holding stream produced its first chunk",
+  );
   assert.equal(Buffer.concat(hold.chunks).toString(), "first");
-  const unaffected = client.call("provider.models", { account: "stream-account" });
+  const unaffected = client.call("provider.models", {
+    account: "stream-account",
+  });
   client.send({ method: "abort", params: { id: hold.id } });
   await assert.rejects(hold.result);
   assert.ok(modelIds(await unaffected).includes("model-stream-key"));
   await delay(20);
-  assert.ok(modelIds(await client.call("provider.models", { account: "stream-account" })).includes("cancelled-bodies-1"));
+  assert.ok(
+    modelIds(
+      await client.call("provider.models", { account: "stream-account" }),
+    ).includes("cancelled-bodies-1"),
+  );
 });
 
 test("uploads large request bodies in bounded frames before plugin fetch", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
-  await client.call("provider.apiKey", { account: "upload-account", method: 1, key: "upload-key" });
+  await client.call("provider.apiKey", {
+    account: "upload-account",
+    method: 1,
+    key: "upload-key",
+  });
   const body = Buffer.alloc(150 * 1024, "a");
   const id = client.nextId;
   const request = client.request("provider.fetch", {
@@ -602,20 +1049,30 @@ test("uploads large request bodies in bounded frames before plugin fetch", async
   });
   for (let offset = 0; offset < body.length; offset += 64 * 1024) {
     const chunk = body.subarray(offset, offset + 64 * 1024);
-    client.send({ method: "body", params: { id, data: chunk.toString("base64") } });
+    client.send({
+      method: "body",
+      params: { id, data: chunk.toString("base64") },
+    });
   }
   client.send({ method: "bodyEnd", params: { id } });
   const head = await request.headers;
   assert.equal(head.status, 200);
   client.credit(id, 1024);
   await request.result;
-  assert.equal(Buffer.concat(request.chunks).toString(), `${body.length}:aaaaaaaa`);
+  assert.equal(
+    Buffer.concat(request.chunks).toString(),
+    `${body.length}:aaaaaaaa`,
+  );
 });
 
 test("resolves relative Provider routes against loader baseURL with manifest fallback", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
-  await client.call("provider.apiKey", { account: "base-account", method: 1, key: "base-key" });
+  await client.call("provider.apiKey", {
+    account: "base-account",
+    method: 1,
+    key: "base-key",
+  });
   const request = client.request("provider.fetch", {
     provider: "fixture",
     account: "base-account",
