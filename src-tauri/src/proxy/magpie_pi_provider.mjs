@@ -165,6 +165,22 @@ function text(value, fallback = "") {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
+/** Resolve Pi's literal or environment-backed API key declaration. */
+export function resolvePiConfiguredApiKey(
+  configured,
+  environment = process.env,
+) {
+  if (typeof configured !== "string" || !configured) return undefined;
+  if (configured.startsWith("!")) {
+    throw new Error(
+      "Pi Provider API-key commands are not run by CC Switch; provide the key through the account form or an environment variable",
+    );
+  }
+  const match = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(configured);
+  if (match) return text(environment[match[1]]) || undefined;
+  return configured;
+}
+
 function anthropicText(block) {
   if (typeof block === "string") return block;
   if (!block || typeof block !== "object") return "";
@@ -383,7 +399,14 @@ function normalizePiModel(providerId, provider, model, apiKey) {
       npm: "@ai-sdk/anthropic",
     },
     status: "active",
-    headers: {},
+    headers: {
+      ...(provider?.headers && typeof provider.headers === "object"
+        ? provider.headers
+        : {}),
+      ...(model?.headers && typeof model.headers === "object"
+        ? model.headers
+        : {}),
+    },
     options: {},
     cost: {
       input: model?.cost?.input ?? 0,
@@ -654,6 +677,7 @@ export async function responseFromPi(
       : {}),
     ...(providerOptions.apiKey ? { apiKey: providerOptions.apiKey } : {}),
     ...(providerOptions.baseUrl ? { baseUrl: providerOptions.baseUrl } : {}),
+    ...(providerOptions.headers ? { headers: providerOptions.headers } : {}),
     ...(providerOptions.fetch ? { fetch: providerOptions.fetch } : {}),
     ...(body.tools?.length
       ? { toolChoice: body.tool_choice?.type === "none" ? "none" : "auto" }
@@ -785,7 +809,10 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
       methods: [{ type: "api", label: "API key" }],
       async loader() {
         const stored = accountBridge.read(id);
-        const key = stored?.key ?? stored?.access;
+        const key =
+          stored?.key ??
+          stored?.access ??
+          resolvePiConfiguredApiKey(config.apiKey);
         const baseUrl = text(config.baseUrl ?? config.baseURL);
         return {
           apiKey: key,
@@ -821,7 +848,15 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
               piModel,
               body,
               init.signal,
-              { apiKey: key, baseUrl, fetch: config.fetch },
+              {
+                apiKey: key,
+                baseUrl,
+                headers: {
+                  ...(config.headers ?? {}),
+                  ...(sourceModel.headers ?? {}),
+                },
+                fetch: config.fetch,
+              },
             );
           },
         };

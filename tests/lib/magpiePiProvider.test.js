@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isPiManifest,
   piContext,
+  resolvePiConfiguredApiKey,
   responseFromPi,
   validatePiProviderRegistration,
 } from "../../src-tauri/src/proxy/magpie_pi_provider.mjs";
@@ -127,5 +128,21 @@ describe("Magpie Pi Provider adapter", () => {
         models: [{ id: "same" }, { id: "same" }],
       }),
     ).toThrow(/duplicate model ids/);
+  });
+
+  it("resolves Pi literal and explicit environment-variable API keys without shell execution", () => {
+    expect(resolvePiConfiguredApiKey("literal-key", {})).toBe("literal-key");
+    expect(
+      resolvePiConfiguredApiKey("$PI_TEST_KEY", { PI_TEST_KEY: "env-key" }),
+    ).toBe("env-key");
+    expect(
+      resolvePiConfiguredApiKey("${PI_TEST_KEY}", {
+        PI_TEST_KEY: "wrapped-key",
+      }),
+    ).toBe("wrapped-key");
+    expect(resolvePiConfiguredApiKey("$PI_MISSING", {})).toBeUndefined();
+    expect(() =>
+      resolvePiConfiguredApiKey("!secret-manager read pi", {}),
+    ).toThrow(/commands are not run by CC Switch/);
   });
 });
