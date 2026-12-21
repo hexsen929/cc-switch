@@ -252,6 +252,10 @@ describe("Provider plugin lifecycle UI", () => {
       }),
     );
     await screen.findByRole("combobox", { name: "Provider in plugin" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save plugin Provider selection" }),
+    );
+    await waitFor(() => expect(mocks.bindAccountProvider).toHaveBeenCalled());
     expect(screen.getByTestId("provider-plugin-auth-method")).toHaveTextContent(
       "Browser authorization",
     );

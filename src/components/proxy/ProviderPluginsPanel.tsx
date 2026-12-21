@@ -673,6 +673,7 @@ export function ProviderPluginsPanel() {
     )
       return;
     const generation = selectionGeneration.current;
+    activeLogin.current = null;
     setLoginBusy(true);
     try {
       const raw = await runLogin({
@@ -680,6 +681,7 @@ export function ProviderPluginsPanel() {
         ...(isApiKeyMethod ? { key: apiKey } : {}),
       });
       if (generation !== selectionGeneration.current) return;
+      if (isApiKeyMethod && (await acceptLoginResult(raw, generation))) return;
       if (await acceptLoginResult(raw, generation)) return;
       const result = record(raw);
       if (typeof result.session !== "string" || !result.session) return;
@@ -699,7 +701,11 @@ export function ProviderPluginsPanel() {
         provider: runtimeProviderId,
         session: session.id,
       };
-      if (session.url && !session.opened) {
+      if (
+        session.url &&
+        !session.opened &&
+        generation === selectionGeneration.current
+      ) {
         await settingsApi
           .openExternal(session.url)
           .catch((error) => toast.error(String(error)));
@@ -731,6 +737,7 @@ export function ProviderPluginsPanel() {
       activeLogin.current = null;
       setLoginSession(null);
       setLoginCode("");
+      rawLoginOutput.current = null;
     } catch (error) {
       setOutput(String(error));
     } finally {
