@@ -1,0 +1,899 @@
+#!/usr/bin/env node
+/**
+ * CC Switch's OpenCode v1 Provider host for Node.js 20+ or Bun.
+ *
+ * Loads an already installed JavaScript package whose exported plugin functions
+ * receive OpenCode's PluginInput and return auth/provider hooks. This implements
+ * that Provider/auth surface and Magpie's optional refresh/usage extensions. It
+ * does not implement OpenCode's session, tool, TUI, or workspace server, nor the
+ * complete Magpie plugin API. Plugins which call Bun.* must run under Bun.
+ * Package installation and dependency resolution belong to the desktop app.
+ *
+ * JSON-lines stdin/stdout methods use provider.* names. Responses are correlated
+ * by id. Fetch emits head, base64 chunks, and result:null. Fetch credit starts
+ * at zero and counts decoded body bytes. Abort stops only its request. Plugin
+ * credentials live in a private, atomically replaced account store. Public
+ * results and lifecycle events never contain account credentials.
+ */
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const rawWrite = process.stdout.write.bind(process.stdout);
+const rawError = process.stderr.write.bind(process.stderr);
+// A plugin's console output is diagnostic data, never an RPC frame.
+for (const name of ["log", "info", "debug", "warn", "error"]) {
+  console[name] = (...args) => rawError(`${args.map(String).join(" ")}\n`);
+}
+process.stdout.write = (...args) => process.stderr.write(...args);
+
+const MAX_FRAME = 2 * 1024 * 1024;
+const MAX_AUTH_BYTES = 1024 * 1024;
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
+const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const MAX_PENDING_WRITES = 8 * 1024 * 1024;
+const MAX_CREDIT = 1024 * 1024;
+const CHUNK_BYTES = 32 * 1024;
+const MAX_CALLS = 64;
+const scope = new AsyncLocalStorage();
+const requests = new Map();
+const uploads = new Map();
+const sessions = new Map();
+const refreshes = new Map();
+const loaders = new Map();
+let host;
+let initPromise;
+let initialized = false;
+let writing = Promise.resolve();
+let queuedBytes = 0;
+let inputBuffer = Buffer.alloc(0);
+let closing = false;
+
+function aborted() {
+  return new DOMException("Provider plugin operation was cancelled", "AbortError");
+}
+
+function assertActive(signal) {
+  if (signal?.aborted || closing) throw aborted();
+}
+
+function text(value, max = 256) {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function object(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function clone(value) {
+  return value === undefined ? undefined : structuredClone(value);
+}
+
+function secretStrings(value, out = []) {
+  if (typeof value === "string") {
+    if (value.length >= 4) out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) secretStrings(item, out);
+  } else if (object(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (/^(?:key|access|refresh|accessToken|refreshToken|apiKey|authorization|cookie|code)$/i.test(key)) secretStrings(item, out);
+    }
+  }
+  return out;
+}
+
+function publicError(error, requestParams) {
+  if (error?.name === "AbortError") return "Provider plugin operation was cancelled";
+  const message = typeof error?.message === "string" ? error.message : String(error);
+  // Avoid echoing known account secrets from a plugin's exception text.
+  let safe = message;
+  for (const entry of Object.values(host?.accounts ?? {})) {
+    for (const field of ["access", "refresh", "key", "apiKey", "accessToken", "refreshToken"]) {
+      const secret = entry.auth?.[field];
+      if (typeof secret === "string" && secret.length >= 4) safe = safe.split(secret).join("[redacted]");
+    }
+  }
+  for (const secret of secretStrings(requestParams)) safe = safe.split(secret).join("[redacted]");
+  return safe.slice(0, 1024);
+}
+
+function send(frame) {
+  if (closing) return Promise.reject(aborted());
+  const line = `${JSON.stringify(frame)}\n`;
+  const size = Buffer.byteLength(line);
+  if (size > MAX_FRAME || queuedBytes + size > MAX_PENDING_WRITES) {
+    return Promise.reject(new Error("Provider plugin RPC output exceeded its size limit"));
+  }
+  queuedBytes += size;
+  const next = writing.then(() => new Promise((resolve, reject) => {
+    rawWrite(line, (error) => error ? reject(error) : resolve());
+  }));
+  writing = next.catch(() => {});
+  return next.finally(() => { queuedBytes -= size; });
+}
+
+function event(name, provider, account) {
+  // No credentials, callback codes, or plugin log payloads are emitted here.
+  return send({ event: name, provider, account }).catch(() => {});
+}
+
+function bounded(promise, signal) {
+  assertActive(signal);
+  if (!signal) return Promise.resolve(promise);
+  return new Promise((resolve, reject) => {
+    const stop = () => { signal.removeEventListener("abort", stop); reject(aborted()); };
+    signal.addEventListener("abort", stop, { once: true });
+    Promise.resolve(promise).then(
+      (value) => { signal.removeEventListener("abort", stop); signal.aborted ? reject(aborted()) : resolve(value); },
+      (error) => { signal.removeEventListener("abort", stop); reject(error); },
+    );
+  });
+}
+
+function storeKey(provider, account) {
+  return JSON.stringify([provider, account]);
+}
+
+function authFor(provider, account) {
+  return clone(host.accounts[storeKey(provider, account)]?.auth);
+}
+
+function writeAccounts() {
+  const bytes = Buffer.from(JSON.stringify({ version: 1, accounts: host.accounts }));
+  if (bytes.length > MAX_AUTH_BYTES) throw new Error("Provider plugin account store exceeded its size limit");
+  const target = path.join(host.storageDir, "accounts.json");
+  const temporary = path.join(host.storageDir, `.accounts-${randomUUID()}.tmp`);
+  let file;
+  try {
+    file = fs.openSync(temporary, "wx", 0o600);
+    fs.writeFileSync(file, bytes);
+    fs.fsyncSync(file);
+    fs.closeSync(file);
+    file = undefined;
+    fs.renameSync(temporary, target);
+    if (process.platform !== "win32") fs.chmodSync(target, 0o600);
+  } finally {
+    if (file !== undefined) fs.closeSync(file);
+    try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+}
+
+function validAuth(value) {
+  if (!object(value)) return false;
+  if (value.type === "api") return typeof value.key === "string";
+  return value.type === "oauth" && (typeof value.access === "string" || typeof value.refresh === "string");
+}
+
+function normalizeAuth(value, previous) {
+  if (!object(value)) throw new Error("Provider plugin returned no account credentials");
+  const { type, provider: _provider, ...fields } = value;
+  const kind = type === "api" || "key" in fields ? "api" : "oauth";
+  const auth = { ...(previous ?? {}), ...fields, type: kind };
+  if (kind === "oauth" && typeof auth.access === "string" && !("refresh" in auth)) auth.refresh = "";
+  if (!validAuth(auth)) throw new Error("Provider plugin returned invalid account credentials");
+  if (Buffer.byteLength(JSON.stringify(auth)) > 128 * 1024) throw new Error("Provider plugin credentials exceeded their size limit");
+  return auth;
+}
+
+function keepAuth(provider, account, value, options = {}) {
+  const context = scope.getStore();
+  assertActive(options.signal ?? context?.signal);
+  if (context?.cancelled?.()) throw aborted();
+  const key = storeKey(provider, account);
+  // A logout while a loader or refresh was pending must remain a logout.
+  if (options.expected && JSON.stringify(host.accounts[key]?.auth) !== JSON.stringify(options.expected)) {
+    return authFor(provider, account);
+  }
+  const auth = normalizeAuth(value, options.merge ? authFor(provider, account) : undefined);
+  const previous = host.accounts[key];
+  host.accounts[key] = { provider, account, auth };
+  try { writeAccounts(); } catch (error) { previous ? host.accounts[key] = previous : delete host.accounts[key]; throw error; }
+  loaders.delete(key);
+  void event("auth", provider, account);
+  return clone(auth);
+}
+
+function removeAuth(provider, account) {
+  const key = storeKey(provider, account);
+  const previous = host.accounts[key];
+  if (!previous) return;
+  delete host.accounts[key];
+  try { writeAccounts(); } catch (error) { host.accounts[key] = previous; throw error; }
+  loaders.delete(key);
+  void event("auth", provider, account);
+}
+
+function contextFor(params = {}) {
+  const provider = text(params.provider ?? host.defaultProvider);
+  const registration = host.providers.get(provider);
+  if (!registration) throw new Error(`Provider plugin has no provider ${provider || "(select a provider)"}`);
+  const account = text(params.account ?? params.providerId ?? provider);
+  if (!account || account.includes("\0")) throw new Error("Provider plugin account id is invalid");
+  return { provider, account, registration, key: storeKey(provider, account) };
+}
+
+function inAccount(context, signal, fn, extras = {}) {
+  return scope.run({ ...context, signal, ...extras }, () => bounded(Promise.resolve().then(fn), signal));
+}
+
+function makeClient() {
+  const current = (id) => {
+    const context = scope.getStore();
+    if (!context) throw new Error("Provider plugin auth access requires an account-scoped operation");
+    const provider = text(id ?? context.provider);
+    if (provider !== context.provider) throw new Error("Provider plugin cannot access a different provider's account");
+    return context;
+  };
+  return {
+    auth: {
+      get: async (opts) => {
+        const c = current(opts?.path?.id ?? opts?.id ?? opts?.providerID);
+        return { data: authFor(c.provider, c.account) };
+      },
+      set: async (opts) => {
+        const c = current(opts?.path?.id ?? opts?.id ?? opts?.providerID);
+        keepAuth(c.provider, c.account, opts?.body ?? opts?.auth, { signal: c.signal });
+        return { data: true };
+      },
+      remove: async (opts) => {
+        const c = current(opts?.path?.id ?? opts?.id ?? opts?.providerID);
+        assertActive(c.signal);
+        if (c.cancelled?.()) throw aborted();
+        removeAuth(c.provider, c.account);
+        return { data: true };
+      },
+    },
+    config: { get: async () => ({ data: clone(host.config) }) },
+    app: { log: async () => ({ data: true }) },
+    tui: { showToast: async () => ({ data: true }) },
+  };
+}
+
+function pickExport(value) {
+  if (typeof value === "string") return value;
+  if (!object(value)) return undefined;
+  return pickExport(value.node) ?? pickExport(value.import) ?? pickExport(value.default);
+}
+
+function entryCandidates(target) {
+  if (!path.isAbsolute(target)) throw new Error("Provider plugin package target must be an absolute path");
+  const stat = fs.statSync(target);
+  if (!stat.isDirectory()) return [target];
+  let pkg;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(target, "package.json"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  const exports = object(pkg?.exports) ? pkg.exports : {};
+  const relative = [pickExport(exports["./server"]), pkg?.main, pickExport(exports["."]), typeof pkg?.exports === "string" ? pkg.exports : undefined];
+  const out = relative.filter((value) => typeof value === "string").map((value) => path.resolve(target, value));
+  for (const file of ["index.mjs", "index.js", "index.cjs", "index.ts", "index.tsx"]) {
+    if (fs.existsSync(path.join(target, file))) out.push(path.join(target, file));
+  }
+  return [...new Set(out)];
+}
+
+function serverFunctions(module) {
+  const first = module.default;
+  if (object(first) && ("server" in first || "id" in first || "tui" in first)) {
+    return typeof first.server === "function" ? [first.server] : [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const value of Object.values(module)) {
+    const fn = typeof value === "function" ? value : object(value) ? value.server : undefined;
+    if (typeof fn === "function" && !seen.has(fn)) { seen.add(fn); out.push(fn); }
+  }
+  return out;
+}
+
+async function initialize(params, signal) {
+  if (initialized) return info();
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    if (!object(params) || typeof params.target !== "string" || typeof params.storageDir !== "string" || !path.isAbsolute(params.storageDir)) {
+      throw new Error("provider.init requires absolute target and storageDir paths");
+    }
+    fs.mkdirSync(params.storageDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") fs.chmodSync(params.storageDir, 0o700);
+    const accountPath = path.join(params.storageDir, "accounts.json");
+    let accounts = {};
+    try {
+      const stat = fs.statSync(accountPath);
+      if (stat.size > MAX_AUTH_BYTES) throw new Error("Provider plugin account store exceeded its size limit");
+      const stored = JSON.parse(fs.readFileSync(accountPath, "utf8"));
+      if (stored.version !== 1 || !object(stored.accounts)) throw new Error("Provider plugin account store has an unrecognized format");
+      for (const [key, entry] of Object.entries(stored.accounts)) {
+        if (!object(entry) || typeof entry.provider !== "string" || typeof entry.account !== "string" || key !== storeKey(entry.provider, entry.account) || !validAuth(entry.auth)) {
+          throw new Error("Provider plugin account store is invalid");
+        }
+      }
+      accounts = stored.accounts;
+      if (process.platform !== "win32") fs.chmodSync(accountPath, 0o600);
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    host = { storageDir: params.storageDir, accounts, providers: new Map(), hooks: [], config: { provider: {} }, defaultProvider: text(params.providerId) };
+    host.pluginSettings = object(params.pluginSettings) ? clone(params.pluginSettings) : {};
+    const input = {
+      client: makeClient(),
+      directory: host.storageDir,
+      worktree: host.storageDir,
+      project: { id: "cc-switch", worktree: host.storageDir, time: { created: Date.now() } },
+      serverUrl: new URL("http://127.0.0.1"),
+      ...(globalThis.Bun?.$ ? { $: globalThis.Bun.$ } : {}),
+      magpie: {
+        option: (provider, key) => host.options?.[provider]?.[key],
+        options: (provider) => clone(host.options?.[provider] ?? {}),
+        account: (provider) => {
+          const c = scope.getStore();
+          return c?.provider === provider ? c.account : provider;
+        },
+      },
+    };
+    host.options = {
+      ...(object(params.options) ? clone(params.options) : {}),
+      ...(object(params.pluginSettings) ? clone(params.pluginSettings) : {}),
+    };
+    let loaded = false;
+    let lastError;
+    for (const candidate of entryCandidates(params.target)) {
+      assertActive(signal);
+      let module;
+      try {
+        module = await import(pathToFileURL(candidate).href);
+      } catch (error) {
+        lastError = error;
+        // A package may offer a newer ./server API and retain v1 in main.
+        continue;
+      }
+      const functions = serverFunctions(module);
+      if (!functions.length) continue;
+      // Once an entrypoint exports a plugin, an execution failure is the
+      // package's error. Falling through could execute it twice through main.
+      for (const fn of functions) {
+        const hooks = await bounded(fn(input, host.options), signal);
+        if (object(hooks)) host.hooks.push(hooks);
+      }
+      loaded = true;
+      break;
+    }
+    if (!loaded) throw new Error(`Provider plugin exports no loadable OpenCode v1 function${lastError ? ` (${publicError(lastError)})` : ""}`);
+    for (const hooks of host.hooks) {
+      if (typeof hooks.config === "function") await bounded(hooks.config(host.config), signal);
+      const auth = hooks.auth;
+      if (object(auth) && text(auth.provider)) host.providers.set(auth.provider, { auth, hooks });
+    }
+    for (const hooks of host.hooks) {
+      if (object(hooks.provider) && text(hooks.provider.id)) {
+        const old = host.providers.get(hooks.provider.id) ?? { auth: {}, hooks };
+        old.providerHook = hooks.provider;
+        host.providers.set(hooks.provider.id, old);
+      }
+    }
+    if (!host.providers.size) throw new Error("Provider plugin exports no Provider hooks");
+    if (!host.defaultProvider && host.providers.size === 1) host.defaultProvider = host.providers.keys().next().value;
+    if (host.defaultProvider && !host.providers.has(host.defaultProvider)) throw new Error("The configured provider id is not exported by this plugin");
+    initialized = true;
+    return info();
+  })();
+  try { return await initPromise; } catch (error) { initPromise = undefined; initialized = false; host = undefined; throw error; }
+}
+
+function providerData(provider) {
+  const config = host.config.provider?.[provider] ?? {};
+  return {
+    id: provider,
+    name: text(config.name, 128) || provider,
+    source: "custom",
+    npm: config.npm ?? "@ai-sdk/openai-compatible",
+    api: config.api ?? config.baseURL ?? "",
+    options: clone(config.options ?? {}),
+    models: clone(config.models ?? {}),
+  };
+}
+
+function methodSchema(method) {
+  return {
+    type: method.type === "api" ? "api" : "oauth",
+    label: text(method.label, 200) || (method.type === "api" ? "API key" : "OAuth"),
+    prompts: (Array.isArray(method.prompts) ? method.prompts : []).slice(0, 64).map((prompt) => ({
+      key: text(prompt.key),
+      label: text(prompt.label ?? prompt.message, 512),
+      type: prompt.type === "select" ? "select" : "text",
+      ...(typeof prompt.placeholder === "string" ? { placeholder: prompt.placeholder.slice(0, 512) } : {}),
+      ...(Array.isArray(prompt.options) ? { options: prompt.options.slice(0, 128).map((option) => ({ label: text(option.label, 256), value: String(option.value), ...(option.hint ? { hint: text(option.hint, 512) } : {}) })) } : {}),
+      ...(object(prompt.when) ? { when: clone(prompt.when) } : {}),
+      ...(typeof prompt.validate === "function" ? { validates: true } : {}),
+    })),
+  };
+}
+
+function info() {
+  return {
+    protocolVersion: 1,
+    runtime: { name: globalThis.Bun ? "bun" : "node", version: globalThis.Bun?.version ?? process.versions.node },
+    providers: [...host.providers].map(([id, entry]) => {
+      const data = providerData(id);
+      return {
+        id,
+        name: data.name,
+        methods: (Array.isArray(entry.auth.methods) ? entry.auth.methods : []).map(methodSchema),
+        models: normalizeModels(data.models, id),
+        accounts: Object.values(host.accounts).filter((account) => account.provider === id).map(({ account, auth }) => ({ id: account, type: auth.type, authenticated: true })),
+        capabilities: [
+          ...(entry.auth.methods?.length ? ["login"] : []),
+          ...((entry.providerHook?.models || entry.auth.models || Object.keys(data.models).length) ? ["models"] : []),
+          "transport",
+          ...(typeof entry.auth.usage === "function" ? ["quota"] : []),
+        ],
+      };
+    }),
+  };
+}
+
+function getMethod(context, params, expected) {
+  const methods = context.registration.auth.methods ?? [];
+  const index = Number.isInteger(params.method) ? params.method : methods.findIndex((method) => method.type === expected);
+  const method = methods[index];
+  if (!method || method.type !== expected) throw new Error(`Provider plugin has no ${expected} authorization method`);
+  const inputs = object(params.inputs) ? clone(params.inputs) : {};
+  for (const prompt of method.prompts ?? []) {
+    if (typeof prompt.condition === "function" && !prompt.condition(inputs)) continue;
+    if (object(prompt.when)) {
+      const match = inputs[prompt.when.key] === prompt.when.value;
+      if (prompt.when.op === "eq" ? !match : match) continue;
+    }
+    if (typeof prompt.validate === "function" && inputs[prompt.key] !== undefined) {
+      const reason = prompt.validate(String(inputs[prompt.key]));
+      if (typeof reason === "string" && reason) throw new Error(reason.slice(0, 512));
+    }
+    if (prompt.type === "select" && inputs[prompt.key] !== undefined && !prompt.options?.some((option) => String(option.value) === String(inputs[prompt.key]))) {
+      throw new Error(`Invalid choice for ${text(prompt.key)}`);
+    }
+  }
+  return { method, inputs };
+}
+
+function saved(context) {
+  return { ok: true, provider: context.provider, account: context.account, authenticated: true };
+}
+
+async function authorize(params, signal) {
+  const context = contextFor(params);
+  const { method, inputs } = getMethod(context, params, "oauth");
+  if (typeof method.authorize !== "function") throw new Error("Provider plugin OAuth method has no authorize hook");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  let result;
+  try {
+    result = await inAccount(context, controller.signal, () => method.authorize(method.prompts?.length ? inputs : undefined, { signal: controller.signal }));
+  } finally { signal.removeEventListener("abort", cancel); }
+  if (result?.type === "failed" || result?.ok === false) throw new Error(text(result.error, 512) || "Provider plugin sign-in failed");
+  if (typeof result?.callback !== "function") throw new Error("Provider plugin authorization returned no callback");
+  const session = randomUUID();
+  sessions.set(session, { context, authorization: result, controller, expires: Date.now() + 10 * 60 * 1000 });
+  return { ok: true, session, url: typeof result.url === "string" ? result.url : "", instructions: typeof result.instructions === "string" ? result.instructions : "", method: result.method === "code" ? "code" : "auto", opened: result.opened === true };
+}
+
+async function callback(params, signal) {
+  const id = text(params.session);
+  const session = sessions.get(id);
+  if (!session || session.completing || session.expires < Date.now()) throw new Error("Provider plugin authorization session is absent, expired, or already completing");
+  session.completing = true;
+  const stop = () => session.controller.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const { context, authorization, controller } = session;
+    const code = authorization.method === "code" ? String(params.code ?? "") : undefined;
+    const result = await inAccount(context, controller.signal, () => authorization.callback(code, { signal: controller.signal }), { cancelled: () => sessions.get(id) !== session });
+    assertActive(controller.signal);
+    if (sessions.get(id) !== session) throw aborted();
+    if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin sign-in failed");
+    const current = authFor(context.provider, context.account);
+    if (validAuth(result)) keepAuth(context.provider, context.account, result, { signal: controller.signal });
+    else if (!validAuth(current)) throw new Error("Provider plugin sign-in completed without saving credentials");
+    return saved(context);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    sessions.delete(id);
+  }
+}
+
+async function cancelSignIn(params) {
+  const id = text(params.session);
+  const session = sessions.get(id);
+  if (session) { sessions.delete(id); session.controller.abort(); }
+  return { ok: true, cancelled: true };
+}
+
+async function apiKey(params, signal) {
+  const context = contextFor(params);
+  const { method, inputs } = getMethod(context, params, "api");
+  let result = typeof method.authorize === "function"
+    ? await inAccount(context, signal, () => method.authorize(inputs, { signal }))
+    : { type: "success", key: String(params.key ?? "") };
+  if (result?.type === "success" && !("key" in result) && !("access" in result) && !("refresh" in result)) {
+    const current = authFor(context.provider, context.account);
+    if (validAuth(current)) return saved(context);
+  }
+  if (result?.type !== "success" && validAuth(authFor(context.provider, context.account))) return saved(context);
+  if (result?.type !== "success") throw new Error(text(result?.error, 512) || "Provider plugin API key sign-in failed");
+  if (!("key" in result) && !("access" in result) && !("refresh" in result)) result = { ...result, key: String(params.key ?? "") };
+  if (validAuth(result)) keepAuth(context.provider, context.account, result, { signal });
+  else if (!validAuth(authFor(context.provider, context.account))) throw new Error("Provider plugin API key sign-in completed without saving credentials");
+  return saved(context);
+}
+
+async function importAccounts(params, signal) {
+  const context = contextFor(params);
+  if (object(params.auth)) {
+    keepAuth(context.provider, context.account, params.auth, { signal });
+    return saved(context);
+  }
+  const hook = context.registration.auth.import;
+  if (typeof hook !== "function") throw new Error("Provider plugin has no account import hook");
+  const texts = (Array.isArray(params.texts) ? params.texts : []).filter((value) => typeof value === "string");
+  const result = await inAccount(context, signal, () => hook(texts, { signal }));
+  const list = (Array.isArray(result) ? result : [result]).slice(0, 100);
+  const accounts = [];
+  for (const value of list) {
+    assertActive(signal);
+    if (value?.type !== "success") throw new Error(text(value?.error, 512) || "Provider plugin account import failed");
+    const account = list.length === 1 ? context.account : `${context.account}#${randomUUID()}`;
+    keepAuth(context.provider, account, value, { signal });
+    accounts.push(account);
+  }
+  return { ok: true, provider: context.provider, account: accounts[0], accounts, authenticated: accounts.length > 0 };
+}
+
+async function refresh(context, signal, force = false) {
+  const auth = authFor(context.provider, context.account);
+  const hook = context.registration.auth.refresh;
+  const lead = Number.isFinite(context.registration.auth.refreshLead) ? Math.max(0, context.registration.auth.refreshLead) : 5 * 60 * 1000;
+  const expires = Number(auth?.expires ?? auth?.expiresAt);
+  const expiresAt = Number.isFinite(expires) ? (expires < 1e11 ? expires * 1000 : expires) : undefined;
+  if (!auth || typeof hook !== "function" || auth.type !== "oauth" || (!force && (!Number.isFinite(expiresAt) || expiresAt > Date.now() + lead))) return;
+  if (refreshes.has(context.key)) return bounded(refreshes.get(context.key), signal);
+  const renewal = inAccount(context, signal, async () => {
+    const result = await hook(clone(auth), providerData(context.provider));
+    assertActive(signal);
+    const next = validAuth(result) ? result : authFor(context.provider, context.account);
+    if (!validAuth(next)) throw new Error("Provider plugin did not return refreshed credentials");
+    if (next !== auth) keepAuth(context.provider, context.account, next, { signal, expected: auth, merge: true });
+  });
+  refreshes.set(context.key, renewal);
+  try { await renewal; } finally { if (refreshes.get(context.key) === renewal) refreshes.delete(context.key); }
+}
+
+async function optionsFor(context, signal) {
+  await refresh(context, signal);
+  const auth = authFor(context.provider, context.account);
+  const fingerprint = JSON.stringify(auth);
+  const cached = loaders.get(context.key);
+  if (cached?.fingerprint === fingerprint) return cached.options;
+  const loader = context.registration.auth.loader;
+  const options = typeof loader === "function"
+    ? await inAccount(context, signal, () => loader(async () => authFor(context.provider, context.account), providerData(context.provider))) ?? {}
+    : {};
+  assertActive(signal);
+  const kept = { ...options };
+  if (!kept.apiKey && auth?.type === "api") kept.apiKey = auth.key;
+  loaders.set(context.key, { fingerprint: JSON.stringify(authFor(context.provider, context.account)), options: kept });
+  return kept;
+}
+
+function normalizeModels(value, provider) {
+  const models = object(value) && object(value.models) ? value.models : value;
+  const entries = Array.isArray(models) ? models.map((model, index) => [String(index), model]) : object(models) ? Object.entries(models) : [];
+  const out = [];
+  for (const [key, value] of entries.slice(0, 512)) {
+    const model = typeof value === "string" ? { id: value } : object(value) ? value : {};
+    const id = text(model.id ?? key);
+    if (!id) continue;
+    out.push({ ...clone(model), id, name: text(model.name, 256) || id, ownedBy: provider });
+  }
+  return out;
+}
+
+async function models(params, signal) {
+  const context = contextFor(params);
+  await refresh(context, signal);
+  const given = providerData(context.provider);
+  const providerHook = context.registration.providerHook?.models;
+  const authHook = context.registration.auth.models;
+  const result = typeof providerHook === "function"
+    ? await inAccount(context, signal, () => providerHook(given, { auth: authFor(context.provider, context.account), signal }))
+    : typeof authHook === "function"
+      ? await inAccount(context, signal, () => authHook(async () => authFor(context.provider, context.account), given, { signal }))
+      : given.models;
+  return { models: normalizeModels(result, context.provider) };
+}
+
+function timestamp(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const date = new Date(value < 1e11 ? value * 1000 : value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
+  return null;
+}
+
+async function usage(params, signal) {
+  const context = contextFor(params);
+  await refresh(context, signal);
+  const hook = context.registration.auth.usage;
+  if (typeof hook !== "function") throw new Error("Provider plugin does not provide usage");
+  const result = await inAccount(context, signal, () => hook(async () => authFor(context.provider, context.account), providerData(context.provider), { signal }));
+  if (!object(result)) throw new Error("Provider plugin returned invalid usage");
+  if (Array.isArray(result.tiers) && typeof result.success === "boolean") return { ...result, tool: context.provider, queriedAt: Date.now() };
+  const tiers = [];
+  for (const window of (Array.isArray(result.windows) ? result.windows : []).slice(0, 64)) {
+    // A window without a share is unknown. It must never be displayed as 0%.
+    if (!Number.isFinite(window?.used)) continue;
+    const name = text(window.name, 64);
+    if (!name) continue;
+    tiers.push({ name, utilization: Math.min(100, Math.max(0, window.used)), resetsAt: timestamp(window.resetsAt) ?? (Number.isFinite(window.resetSecs) ? new Date(Date.now() + window.resetSecs * 1000).toISOString() : null), ...(Number.isFinite(window.span) && window.span > 0 ? { paceWindow: { seconds: Math.round(window.span) } } : {}) });
+  }
+  return { tool: context.provider, credentialStatus: result.signIn === "expired" ? "expired" : "valid", credentialMessage: result.error ? text(result.error, 512) : null, success: !result.error, tiers, extraUsage: null, planName: text(result.plan, 200) || undefined, error: result.error ? text(result.error, 512) : null, queriedAt: Date.now() };
+}
+
+function createUpload(id) {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return {
+    id,
+    chunks: [],
+    bytes: 0,
+    ended: false,
+    error: undefined,
+    promise,
+    push(encoded) {
+      if (this.ended) return;
+      if (typeof encoded !== "string" || encoded.length > Math.ceil(MAX_UPLOAD_CHUNK_BYTES * 4 / 3) + 8 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+        this.fail("Provider request body chunk is invalid");
+        return;
+      }
+      const chunk = Buffer.from(encoded, "base64");
+      if (chunk.length > MAX_UPLOAD_CHUNK_BYTES || this.bytes + chunk.length > MAX_UPLOAD_BYTES) {
+        this.fail("Provider request body exceeded its size limit");
+        return;
+      }
+      this.chunks.push(chunk);
+      this.bytes += chunk.length;
+    },
+    finish() {
+      if (this.ended) return;
+      this.ended = true;
+      const body = Buffer.concat(this.chunks, this.bytes);
+      this.chunks = [];
+      resolve(body);
+    },
+    fail(message) {
+      if (this.ended) return;
+      this.ended = true;
+      this.error = message;
+      this.chunks = [];
+      resolve(null);
+    },
+    cancel() { this.fail("Provider request body upload was cancelled"); },
+  };
+}
+
+async function waitCredit(record) {
+  assertActive(record.controller.signal);
+  if (record.credit > 0) return;
+  await bounded(new Promise((resolve) => { record.creditWaiter = resolve; }), record.controller.signal);
+  record.creditWaiter = undefined;
+  assertActive(record.controller.signal);
+}
+
+async function fetchProvider(id, params, record) {
+  const context = contextFor(params);
+  const signal = record.controller.signal;
+  if (params.bodyStream) {
+    const upload = record.upload;
+    if (!upload) throw new Error("Provider request body upload was not registered");
+    const body = await bounded(upload.promise, signal);
+    if (upload.error) throw new Error(upload.error);
+    if (!Buffer.isBuffer(body)) throw aborted();
+    params = { ...params, bodyBytes: body };
+  }
+  await inAccount(context, signal, async () => {
+    const options = await optionsFor(context, signal);
+    const config = providerData(context.provider);
+    const headers = new Headers(options.headers ?? {});
+    const npm = text(params.npm ?? config.npm);
+    if (options.apiKey) {
+      if (npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google-vertex/anthropic") headers.set("x-api-key", options.apiKey);
+      else if (npm === "@ai-sdk/google") headers.set("x-goog-api-key", options.apiKey);
+      else headers.set("authorization", `Bearer ${options.apiKey}`);
+    }
+    for (const [key, value] of Object.entries(params.headers ?? {})) headers.set(key, String(value));
+    for (const hooks of host.hooks) {
+      if (typeof hooks["chat.headers"] !== "function") continue;
+      const output = { headers: {} };
+      await hooks["chat.headers"]({ sessionID: text(params.session), agent: "build", model: { id: text(params.model), providerID: context.provider, api: { id: text(params.model), npm } }, provider: { source: "custom", info: config, options } }, output);
+      for (const [key, value] of Object.entries(output.headers ?? {})) headers.set(key, String(value));
+    }
+    assertActive(signal);
+    let url = String(params.url ?? "");
+    if (!URL.canParse(url) && options.baseURL) url = new URL(url, `${options.baseURL.replace(/\/$/, "")}/`).href;
+    const parsed = new URL(url);
+    if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("Provider plugin fetch requires HTTP or HTTPS");
+    const method = String(params.method ?? "POST").toUpperCase();
+    const body = Buffer.isBuffer(params.bodyBytes) ? params.bodyBytes : params.bodyEncoding === "base64" ? Buffer.from(String(params.body ?? ""), "base64") : params.body === undefined ? undefined : String(params.body);
+    const implementation = typeof options.fetch === "function" ? options.fetch : globalThis.fetch;
+    const response = await bounded(implementation(url, { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body }), signal }), signal);
+    if (!response || typeof response.status !== "number" || !response.headers) throw new Error("Provider plugin fetch returned no Response");
+    record.body = response.body;
+    const responseHeaders = {};
+    let headerBytes = 0;
+    response.headers.forEach((value, key) => { headerBytes += Buffer.byteLength(key) + Buffer.byteLength(value); responseHeaders[key] = value; });
+    if (Object.keys(responseHeaders).length > 256 || headerBytes > 64 * 1024) throw new Error("Provider plugin response headers exceeded their size limit");
+    // Node/Bun fetch decodes response bodies before handing them to a plugin.
+    delete responseHeaders["content-encoding"];
+    delete responseHeaders["content-length"];
+    await send({ id, event: "head", status: response.status, headers: responseHeaders });
+    if (!response.body) return;
+    const reader = response.body.getReader();
+    record.reader = reader;
+    let total = 0;
+    try {
+      while (true) {
+        // Do not pull the upstream reader before the parent allows body bytes.
+        await waitCredit(record);
+        const part = await bounded(reader.read(), signal);
+        if (part.done) break;
+        const bytes = Buffer.from(part.value);
+        total += bytes.length;
+        if (total > MAX_RESPONSE_BYTES) throw new Error("Provider plugin response exceeded its size limit");
+        for (let offset = 0; offset < bytes.length;) {
+          await waitCredit(record);
+          const count = Math.min(CHUNK_BYTES, record.credit, bytes.length - offset);
+          record.credit -= count;
+          const chunk = bytes.subarray(offset, offset + count);
+          offset += count;
+          assertActive(signal);
+          await send({ id, event: "chunk", data: chunk.toString("base64") });
+        }
+      }
+    } finally {
+      if (signal.aborted) await reader.cancel().catch(() => {});
+      reader.releaseLock();
+      record.reader = undefined;
+      record.body = undefined;
+    }
+  });
+}
+
+const handlers = {
+  "provider.init": initialize,
+  "provider.providers": async () => info(),
+  "provider.authorize": authorize,
+  "provider.callback": callback,
+  "provider.cancel": cancelSignIn,
+  "provider.apiKey": apiKey,
+  "provider.import": importAccounts,
+  "provider.logout": async (params) => { const context = contextFor(params); removeAuth(context.provider, context.account); return { ok: true, provider: context.provider, account: context.account, authenticated: false }; },
+  "provider.refresh": async (params, signal) => { const context = contextFor(params); await refresh(context, signal, true); return saved(context); },
+  "provider.models": models,
+  "provider.usage": usage,
+};
+
+function abortRequest(id) {
+  const record = requests.get(id);
+  if (!record) return;
+  record.controller.abort();
+  record.upload?.cancel();
+  uploads.delete(id);
+  record.creditWaiter?.();
+  void record.reader?.cancel().catch(() => {});
+  if (!record.reader) void record.body?.cancel().catch(() => {});
+}
+
+function handle(message) {
+  if (!object(message)) throw new Error("Provider plugin RPC frame must be an object");
+  if (message.method === "abort") { abortRequest(message.params?.id); return; }
+  if (message.method === "body") {
+    const id = message.params?.id;
+    const record = requests.get(id);
+    const upload = uploads.get(id);
+    if (!record || !upload) return;
+    upload.push(message.params?.data);
+    if (upload.error) {
+      uploads.delete(id);
+      record.controller.abort();
+    }
+    return;
+  }
+  if (message.method === "bodyEnd") {
+    const id = message.params?.id;
+    const upload = uploads.get(id);
+    if (!requests.has(id) || !upload) return;
+    uploads.delete(id);
+    upload.finish();
+    return;
+  }
+  if (message.method === "credit") {
+    const record = requests.get(message.params?.id);
+    const count = message.params?.n;
+    if (record && Number.isSafeInteger(count) && count > 0) {
+      record.credit = Math.min(MAX_CREDIT, record.credit + count);
+      record.creditWaiter?.();
+    }
+    return;
+  }
+  const id = message.id;
+  if (!Number.isSafeInteger(id) || id < 0) throw new Error("Provider plugin RPC request id is invalid");
+  if (requests.has(id)) { void send({ id, error: { message: "Provider plugin RPC request id is already in use" } }); return; }
+  if (requests.size >= MAX_CALLS) { void send({ id, error: { message: "Provider plugin has too many in-flight calls" } }); return; }
+  const params = object(message.params) ? message.params : {};
+  let upload;
+  if (message.method === "provider.fetch" && params.bodyStream) {
+    if (params.bodyStream.id !== id || uploads.has(id)) {
+      void send({ id, error: { message: "Provider request body stream id is invalid" } });
+      return;
+    }
+    upload = createUpload(id);
+    uploads.set(id, upload);
+  }
+  const record = { controller: new AbortController(), credit: 0, upload };
+  requests.set(id, record);
+  void (async () => {
+    try {
+      if (message.method !== "provider.init") {
+        if (initPromise) await bounded(initPromise, record.controller.signal);
+        if (!initialized) throw new Error("Provider plugin host has not been initialized");
+      }
+      let result;
+      if (message.method === "provider.fetch") await fetchProvider(id, params, record);
+      else {
+        const handler = handlers[message.method];
+        if (!handler) throw new Error("Provider plugin RPC method is not supported");
+        result = await handler(params, record.controller.signal);
+      }
+      assertActive(record.controller.signal);
+      await send({ id, result: result ?? null });
+    } catch (error) {
+      await send({ id, error: { message: publicError(error, message.params) } }).catch(() => {});
+    } finally {
+      requests.delete(id);
+      uploads.delete(id);
+      upload?.cancel();
+    }
+  })();
+}
+
+function close() {
+  closing = true;
+  for (const [id] of requests) abortRequest(id);
+  for (const session of sessions.values()) session.controller.abort();
+  sessions.clear();
+}
+
+const expiryTimer = setInterval(() => {
+  for (const [id, session] of sessions) {
+    if (session.expires < Date.now()) { sessions.delete(id); session.controller.abort(); }
+  }
+}, 30_000);
+expiryTimer.unref();
+
+process.stdin.on("data", (chunk) => {
+  inputBuffer = Buffer.concat([inputBuffer, chunk]);
+  let newline;
+  while ((newline = inputBuffer.indexOf(10)) !== -1) {
+    if (newline + 1 > MAX_FRAME) { close(); process.exitCode = 1; process.stdin.destroy(); return; }
+    const line = inputBuffer.subarray(0, newline).toString("utf8");
+    inputBuffer = inputBuffer.subarray(newline + 1);
+    if (!line.trim()) continue;
+    try { handle(JSON.parse(line)); }
+    catch { close(); process.exitCode = 1; process.stdin.destroy(); return; }
+  }
+  if (inputBuffer.length > MAX_FRAME) { close(); process.exitCode = 1; process.stdin.destroy(); }
+});
+process.stdin.on("end", close);
+process.stdin.on("error", close);
+process.stdout.on("error", close);
+process.on("SIGTERM", () => { close(); process.exit(0); });
+process.on("SIGINT", () => { close(); process.exit(0); });
