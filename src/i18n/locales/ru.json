@@ -4696,6 +4696,7 @@
       "aliasesLabel": "Псевдонимы",
       "launchAgent": "Запустить Agent",
       "libraryDestinationsUnavailable": "Объявленные, но пока не применяемые пути MCP и Skills: {{destinations}}",
+      "libraryInstructionsTarget": "Общие инструкции будут добавлены в {{path}}",
       "nativeCommandLabel": "Режим запуска",
       "gatewayLaunchOption": "Использовать настроенную модель шлюза",
       "rollbackDone": "Restored the configuration from before Apply.",

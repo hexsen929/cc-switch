@@ -4698,6 +4698,7 @@
       "aliasesLabel": "Aliase",
       "launchAgent": "Agent starten",
       "libraryDestinationsUnavailable": "Deklarierte, noch nicht angewendete MCP- und Skills-Ziele: {{destinations}}",
+      "libraryInstructionsTarget": "Gemeinsame Anweisungen werden nach {{path}} übertragen",
       "nativeCommandLabel": "Startmodus",
       "gatewayLaunchOption": "Konfiguriertes Gateway-Modell verwenden",
       "rollbackDone": "Restored the configuration from before Apply.",

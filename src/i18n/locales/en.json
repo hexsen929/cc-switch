@@ -4698,6 +4698,7 @@
       "aliasesLabel": "Aliases",
       "launchAgent": "Launch Agent",
       "libraryDestinationsUnavailable": "MCP and skills destinations are declared but are not applied yet: {{destinations}}",
+      "libraryInstructionsTarget": "Shared instructions are projected to {{path}}",
       "nativeCommandLabel": "Launch mode",
       "gatewayLaunchOption": "Use the configured gateway model",
       "rollbackDone": "Restored the configuration from before Apply.",

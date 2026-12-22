@@ -4698,6 +4698,7 @@
       "aliasesLabel": "別名",
       "launchAgent": "啟動 Agent",
       "libraryDestinationsUnavailable": "已宣告但尚未套用 MCP 與 Skills 目標：{{destinations}}",
+      "libraryInstructionsTarget": "共用指令會套用到 {{path}}",
       "nativeCommandLabel": "啟動方式",
       "gatewayLaunchOption": "使用已設定的閘道模型",
       "rollbackDone": "Restored the configuration from before Apply.",
