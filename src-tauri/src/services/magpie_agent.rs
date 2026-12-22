@@ -2596,18 +2596,6 @@ mod agent_launch_tests {
 mod agent_library_projection_tests {
     use super::*;
 
-    fn portable_test_path(path: &Path) -> PathBuf {
-        #[cfg(windows)]
-        {
-            let path = path.to_string_lossy();
-            PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
-        }
-        #[cfg(not(windows))]
-        {
-            path.to_path_buf()
-        }
-    }
-
     #[test]
     fn library_instructions_keep_user_content_and_remove_only_the_managed_block() {
         let original = "# User instructions\nKeep this line.\n";
@@ -2690,7 +2678,7 @@ mod agent_library_projection_tests {
 
     #[test]
     fn multi_file_apply_publishes_receipts_and_rolls_back_second_write_failure() {
-        let home = crate::config::get_home_dir();
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
         let first_dir = tempfile::Builder::new()
             .prefix(".ccswitch-magpie-agent-first-")
             .tempdir_in(&home)
@@ -2699,8 +2687,8 @@ mod agent_library_projection_tests {
             .prefix(".ccswitch-magpie-agent-second-")
             .tempdir_in(&home)
             .unwrap();
-        let first_path = portable_test_path(&first_dir.path().join("config.json"));
-        let second_path = portable_test_path(&second_dir.path().join("AGENTS.md"));
+        let first_path = first_dir.path().join("config.json");
+        let second_path = second_dir.path().join("AGENTS.md");
         let first_old = b"{\"model\":\"old\"}".to_vec();
         let second_old = b"# Keep user instructions\n".to_vec();
         std::fs::write(&first_path, &first_old).unwrap();
@@ -2740,7 +2728,7 @@ mod agent_library_projection_tests {
 
     #[test]
     fn multi_file_receipts_restore_all_targets_after_apply() {
-        let home = crate::config::get_home_dir();
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
         let config_dir = tempfile::Builder::new()
             .prefix(".ccswitch-magpie-agent-config-")
             .tempdir_in(&home)
@@ -2749,8 +2737,8 @@ mod agent_library_projection_tests {
             .prefix(".ccswitch-magpie-agent-instructions-")
             .tempdir_in(&home)
             .unwrap();
-        let config_path = portable_test_path(&config_dir.path().join("settings.json"));
-        let instructions_path = portable_test_path(&agent_dir.path().join("AGENTS.md"));
+        let config_path = config_dir.path().join("settings.json");
+        let instructions_path = agent_dir.path().join("AGENTS.md");
         let config_old = b"{\"model\":\"custom\"}".to_vec();
         let instructions_old = b"# My rules\n".to_vec();
         std::fs::write(&config_path, &config_old).unwrap();
@@ -2795,7 +2783,7 @@ mod agent_library_projection_tests {
 
     #[test]
     fn multi_file_apply_rejects_stale_second_target_before_writing_first() {
-        let home = crate::config::get_home_dir();
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
         let first_dir = tempfile::Builder::new()
             .prefix(".ccswitch-magpie-agent-first-")
             .tempdir_in(&home)
@@ -2804,8 +2792,8 @@ mod agent_library_projection_tests {
             .prefix(".ccswitch-magpie-agent-second-")
             .tempdir_in(&home)
             .unwrap();
-        let first_path = portable_test_path(&first_dir.path().join("settings.json"));
-        let second_path = portable_test_path(&second_dir.path().join("AGENTS.md"));
+        let first_path = first_dir.path().join("settings.json");
+        let second_path = second_dir.path().join("AGENTS.md");
         let first_old = b"old config".to_vec();
         std::fs::write(&first_path, &first_old).unwrap();
         std::fs::write(&second_path, b"external edit").unwrap();
