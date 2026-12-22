@@ -143,6 +143,24 @@ async fn validated_package_root(
             },
         )
         .collect();
+    if input.library_skill_ids.len() > 128 {
+        return Err("Too many Skills were selected for this Magpie Agent".into());
+    }
+    let installed_skills = state
+        .db
+        .get_all_installed_skills()
+        .map_err(|error| format!("Could not read managed Skills: {error}"))?;
+    input.library_skills = input
+        .library_skill_ids
+        .iter()
+        .filter_map(|id| installed_skills.get(id))
+        .map(
+            |skill| crate::services::magpie_agent::MagpieAgentLibrarySkillInput {
+                id: skill.id.clone(),
+                directory: skill.directory.clone(),
+            },
+        )
+        .collect();
     if input.provider_plugin_id.trim().is_empty() {
         if !input.package_root.trim().is_empty() {
             return Err("A package root can only be used for a CC Switch Provider plugin".into());

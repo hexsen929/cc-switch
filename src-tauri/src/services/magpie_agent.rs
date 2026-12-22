@@ -18,9 +18,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_PACKAGE_JSON_BYTES: usize = 256 * 1024;
 const MAX_AGENT_SOURCE_BYTES: usize = 512 * 1024;
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_LIBRARY_SKILLS: usize = 128;
+const MAX_LIBRARY_SKILL_FILES: usize = 1024;
+const MAX_LIBRARY_SKILL_TOTAL_FILES: usize = 4096;
+const MAX_LIBRARY_SKILL_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LIBRARY_SKILLS_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LIBRARY_SKILLS_SIDECAR_BYTES: usize = 1024 * 1024;
+const MAX_AGENT_BACKUP_BYTES: u64 = MAX_LIBRARY_SKILL_FILE_BYTES as u64;
 const MAX_DISCOVERED_PACKAGES: usize = 512;
 const MAX_PREVIEW_CHANGES: usize = 256;
 const JS_LIMIT: Duration = Duration::from_secs(2);
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_agent_file_max_bytes() -> u64 {
+    MAX_CONFIG_BYTES as u64
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,9 +86,9 @@ pub struct MagpieAgentDescriptor {
     pub launch: Option<MagpieAgentLaunchDescriptor>,
 }
 
-/// Magpie Agent Library destinations. Instructions can use the shared
-/// managed-block projection. MCP format conversion and skills directory
-/// projection are not yet available in this adapter.
+/// Magpie Agent Library destinations. Instructions use a shared managed
+/// block, MCP servers use client-format projection, and selected Skills are
+/// copied into a declared destination with per-file ownership tracking.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MagpieAgentLibraryDescriptor {
@@ -120,6 +135,10 @@ pub struct MagpieAgentPackageInfo {
     pub descriptor_path: String,
     pub source_kind: String,
     pub provider_plugin_id: Option<String>,
+    /// Skill IDs currently owned by this Agent's declared Library destination.
+    pub library_skill_ids: Vec<String>,
+    /// A damaged ownership record is shown to the user and pauses Skill projection.
+    pub library_selection_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,6 +169,12 @@ pub struct MagpieAgentLibraryMcpServerInput {
     pub enabled_apps: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct MagpieAgentLibrarySkillInput {
+    pub id: String,
+    pub directory: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MagpieAgentConnectInput {
@@ -176,6 +201,12 @@ pub struct MagpieAgentConnectInput {
     /// or apply. Frontend-supplied MCP definitions are ignored.
     #[serde(default)]
     pub library_mcp_servers: Vec<MagpieAgentLibraryMcpServerInput>,
+    /// Chosen in the Magpie Agent panel. Definitions and source directories
+    /// are rebuilt from the managed Skills database by the Tauri command.
+    #[serde(default)]
+    pub library_skill_ids: Vec<String>,
+    #[serde(skip)]
+    pub library_skills: Vec<MagpieAgentLibrarySkillInput>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,6 +243,8 @@ pub struct MagpieAgentApplyReceipt {
     pub applied_sha256: String,
     pub created_target: bool,
     #[serde(default)]
+    pub library_skill_ids: Vec<String>,
+    #[serde(default)]
     pub files: Vec<MagpieAgentFileReceipt>,
 }
 
@@ -222,6 +255,10 @@ pub struct MagpieAgentFileReceipt {
     pub backup_path: Option<String>,
     pub applied_sha256: String,
     pub created_target: bool,
+    #[serde(default = "default_true")]
+    pub applied_exists: bool,
+    #[serde(default = "default_agent_file_max_bytes")]
+    pub max_bytes: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -230,6 +267,20 @@ struct MagpieAgentLibraryMcpOwnership {
     version: u8,
     format: String,
     owners: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieAgentLibrarySkillsOwnership {
+    version: u8,
+    owners: BTreeMap<String, BTreeMap<String, MagpieAgentLibrarySkillOwnership>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieAgentLibrarySkillOwnership {
+    directory: String,
+    files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +297,7 @@ struct AgentPlan {
     next_bytes: Vec<u8>,
     existed: bool,
     additional_files: Vec<AgentFileChange>,
+    library_skill_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +306,8 @@ struct AgentFileChange {
     old_bytes: Vec<u8>,
     next_bytes: Vec<u8>,
     existed: bool,
+    next_exists: bool,
+    max_bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +316,7 @@ struct RollbackRecord {
     backup_path: Option<String>,
     applied_sha256: String,
     created_target: bool,
+    library_skill_ids: Vec<String>,
     files: Vec<MagpieAgentFileReceipt>,
 }
 
@@ -380,6 +435,8 @@ pub fn merge_discovered_packages(
                 existing.descriptor_path = package.descriptor_path;
                 existing.package_version = package.package_version;
                 existing.provider_plugin_id = package.provider_plugin_id.take();
+                existing.library_skill_ids = package.library_skill_ids;
+                existing.library_selection_error = package.library_selection_error;
             }
             continue;
         }
@@ -528,11 +585,45 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
     let library_instruction_change = build_library_instruction_change(descriptor)?;
-    let (library_mcp_changes, library_mcp_unsupported) = build_library_mcp_changes(
-        descriptor,
-        &input.library_mcp_servers,
-        &format!("{}#{}", agent.info.package_name, descriptor.id),
-    )?;
+    let owner = format!("{}#{}", agent.info.package_name, descriptor.id);
+    let (library_mcp_changes, library_mcp_unsupported) =
+        build_library_mcp_changes(descriptor, &input.library_mcp_servers, &owner)?;
+    let (library_skill_changes, library_skill_unsupported, projected_skill_ids) =
+        match build_library_skills_changes(
+            descriptor,
+            &input.library_skills,
+            &input.library_skill_ids,
+            &owner,
+        ) {
+            Ok(result) => result,
+            Err(error) => (Vec::new(), vec![format!("skills: {error}")], Vec::new()),
+        };
+    let library_skill_root = descriptor
+        .library
+        .as_ref()
+        .and_then(|library| nonempty(&library.skills))
+        .and_then(|target| {
+            resolve_home_path(Path::new(target), &crate::config::get_home_dir()).ok()
+        });
+    if let Some(library_skill_root) = &library_skill_root {
+        if paths_overlap(library_skill_root, &target_path) {
+            return Err("Magpie Agent config and Skills destination cannot overlap".into());
+        }
+        if let Some(library) = descriptor.library.as_ref() {
+            for raw_target in [&library.instructions, &library.mcp] {
+                if let Some(raw_target) = nonempty(raw_target) {
+                    let file_target =
+                        resolve_home_path(Path::new(raw_target), &crate::config::get_home_dir())?;
+                    if paths_overlap(library_skill_root, &file_target) {
+                        return Err(
+                            "Magpie Agent Library destinations cannot overlap the Skills directory"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
     if library_instruction_change
         .as_ref()
         .is_some_and(|library| library.target_path == target_path)
@@ -556,6 +647,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     for change in library_instruction_change
         .iter()
         .chain(library_mcp_changes.iter())
+        .chain(library_skill_changes.iter())
     {
         if !transaction_paths.insert(change.target_path.clone()) {
             return Err(
@@ -602,6 +694,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         library_changes.push(change.clone());
     }
     library_changes.extend(library_mcp_changes.iter().cloned());
+    library_changes.extend(library_skill_changes.iter().cloned());
     let library_fingerprints = library_changes
         .iter()
         .map(library_change_fingerprint)
@@ -654,9 +747,26 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
             redacted: true,
         });
     }
+    if let Some(target) = descriptor
+        .library
+        .as_ref()
+        .and_then(|library| nonempty(&library.skills))
+        .filter(|_| !library_skill_changes.is_empty())
+    {
+        changes.push(MagpieAgentChange {
+            path: format!("library.skills ({target})"),
+            before: Some("Owned Skills and unchanged manual files are preserved".into()),
+            after: Some(format!(
+                "{} managed Skills selected",
+                projected_skill_ids.len()
+            )),
+            redacted: true,
+        });
+    }
     let mut unsupported_library_destinations =
         unsupported_library_destinations(descriptor.library.as_ref());
     unsupported_library_destinations.extend(library_mcp_unsupported);
+    unsupported_library_destinations.extend(library_skill_unsupported);
     let config_note = if existed {
         "Apply creates byte-for-byte backups beside the changed files."
     } else {
@@ -666,7 +776,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         config_note.to_owned()
     } else {
         format!(
-            "{config_note} Some MCP transports or skills Library destinations are not applied by this adapter."
+            "{config_note} Some MCP transports, fields, or Skill files are preserved as unsupported."
         )
     };
     let preview = MagpieAgentPreview {
@@ -688,6 +798,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         next_bytes: after_bytes,
         existed,
         additional_files: library_changes,
+        library_skill_ids: projected_skill_ids,
     })
 }
 
@@ -697,18 +808,14 @@ fn library_change_fingerprint(change: &AgentFileChange) -> Value {
         "beforeSha256": sha256(&change.old_bytes),
         "afterSha256": sha256(&change.next_bytes),
         "existed": change.existed,
+        "nextExists": change.next_exists,
+        "maxBytes": change.max_bytes,
     })
 }
 
 fn unsupported_library_destinations(library: Option<&MagpieAgentLibraryDescriptor>) -> Vec<String> {
-    library
-        .into_iter()
-        .flat_map(|library| {
-            [nonempty(&library.skills).map(|path| format!("skills: {path}"))]
-                .into_iter()
-                .flatten()
-        })
-        .collect()
+    let _ = library;
+    Vec::new()
 }
 
 fn build_library_instruction_change(
@@ -761,6 +868,8 @@ fn project_library_instruction_change(
         old_bytes,
         next_bytes,
         existed,
+        next_exists: true,
+        max_bytes: MAX_CONFIG_BYTES as u64,
     }))
 }
 
@@ -1170,6 +1279,743 @@ fn read_library_mcp_ownership(
     Ok((bytes, existed, ownership))
 }
 
+fn library_skills_sidecar_path(target: &Path) -> Result<PathBuf, String> {
+    resolve_home_path_without_symlinks(
+        &target.join(".cc-switch-agent-skills.json"),
+        &crate::config::get_home_dir(),
+    )
+}
+
+fn valid_skill_directory_name(value: &str) -> bool {
+    if value.trim().is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+        return false;
+    }
+    if value == ".cc-switch-agent-skills.json" {
+        return false;
+    }
+    let mut components = Path::new(value).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn normalize_skill_relative_path(path: &Path) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        let Component::Normal(value) = component else {
+            return Err("skill file path must stay inside its directory".into());
+        };
+        let value = value
+            .to_str()
+            .ok_or_else(|| "skill file names must be valid UTF-8".to_owned())?;
+        if value.is_empty()
+            || value == "."
+            || value == ".."
+            || value.contains(['/', '\\'])
+            || value.chars().any(char::is_control)
+        {
+            return Err("skill file path contains an invalid component".into());
+        }
+        parts.push(value);
+    }
+    if parts.is_empty() {
+        return Err("skill file path is empty".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn valid_skill_relative_path(value: &str) -> bool {
+    if value.is_empty() || value.len() > 1024 {
+        return false;
+    }
+    normalize_skill_relative_path(Path::new(value)).is_ok()
+}
+
+fn read_library_skills_ownership(
+    path: &Path,
+) -> Result<(Vec<u8>, bool, MagpieAgentLibrarySkillsOwnership), String> {
+    let bytes = read_regular_file_bounded(
+        path,
+        MAX_LIBRARY_SKILLS_SIDECAR_BYTES as u64,
+        "Magpie Agent Skills ownership sidecar",
+    )?;
+    let Some(bytes) = bytes else {
+        return Ok((
+            Vec::new(),
+            false,
+            MagpieAgentLibrarySkillsOwnership {
+                version: 1,
+                owners: BTreeMap::new(),
+            },
+        ));
+    };
+    let ownership: MagpieAgentLibrarySkillsOwnership = serde_json::from_slice(&bytes)
+        .map_err(|_| "Magpie Agent Skills ownership sidecar is invalid".to_owned())?;
+    if ownership.version != 1
+        || ownership.owners.len() > 512
+        || ownership.owners.iter().any(|(owner, skills)| {
+            owner.trim().is_empty()
+                || owner.len() > 512
+                || skills.len() > MAX_LIBRARY_SKILLS
+                || skills.iter().any(|(id, skill)| {
+                    id.trim().is_empty()
+                        || id.len() > 256
+                        || !valid_skill_directory_name(&skill.directory)
+                        || skill.files.is_empty()
+                        || skill.files.len() > MAX_LIBRARY_SKILL_FILES
+                        || skill.files.iter().any(|(relative, hash)| {
+                            !valid_skill_relative_path(relative)
+                                || hash.len() != 64
+                                || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                })
+        })
+    {
+        return Err("Magpie Agent Skills ownership sidecar failed validation".into());
+    }
+    Ok((bytes, true, ownership))
+}
+
+fn read_library_skill_ids(
+    library: Option<&MagpieAgentLibraryDescriptor>,
+    owner: &str,
+) -> Result<Vec<String>, String> {
+    let Some(raw_target) = library.and_then(|library| nonempty(&library.skills)) else {
+        return Ok(Vec::new());
+    };
+    let target =
+        resolve_home_path_without_symlinks(Path::new(raw_target), &crate::config::get_home_dir())?;
+    let sidecar = library_skills_sidecar_path(&target)?;
+    let (_, _, ownership) = read_library_skills_ownership(&sidecar)?;
+    Ok(ownership
+        .owners
+        .get(owner)
+        .map(|skills| skills.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+fn collect_library_skill_files(source: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| format!("Cannot inspect managed Skill directory: {error}"))?;
+    if !metadata.file_type().is_dir() {
+        return Err("managed Skill directory is not a regular directory".into());
+    }
+    let mut pending = vec![(source.to_path_buf(), PathBuf::new())];
+    let mut files = BTreeMap::new();
+    let mut total_bytes = 0usize;
+    let mut total_entries = 0usize;
+    while let Some((directory, relative_directory)) = pending.pop() {
+        for entry in fs::read_dir(&directory)
+            .map_err(|error| format!("Cannot list managed Skill directory: {error}"))?
+        {
+            total_entries += 1;
+            if total_entries > MAX_LIBRARY_SKILL_FILES * 4 {
+                return Err("managed Skill contains too many filesystem entries".into());
+            }
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name();
+            let name_text = name
+                .to_str()
+                .ok_or_else(|| "managed Skill file names must be valid UTF-8".to_owned())?;
+            if name_text.is_empty()
+                || name_text == "."
+                || name_text == ".."
+                || name_text.contains(['/', '\\'])
+                || name_text.chars().any(char::is_control)
+            {
+                return Err("managed Skill contains an invalid file name".into());
+            }
+            let path = entry.path();
+            let relative = relative_directory.join(name);
+            let relative_text = normalize_skill_relative_path(&relative)?;
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("Cannot inspect managed Skill file: {error}"))?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "managed Skill contains a symbolic link at {relative_text}"
+                ));
+            }
+            if metadata.is_dir() {
+                pending.push((path, relative));
+                continue;
+            }
+            if !metadata.is_file() {
+                return Err(format!(
+                    "managed Skill contains an unsupported file at {relative_text}"
+                ));
+            }
+            if files.len() >= MAX_LIBRARY_SKILL_FILES {
+                return Err("managed Skill has too many files for Agent projection".into());
+            }
+            let bytes = read_regular_file_bounded(
+                &path,
+                MAX_LIBRARY_SKILL_FILE_BYTES as u64,
+                "managed Skill file",
+            )?
+            .ok_or_else(|| "managed Skill file disappeared while being read".to_owned())?;
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            if total_bytes > MAX_LIBRARY_SKILLS_TOTAL_BYTES {
+                return Err("managed Skill exceeds the Agent projection size limit".into());
+            }
+            files.insert(relative_text, bytes);
+        }
+    }
+    if !files.contains_key("SKILL.md") {
+        return Err("managed Skill has no root SKILL.md file".into());
+    }
+    Ok(files)
+}
+
+fn ensure_no_skill_destination_symlinks(root: &Path, path: &Path) -> Result<(), String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "Skill destination escapes the declared directory".to_owned())?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(component) = component else {
+            return Err("Skill destination contains an invalid path component".into());
+        };
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "Skill destination contains a symbolic link: {}",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("Cannot inspect Skill destination: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_library_skill_destination_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    if !valid_skill_relative_path(relative) {
+        return Err("Skill destination relative path is invalid".into());
+    }
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        path.push(part);
+    }
+    ensure_no_skill_destination_symlinks(root, &path)?;
+    let path = resolve_home_path_without_symlinks(&path, &crate::config::get_home_dir())?;
+    read_regular_file_bounded(
+        &path,
+        MAX_LIBRARY_SKILL_FILE_BYTES as u64,
+        "Magpie Agent Skill destination file",
+    )
+}
+
+fn skill_target_relative(directory: &str, file: &str) -> Result<String, String> {
+    if !valid_skill_directory_name(directory) || !valid_skill_relative_path(file) {
+        return Err("Magpie Agent Skill destination path is invalid".into());
+    }
+    Ok(format!("{directory}/{file}"))
+}
+
+fn other_owner_hash_for_path(
+    owners: &BTreeMap<String, BTreeMap<String, MagpieAgentLibrarySkillOwnership>>,
+    owner: &str,
+    target_relative: &str,
+) -> Option<String> {
+    let mut found: Option<String> = None;
+    for (other_owner, skills) in owners {
+        if other_owner == owner {
+            continue;
+        }
+        for skill in skills.values() {
+            for (file, hash) in &skill.files {
+                if format!("{}/{}", skill.directory, file) != target_relative {
+                    continue;
+                }
+                if found.as_ref().is_some_and(|existing| existing != hash) {
+                    return Some(String::new());
+                }
+                found = Some(hash.clone());
+            }
+        }
+    }
+    found
+}
+
+fn update_other_owner_hashes(
+    owners: &mut BTreeMap<String, BTreeMap<String, MagpieAgentLibrarySkillOwnership>>,
+    owner: &str,
+    target_relative: &str,
+    new_hash: &str,
+) {
+    for (other_owner, skills) in owners {
+        if other_owner == owner {
+            continue;
+        }
+        for skill in skills.values_mut() {
+            for (file, hash) in &mut skill.files {
+                if format!("{}/{}", skill.directory, file) == target_relative {
+                    *hash = new_hash.to_owned();
+                }
+            }
+        }
+    }
+}
+
+fn library_skill_destination_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if !valid_skill_relative_path(relative) {
+        return Err("Magpie Agent Skill destination path is invalid".into());
+    }
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        path.push(part);
+    }
+    ensure_no_skill_destination_symlinks(root, &path)?;
+    resolve_home_path_without_symlinks(&path, &crate::config::get_home_dir())
+}
+
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
+}
+
+fn queue_library_skill_file_change(
+    changes: &mut BTreeMap<PathBuf, AgentFileChange>,
+    root: &Path,
+    relative: &str,
+    current: Option<Vec<u8>>,
+    next: Option<Vec<u8>>,
+) -> Result<(), String> {
+    if current == next {
+        return Ok(());
+    }
+    let target_path = library_skill_destination_path(root, relative)?;
+    changes.insert(
+        target_path.clone(),
+        AgentFileChange {
+            target_path,
+            old_bytes: current.clone().unwrap_or_default(),
+            next_bytes: next.clone().unwrap_or_default(),
+            existed: current.is_some(),
+            next_exists: next.is_some(),
+            max_bytes: MAX_LIBRARY_SKILL_FILE_BYTES as u64,
+        },
+    );
+    Ok(())
+}
+
+fn library_skill_has_other_owner(
+    owners: &BTreeMap<String, BTreeMap<String, MagpieAgentLibrarySkillOwnership>>,
+    owner: &str,
+    skill_id: &str,
+    directory: &str,
+) -> bool {
+    owners.iter().any(|(other_owner, skills)| {
+        other_owner != owner
+            && skills
+                .get(skill_id)
+                .is_some_and(|skill| skill.directory == directory)
+    })
+}
+
+fn build_library_skills_changes(
+    descriptor: &MagpieAgentDescriptor,
+    skills: &[MagpieAgentLibrarySkillInput],
+    selected_skill_ids: &[String],
+    owner: &str,
+) -> Result<(Vec<AgentFileChange>, Vec<String>, Vec<String>), String> {
+    let Some(library) = descriptor.library.as_ref() else {
+        return Ok((
+            Vec::new(),
+            if selected_skill_ids.is_empty() {
+                Vec::new()
+            } else {
+                vec!["skills were selected but this Agent declares no Library".into()]
+            },
+            Vec::new(),
+        ));
+    };
+    let Some(raw_target) = nonempty(&library.skills) else {
+        return Ok((
+            Vec::new(),
+            if selected_skill_ids.is_empty() {
+                Vec::new()
+            } else {
+                vec!["skills were selected but this Agent declares no Skills destination".into()]
+            },
+            Vec::new(),
+        ));
+    };
+    let target =
+        resolve_home_path_without_symlinks(Path::new(raw_target), &crate::config::get_home_dir())?;
+    let managed_skills_root = crate::services::skill::SkillService::ssot_path();
+    if paths_overlap(&target, &managed_skills_root) {
+        return Err(
+            "Magpie Agent Skills destination cannot overlap the managed Skills Library".into(),
+        );
+    }
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("Magpie Agent Skills destination must be a regular directory".into());
+        }
+    }
+    let sidecar = library_skills_sidecar_path(&target)?;
+    if sidecar == target {
+        return Err("Magpie Agent Skills destination collides with its ownership record".into());
+    }
+    let (sidecar_old_bytes, sidecar_existed, mut ownership) =
+        read_library_skills_ownership(&sidecar)?;
+    let previous_entries = ownership.owners.remove(owner).unwrap_or_default();
+    if selected_skill_ids.len() > MAX_LIBRARY_SKILLS {
+        return Err("Too many Skills were selected for this Magpie Agent".into());
+    }
+    let selected = selected_skill_ids.iter().cloned().collect::<BTreeSet<_>>();
+    if selected.len() != selected_skill_ids.len()
+        || selected
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 256)
+    {
+        return Err("Magpie Agent Skill selection contains duplicate or invalid IDs".into());
+    }
+
+    let mut unsupported = Vec::new();
+    let mut desired = BTreeMap::<String, (String, BTreeMap<String, Vec<u8>>)>::new();
+    let mut unavailable = BTreeSet::new();
+    let mut total_bytes = 0usize;
+    let mut total_files = 0usize;
+    if !selected.is_empty() {
+        let ssot = crate::services::skill::SkillService::get_ssot_dir()
+            .map_err(|error| format!("Cannot resolve the managed Skills directory: {error}"))?
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve the managed Skills directory: {error}"))?;
+        for skill in skills {
+            if !selected.contains(&skill.id) {
+                continue;
+            }
+            if !valid_skill_directory_name(&skill.directory) {
+                unsupported.push(format!(
+                    "skill {}: invalid managed directory name",
+                    skill.id
+                ));
+                unavailable.insert(skill.id.clone());
+                continue;
+            }
+            let source = match crate::services::skill::SkillService::get_installed_skill_dir(
+                &skill.directory,
+            ) {
+                Ok(source) => source,
+                Err(error) => {
+                    unsupported.push(format!(
+                        "skill {}: cannot resolve source: {error}",
+                        skill.id
+                    ));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+            };
+            match fs::symlink_metadata(&source) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                    unsupported.push(format!(
+                        "skill {}: managed source is not a regular directory",
+                        skill.id
+                    ));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    unsupported.push(format!(
+                        "skill {}: source is unavailable: {error}",
+                        skill.id
+                    ));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+            }
+            let canonical_source = match source.canonicalize() {
+                Ok(source) if source.starts_with(&ssot) => source,
+                Ok(_) => {
+                    unsupported.push(format!(
+                        "skill {}: source escapes the managed Skills directory",
+                        skill.id
+                    ));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+                Err(error) => {
+                    unsupported.push(format!(
+                        "skill {}: source is unavailable: {error}",
+                        skill.id
+                    ));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+            };
+            let files = match collect_library_skill_files(&canonical_source) {
+                Ok(files) => files,
+                Err(error) => {
+                    unsupported.push(format!("skill {}: {error}", skill.id));
+                    unavailable.insert(skill.id.clone());
+                    continue;
+                }
+            };
+            let skill_bytes = files.values().map(Vec::len).sum::<usize>();
+            if total_bytes.saturating_add(skill_bytes) > MAX_LIBRARY_SKILLS_TOTAL_BYTES
+                || total_files.saturating_add(files.len()) > MAX_LIBRARY_SKILL_TOTAL_FILES
+            {
+                unsupported.push(format!(
+                    "skill {}: combined Agent Skills projection exceeds its file or size limit",
+                    skill.id
+                ));
+                unavailable.insert(skill.id.clone());
+                continue;
+            }
+            total_bytes += skill_bytes;
+            total_files += files.len();
+            if desired
+                .insert(skill.id.clone(), (skill.directory.clone(), files))
+                .is_some()
+            {
+                return Err("Managed Skills contain a duplicate ID".into());
+            }
+        }
+    }
+    let available_ids = skills
+        .iter()
+        .map(|skill| skill.id.clone())
+        .collect::<BTreeSet<_>>();
+    for id in selected.difference(&available_ids) {
+        unsupported.push(format!(
+            "skill {id}: no longer exists in the managed Skills Library"
+        ));
+        unavailable.insert(id.clone());
+    }
+
+    let mut file_changes = BTreeMap::<PathBuf, AgentFileChange>::new();
+    let mut new_owner_entries = BTreeMap::new();
+    let mut processed_target_paths = BTreeSet::new();
+    for (skill_id, previous) in &previous_entries {
+        if unavailable.contains(skill_id) {
+            new_owner_entries.insert(skill_id.clone(), previous.clone());
+            continue;
+        }
+        let next_skill = desired.get(skill_id);
+        let same_directory =
+            next_skill.is_some_and(|(directory, _)| directory == &previous.directory);
+        let mut next_files = BTreeMap::new();
+        for (relative_file, previous_hash) in &previous.files {
+            let target_relative = skill_target_relative(&previous.directory, relative_file)?;
+            processed_target_paths.insert(target_relative.clone());
+            let desired_bytes = next_skill
+                .filter(|_| same_directory)
+                .and_then(|(_, files)| files.get(relative_file));
+            let current = match read_library_skill_destination_file(&target, &target_relative) {
+                Ok(current) => current,
+                Err(error) => {
+                    unsupported.push(format!("skill {skill_id}: {error}"));
+                    if same_directory {
+                        next_files.insert(relative_file.clone(), previous_hash.clone());
+                    }
+                    continue;
+                }
+            };
+            let Some(current_bytes) = current else {
+                if let Some(next_bytes) = desired_bytes {
+                    queue_library_skill_file_change(
+                        &mut file_changes,
+                        &target,
+                        &target_relative,
+                        None,
+                        Some(next_bytes.clone()),
+                    )?;
+                    next_files.insert(relative_file.clone(), sha256(next_bytes));
+                }
+                continue;
+            };
+            let current_hash = sha256(&current_bytes);
+            match desired_bytes {
+                Some(next_bytes) if current_hash == *previous_hash => {
+                    let next_hash = sha256(next_bytes);
+                    if current_hash != next_hash {
+                        queue_library_skill_file_change(
+                            &mut file_changes,
+                            &target,
+                            &target_relative,
+                            Some(current_bytes),
+                            Some(next_bytes.clone()),
+                        )?;
+                        update_other_owner_hashes(
+                            &mut ownership.owners,
+                            owner,
+                            &target_relative,
+                            &next_hash,
+                        );
+                    }
+                    next_files.insert(relative_file.clone(), next_hash);
+                }
+                Some(_) => {
+                    unsupported.push(format!(
+                        "skill {skill_id}: manual edit to {relative_file} is preserved"
+                    ));
+                    next_files.insert(relative_file.clone(), previous_hash.clone());
+                }
+                None if current_hash == *previous_hash => {
+                    if other_owner_hash_for_path(&ownership.owners, owner, &target_relative)
+                        .is_none()
+                    {
+                        queue_library_skill_file_change(
+                            &mut file_changes,
+                            &target,
+                            &target_relative,
+                            Some(current_bytes),
+                            None,
+                        )?;
+                    }
+                }
+                None => unsupported.push(format!(
+                    "skill {skill_id}: manual edit to {relative_file} is preserved"
+                )),
+            }
+        }
+        if same_directory {
+            for (relative_file, next_bytes) in &next_skill.expect("same directory has a source").1 {
+                if previous.files.contains_key(relative_file) {
+                    continue;
+                }
+                let target_relative = skill_target_relative(&previous.directory, relative_file)?;
+                processed_target_paths.insert(target_relative.clone());
+                let current = read_library_skill_destination_file(&target, &target_relative)?;
+                if let Some(current_bytes) = current {
+                    let current_hash = sha256(&current_bytes);
+                    let other_hash =
+                        other_owner_hash_for_path(&ownership.owners, owner, &target_relative);
+                    if other_hash.as_deref() == Some(current_hash.as_str())
+                        && current_hash == sha256(next_bytes)
+                    {
+                        next_files.insert(relative_file.clone(), current_hash);
+                    } else {
+                        unsupported.push(format!(
+                            "skill {skill_id}: unmanaged file {relative_file} is preserved"
+                        ));
+                    }
+                } else {
+                    queue_library_skill_file_change(
+                        &mut file_changes,
+                        &target,
+                        &target_relative,
+                        None,
+                        Some(next_bytes.clone()),
+                    )?;
+                    next_files.insert(relative_file.clone(), sha256(next_bytes));
+                }
+            }
+        }
+        if !next_files.is_empty() {
+            new_owner_entries.insert(
+                skill_id.clone(),
+                MagpieAgentLibrarySkillOwnership {
+                    directory: if same_directory {
+                        previous.directory.clone()
+                    } else {
+                        next_skill
+                            .map(|(directory, _)| directory.clone())
+                            .unwrap_or_default()
+                    },
+                    files: next_files,
+                },
+            );
+        }
+    }
+
+    for (skill_id, (directory, files)) in &desired {
+        if previous_entries.contains_key(skill_id) {
+            if previous_entries[skill_id].directory != *directory {
+                // A descriptor can change its installed directory while retaining
+                // the same stable Skill ID. The former path was reconciled above.
+            } else {
+                continue;
+            }
+        }
+        let target_skill_dir = target.join(directory);
+        let other_claims =
+            library_skill_has_other_owner(&ownership.owners, owner, skill_id, directory);
+        let previous_same_directory = previous_entries
+            .get(skill_id)
+            .is_some_and(|previous| previous.directory == *directory);
+        if !previous_same_directory && target_skill_dir.exists() && !other_claims {
+            unsupported.push(format!(
+                "skill {skill_id}: an unmanaged destination directory is preserved"
+            ));
+            continue;
+        }
+        let mut managed_files = BTreeMap::new();
+        for (relative_file, next_bytes) in files {
+            let target_relative = skill_target_relative(directory, relative_file)?;
+            if processed_target_paths.contains(&target_relative) {
+                continue;
+            }
+            let current = read_library_skill_destination_file(&target, &target_relative)?;
+            if let Some(current_bytes) = current {
+                let current_hash = sha256(&current_bytes);
+                let other_hash =
+                    other_owner_hash_for_path(&ownership.owners, owner, &target_relative);
+                if other_hash.as_deref() == Some(current_hash.as_str())
+                    && current_hash == sha256(next_bytes)
+                {
+                    managed_files.insert(relative_file.clone(), current_hash);
+                } else {
+                    unsupported.push(format!(
+                        "skill {skill_id}: unmanaged file {relative_file} is preserved"
+                    ));
+                }
+            } else {
+                queue_library_skill_file_change(
+                    &mut file_changes,
+                    &target,
+                    &target_relative,
+                    None,
+                    Some(next_bytes.clone()),
+                )?;
+                managed_files.insert(relative_file.clone(), sha256(next_bytes));
+            }
+        }
+        if !managed_files.is_empty() {
+            new_owner_entries.insert(
+                skill_id.clone(),
+                MagpieAgentLibrarySkillOwnership {
+                    directory: directory.clone(),
+                    files: managed_files,
+                },
+            );
+        }
+    }
+
+    let projected_skill_ids = new_owner_entries.keys().cloned().collect::<Vec<_>>();
+    if !new_owner_entries.is_empty() {
+        ownership.owners.insert(owner.to_owned(), new_owner_entries);
+    }
+    let next_sidecar_exists = !ownership.owners.is_empty();
+    let next_sidecar_bytes = if next_sidecar_exists {
+        serde_json::to_vec_pretty(&ownership)
+            .map_err(|error| format!("Cannot encode Magpie Agent Skills ownership: {error}"))?
+    } else {
+        Vec::new()
+    };
+    if next_sidecar_bytes.len() > MAX_LIBRARY_SKILLS_SIDECAR_BYTES {
+        return Err("Magpie Agent Skills ownership sidecar exceeds 1 MiB".into());
+    }
+    let mut changes = file_changes.into_values().collect::<Vec<_>>();
+    if next_sidecar_bytes != sidecar_old_bytes || next_sidecar_exists != sidecar_existed {
+        changes.push(AgentFileChange {
+            target_path: sidecar,
+            old_bytes: sidecar_old_bytes,
+            next_bytes: next_sidecar_bytes,
+            existed: sidecar_existed,
+            next_exists: next_sidecar_exists,
+            max_bytes: MAX_LIBRARY_SKILLS_SIDECAR_BYTES as u64,
+        });
+    }
+    Ok((changes, unsupported, projected_skill_ids))
+}
+
 fn build_library_mcp_changes(
     descriptor: &MagpieAgentDescriptor,
     servers: &[MagpieAgentLibraryMcpServerInput],
@@ -1342,6 +2188,9 @@ fn build_library_mcp_changes(
     };
     let next_sidecar_bytes = serde_json::to_vec_pretty(&ownership)
         .map_err(|error| format!("Cannot encode Magpie Agent MCP ownership: {error}"))?;
+    if next_sidecar_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent MCP ownership sidecar exceeds 1 MiB".into());
+    }
     let mut changes = Vec::new();
     if next_target_bytes != old_bytes {
         changes.push(AgentFileChange {
@@ -1349,6 +2198,8 @@ fn build_library_mcp_changes(
             old_bytes,
             next_bytes: next_target_bytes,
             existed: target_existed,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
         });
     }
     if next_sidecar_bytes != sidecar_old_bytes && (!ownership.owners.is_empty() || sidecar_existed)
@@ -1358,6 +2209,8 @@ fn build_library_mcp_changes(
             old_bytes: sidecar_old_bytes,
             next_bytes: next_sidecar_bytes,
             existed: sidecar_existed,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
         });
     }
     Ok((changes, unsupported))
@@ -1369,11 +2222,23 @@ fn publish_file_changes(
 ) -> Result<Vec<MagpieAgentFileReceipt>, String> {
     let home = crate::config::get_home_dir();
     for change in changes {
+        if change.next_bytes.len() as u64 > change.max_bytes {
+            return Err(format!(
+                "Magpie Agent target exceeds its {}-byte size limit: {}",
+                change.max_bytes,
+                change.target_path.display()
+            ));
+        }
         let checked = resolve_home_path(&change.target_path, &home)?;
         if checked != change.target_path {
             return Err("Magpie Agent target path changed during apply; preview it again".into());
         }
-        if read_config_bytes(&change.target_path)? != change.old_bytes {
+        let current = read_regular_file_bounded(
+            &change.target_path,
+            change.max_bytes,
+            "Magpie Agent target",
+        )?;
+        if current.is_some() != change.existed || current.unwrap_or_default() != change.old_bytes {
             return Err(format!(
                 "Magpie Agent target changed during apply; preview it again: {}",
                 change.target_path.display()
@@ -1397,7 +2262,9 @@ fn publish_file_changes(
             target_path: change.target_path.to_string_lossy().into_owned(),
             backup_path,
             applied_sha256: sha256(&change.next_bytes),
-            created_target: !change.existed,
+            created_target: !change.existed && change.next_exists,
+            applied_exists: change.next_exists,
+            max_bytes: change.max_bytes,
         });
     }
     for (index, change) in changes.iter().enumerate() {
@@ -1449,18 +2316,25 @@ pub fn apply(
         old_bytes: plan.old_bytes.clone(),
         next_bytes: after_bytes,
         existed: plan.existed,
+        next_exists: true,
+        max_bytes: MAX_CONFIG_BYTES as u64,
     }];
     changes.extend(plan.additional_files.clone());
     let file_receipts = publish_file_changes(&changes, |change| {
-        atomic_write(
-            &change.target_path,
-            &change.next_bytes,
-            if change.existed {
-                Some(&change.target_path)
-            } else {
-                None
-            },
-        )
+        if change.next_exists {
+            atomic_write(
+                &change.target_path,
+                &change.next_bytes,
+                if change.existed {
+                    Some(&change.target_path)
+                } else {
+                    None
+                },
+            )
+        } else {
+            fs::remove_file(&change.target_path)
+                .map_err(|error| format!("Cannot remove Agent Library file: {error}"))
+        }
     })?;
     let primary = file_receipts
         .first()
@@ -1473,6 +2347,7 @@ pub fn apply(
         backup_path: primary.backup_path.clone(),
         applied_sha256: primary.applied_sha256.clone(),
         created_target: primary.created_target,
+        library_skill_ids: plan.library_skill_ids.clone(),
         files: file_receipts.clone(),
     };
     let receipts =
@@ -1498,6 +2373,7 @@ pub fn apply(
             backup_path: receipt.backup_path.clone(),
             applied_sha256: receipt.applied_sha256.clone(),
             created_target: receipt.created_target,
+            library_skill_ids: receipt.library_skill_ids.clone(),
             files: receipt.files.clone(),
         },
     );
@@ -1523,6 +2399,7 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
         || receipt.backup_path != record.backup_path
         || receipt.applied_sha256 != record.applied_sha256
         || receipt.created_target != record.created_target
+        || receipt.library_skill_ids != record.library_skill_ids
         || receipt.files != record.files
     {
         return Err("Rollback receipt does not match the recorded Apply operation".into());
@@ -1534,6 +2411,8 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
             backup_path: record.backup_path.clone(),
             applied_sha256: record.applied_sha256.clone(),
             created_target: record.created_target,
+            applied_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
         }]
     } else {
         record.files.clone()
@@ -1542,8 +2421,16 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
     let mut current_states = Vec::with_capacity(file_receipts.len());
     for file_receipt in &file_receipts {
         let target = resolve_home_path(Path::new(&file_receipt.target_path), &home)?;
-        let current = read_config_bytes(&target)?;
-        if sha256(&current) != file_receipt.applied_sha256 {
+        let current = read_regular_file_bounded(
+            &target,
+            file_receipt.max_bytes,
+            "Applied Magpie Agent target",
+        )?;
+        if current.is_some() != file_receipt.applied_exists
+            || current
+                .as_ref()
+                .is_some_and(|bytes| sha256(bytes) != file_receipt.applied_sha256)
+        {
             return Err(format!(
                 "Magpie Agent target changed after Apply; refusing to overwrite it: {}",
                 target.display()
@@ -1559,16 +2446,27 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
             let mut rollback_errors = Vec::new();
             for restored_index in restored.into_iter().rev() {
                 let target = &targets[restored_index];
-                if current_states[restored_index].is_empty()
-                    && file_receipts[restored_index].created_target
-                {
-                    if let Err(rollback) = fs::remove_file(target) {
-                        rollback_errors.push(format!("{}: {rollback}", target.display()));
+                match current_states[restored_index].as_ref() {
+                    Some(current) => {
+                        if let Err(rollback) = atomic_write(
+                            target,
+                            current,
+                            if file_receipts[restored_index].created_target {
+                                None
+                            } else {
+                                Some(target)
+                            },
+                        ) {
+                            rollback_errors.push(format!("{}: {rollback}", target.display()));
+                        }
                     }
-                } else if let Err(rollback) =
-                    atomic_write(target, &current_states[restored_index], Some(target))
-                {
-                    rollback_errors.push(format!("{}: {rollback}", target.display()));
+                    None => {
+                        if let Err(rollback) = fs::remove_file(target) {
+                            if rollback.kind() != std::io::ErrorKind::NotFound {
+                                rollback_errors.push(format!("{}: {rollback}", target.display()));
+                            }
+                        }
+                    }
                 }
             }
             if rollback_errors.is_empty() {
@@ -1626,8 +2524,13 @@ fn validate_file_backup(
     }
     let metadata = fs::symlink_metadata(&backup)
         .map_err(|error| format!("Cannot inspect rollback backup: {error}"))?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES as u64 {
-        return Err("Rollback backup is not a regular file or exceeds the 1 MiB limit".into());
+    if receipt.max_bytes > MAX_AGENT_BACKUP_BYTES
+        || !metadata.file_type().is_file()
+        || metadata.len() > receipt.max_bytes
+    {
+        return Err(
+            "Rollback backup is not a regular file or exceeds its validated size limit".into(),
+        );
     }
     Ok(Some(backup))
 }
@@ -1644,7 +2547,8 @@ fn restore_file(
     }
     let backup = backup.ok_or_else(|| "Rollback backup is missing".to_owned())?;
     let original =
-        fs::read(&backup).map_err(|error| format!("Cannot read rollback backup: {error}"))?;
+        read_regular_file_bounded(&backup, receipt.max_bytes, "Magpie Agent rollback backup")?
+            .ok_or_else(|| "Magpie Agent rollback backup is missing".to_owned())?;
     atomic_write(target, &original, Some(target))
 }
 
@@ -1757,6 +2661,12 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
     } else {
         package.name
     };
+    let owner = format!("{}#{}", package_name, descriptor.id);
+    let (library_skill_ids, library_selection_error) =
+        match read_library_skill_ids(descriptor.library.as_ref(), &owner) {
+            Ok(ids) => (ids, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
     Ok(DiscoveredAgent {
         info: MagpieAgentPackageInfo {
             package_name,
@@ -1766,6 +2676,8 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
             descriptor_path: canonical_descriptor.to_string_lossy().into_owned(),
             source_kind: "magpieInstalled".to_owned(),
             provider_plugin_id: None,
+            library_skill_ids,
+            library_selection_error,
         },
         source_sha256: sha256(source.as_bytes()),
         source,
@@ -2276,6 +3188,8 @@ fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String>
         || input.models.len() > 512
         || input.decision_models.len() > 512
         || input.library_mcp_servers.len() > 512
+        || input.library_skill_ids.len() > MAX_LIBRARY_SKILLS
+        || input.library_skills.len() > MAX_LIBRARY_SKILLS
     {
         return Err("Magpie Agent connection input exceeds its supported limits".into());
     }
@@ -2287,6 +3201,16 @@ fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String>
             || model.name.chars().any(char::is_control)
         {
             return Err("Magpie Agent model entries must have a valid id and name".into());
+        }
+    }
+    let mut library_skill_ids = BTreeSet::new();
+    for id in &input.library_skill_ids {
+        if id.trim().is_empty()
+            || id.len() > 256
+            || id.chars().any(char::is_control)
+            || !library_skill_ids.insert(id.as_str())
+        {
+            return Err("Magpie Agent Library Skill IDs are invalid".into());
         }
     }
     let mut library_mcp_ids = BTreeSet::new();
@@ -2799,6 +3723,32 @@ fn resolve_home_path(path: &Path, home: &Path) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
+fn resolve_home_path_without_symlinks(path: &Path, home: &Path) -> Result<PathBuf, String> {
+    let clean = resolve_home_path(path, home)?;
+    let canonical_home = home
+        .canonicalize()
+        .map_err(|error| format!("Cannot resolve the current user's home directory: {error}"))?;
+    let relative = clean
+        .strip_prefix(&canonical_home)
+        .map_err(|_| "Magpie Agent path escaped the current user's home directory".to_owned())?;
+    let mut cursor = canonical_home;
+    for component in relative.components() {
+        let Component::Normal(component) = component else {
+            return Err("Magpie Agent path contains an invalid component".into());
+        };
+        cursor.push(component);
+        match fs::symlink_metadata(&cursor) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err("Magpie Agent Skills paths cannot traverse symbolic links".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("Cannot inspect Magpie Agent path: {error}")),
+        }
+    }
+    Ok(clean)
+}
+
 fn set_dotted(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
     if !valid_dotted_path(path) {
         return Err("Magpie Agent connect() returned an invalid config path".into());
@@ -2988,6 +3938,54 @@ fn atomic_write(target: &Path, bytes: &[u8], existing: Option<&Path>) -> Result<
     result.map_err(|error| format!("Cannot atomically replace Agent config: {error}"))
 }
 
+fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+    description: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot inspect {description}: {error}")),
+    };
+    if !metadata.file_type().is_file() || metadata.len() > max_bytes {
+        return Err(format!(
+            "{description} is not a regular file or exceeds its {max_bytes}-byte limit"
+        ));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot open {description}: {error}")),
+    };
+    let opened = file
+        .metadata()
+        .map_err(|error| format!("Cannot inspect opened {description}: {error}"))?;
+    if !opened.is_file() || opened.len() > max_bytes {
+        return Err(format!(
+            "Opened {description} is not a regular file or exceeds its {max_bytes}-byte limit"
+        ));
+    }
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(opened.len() as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read {description}: {error}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "{description} grew past its {max_bytes}-byte limit while being read"
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 fn read_config_bytes(path: &Path) -> Result<Vec<u8>, String> {
     match fs::read(path) {
         Ok(bytes) => Ok(bytes),
@@ -3112,6 +4110,8 @@ mod agent_launch_tests {
             }],
             launch_plain: String::new(),
             library_mcp_servers: Vec::new(),
+            library_skill_ids: Vec::new(),
+            library_skills: Vec::new(),
         };
         let descriptor = MagpieAgentDescriptor {
             id: "fixture".into(),
@@ -3182,6 +4182,8 @@ mod agent_launch_tests {
             decision_models: vec![],
             launch_plain: String::new(),
             library_mcp_servers: Vec::new(),
+            library_skill_ids: Vec::new(),
+            library_skills: Vec::new(),
         };
 
         assert!(launch_plan(&input).unwrap_err().contains("Apply"));
@@ -3338,6 +4340,8 @@ mod agent_library_projection_tests {
             old_bytes: b"old target".to_vec(),
             next_bytes: b"managed block and user content".to_vec(),
             existed: true,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
         };
         let mut changed_source = base.clone();
         changed_source.next_bytes = b"new shared source in managed block".to_vec();
@@ -3354,17 +4358,317 @@ mod agent_library_projection_tests {
     }
 
     #[test]
-    fn unsupported_library_destinations_are_explicitly_reported() {
+    fn supported_skills_destination_is_not_reported_unsupported() {
         let library = MagpieAgentLibraryDescriptor {
             instructions: "~/AGENTS.md".into(),
             mcp: "~/.agent/mcp.json".into(),
             mcp_format: "codex".into(),
             skills: "~/.agent/skills".into(),
         };
+        assert!(unsupported_library_destinations(Some(&library)).is_empty());
+    }
+
+    fn apply_test_file_changes(changes: &[AgentFileChange]) -> Vec<MagpieAgentFileReceipt> {
+        publish_file_changes(changes, |change| {
+            if change.next_exists {
+                atomic_write(
+                    &change.target_path,
+                    &change.next_bytes,
+                    if change.existed {
+                        Some(&change.target_path)
+                    } else {
+                        None
+                    },
+                )
+            } else {
+                std::fs::remove_file(&change.target_path)
+                    .map_err(|error| format!("Cannot remove test file: {error}"))
+            }
+        })
+        .unwrap()
+    }
+
+    fn skill_fixture() -> (String, PathBuf) {
+        let ssot = crate::services::skill::SkillService::get_ssot_dir().unwrap();
+        let directory = format!("magpie-agent-test-{}", uuid::Uuid::new_v4());
+        let path = ssot.join(&directory);
+        std::fs::create_dir_all(path.join("scripts")).unwrap();
+        (directory, path)
+    }
+
+    fn skills_descriptor(target: &Path) -> MagpieAgentDescriptor {
+        MagpieAgentDescriptor {
+            id: "fixture-agent".into(),
+            name: "Fixture Agent".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: Some(MagpieAgentLibraryDescriptor {
+                instructions: String::new(),
+                mcp: String::new(),
+                mcp_format: String::new(),
+                skills: target.to_string_lossy().into_owned(),
+            }),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        }
+    }
+
+    #[test]
+    fn library_skills_copy_selected_tree_and_remove_only_owned_files() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let destination_parent = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-skills-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = destination_parent.path().join("agent-skills");
+        let (directory, source) = skill_fixture();
+        std::fs::write(
+            source.join("SKILL.md"),
+            "# Read PDFs\nOriginal instructions.\n",
+        )
+        .unwrap();
+        std::fs::write(source.join("scripts/read.py"), "print('read')\n").unwrap();
+        let descriptor = skills_descriptor(&target);
+        let owner = "fixture-package#fixture-agent";
+        let selected = vec!["local:pdf".to_owned()];
+        let input = vec![MagpieAgentLibrarySkillInput {
+            id: selected[0].clone(),
+            directory: directory.clone(),
+        }];
+
+        let (changes, warnings, projected) =
+            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(projected, selected);
+        assert_eq!(changes.len(), 3);
+        apply_test_file_changes(&changes);
+
         assert_eq!(
-            unsupported_library_destinations(Some(&library)),
-            vec!["skills: ~/.agent/skills".to_owned()]
+            std::fs::read_to_string(target.join(&directory).join("SKILL.md")).unwrap(),
+            "# Read PDFs\nOriginal instructions.\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(target.join(&directory).join("scripts/read.py")).unwrap(),
+            "print('read')\n"
+        );
+        assert_eq!(
+            read_library_skill_ids(descriptor.library.as_ref(), owner).unwrap(),
+            selected
+        );
+
+        let (remove_changes, warnings, projected) =
+            build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
+        assert!(warnings.is_empty());
+        assert!(projected.is_empty());
+        assert_eq!(remove_changes.len(), 3);
+        apply_test_file_changes(&remove_changes);
+        assert!(!target.join(&directory).join("SKILL.md").exists());
+        assert!(!target.join(&directory).join("scripts/read.py").exists());
+        assert!(!library_skills_sidecar_path(&target).unwrap().exists());
+        assert!(read_library_skill_ids(descriptor.library.as_ref(), owner)
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(source);
+    }
+
+    #[test]
+    fn library_skills_preserve_manual_edits_and_unmanaged_files() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let destination_parent = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-skill-edit-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = destination_parent.path().join("agent-skills");
+        let (directory, source) = skill_fixture();
+        std::fs::write(source.join("SKILL.md"), "# Read PDFs\nOriginal.\n").unwrap();
+        std::fs::write(source.join("reference.md"), "Original reference.\n").unwrap();
+        let descriptor = skills_descriptor(&target);
+        let owner = "fixture-package#fixture-agent";
+        let selected = vec!["local:pdf".to_owned()];
+        let input = vec![MagpieAgentLibrarySkillInput {
+            id: selected[0].clone(),
+            directory: directory.clone(),
+        }];
+        let (changes, warnings, projected) =
+            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(projected, selected);
+        apply_test_file_changes(&changes);
+
+        let destination = target.join(&directory);
+        std::fs::write(destination.join("SKILL.md"), "# My edited instructions\n").unwrap();
+        std::fs::write(destination.join("my-notes.md"), "Keep this file.\n").unwrap();
+        std::fs::write(source.join("SKILL.md"), "# Updated source\n").unwrap();
+        std::fs::write(source.join("reference.md"), "Updated reference.\n").unwrap();
+        std::fs::write(source.join("scripts/read.py"), "print('new')\n").unwrap();
+
+        let (update_changes, warnings, projected) =
+            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert_eq!(projected, selected);
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("manual edit")));
+        apply_test_file_changes(&update_changes);
+        assert_eq!(
+            std::fs::read_to_string(destination.join("SKILL.md")).unwrap(),
+            "# My edited instructions\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("reference.md")).unwrap(),
+            "Updated reference.\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("scripts/read.py")).unwrap(),
+            "print('new')\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(destination.join("my-notes.md")).unwrap(),
+            "Keep this file.\n"
+        );
+
+        let (remove_changes, warnings, projected) =
+            build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
+        assert!(projected.is_empty());
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("manual edit")));
+        apply_test_file_changes(&remove_changes);
+        assert_eq!(
+            std::fs::read_to_string(destination.join("SKILL.md")).unwrap(),
+            "# My edited instructions\n"
+        );
+        assert!(destination.join("my-notes.md").exists());
+        assert!(!destination.join("reference.md").exists());
+        assert!(!destination.join("scripts/read.py").exists());
+        let _ = std::fs::remove_dir_all(source);
+    }
+
+    #[test]
+    fn library_skills_can_be_shared_by_agents_without_early_removal() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let destination_parent = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-skills-shared-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = destination_parent.path().join("agent-skills");
+        let (directory, source) = skill_fixture();
+        std::fs::write(source.join("SKILL.md"), "# Shared skill\n").unwrap();
+        let descriptor = skills_descriptor(&target);
+        let selected = vec!["local:shared".to_owned()];
+        let input = vec![MagpieAgentLibrarySkillInput {
+            id: selected[0].clone(),
+            directory: directory.clone(),
+        }];
+
+        let (first, first_warnings, first_ids) =
+            build_library_skills_changes(&descriptor, &input, &selected, "package-a#agent-a")
+                .unwrap();
+        assert!(first_warnings.is_empty());
+        assert_eq!(first_ids, selected);
+        apply_test_file_changes(&first);
+
+        let (second, second_warnings, second_ids) =
+            build_library_skills_changes(&descriptor, &input, &selected, "package-b#agent-b")
+                .unwrap();
+        assert!(second_warnings.is_empty());
+        assert_eq!(second_ids, selected);
+        assert!(second.is_empty());
+
+        let (remove_first, warnings, ids) =
+            build_library_skills_changes(&descriptor, &[], &[], "package-a#agent-a").unwrap();
+        assert!(warnings.is_empty());
+        assert!(ids.is_empty());
+        assert_eq!(remove_first.len(), 1);
+        apply_test_file_changes(&remove_first);
+        assert_eq!(
+            std::fs::read_to_string(target.join(&directory).join("SKILL.md")).unwrap(),
+            "# Shared skill\n"
+        );
+        assert_eq!(
+            read_library_skill_ids(descriptor.library.as_ref(), "package-b#agent-b").unwrap(),
+            selected
+        );
+
+        let (remove_second, warnings, ids) =
+            build_library_skills_changes(&descriptor, &[], &[], "package-b#agent-b").unwrap();
+        assert!(warnings.is_empty());
+        assert!(ids.is_empty());
+        apply_test_file_changes(&remove_second);
+        assert!(!target.join(&directory).join("SKILL.md").exists());
+        assert!(!library_skills_sidecar_path(&target).unwrap().exists());
+        let _ = std::fs::remove_dir_all(source);
+    }
+
+    #[test]
+    fn library_skills_refuse_to_take_over_an_unmanaged_destination() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let destination_parent = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-skills-unmanaged-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = destination_parent.path().join("agent-skills");
+        let (directory, source) = skill_fixture();
+        std::fs::write(source.join("SKILL.md"), "# Managed source\n").unwrap();
+        let user_dir = target.join(&directory);
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(user_dir.join("SKILL.md"), "# User-owned copy\n").unwrap();
+        let descriptor = skills_descriptor(&target);
+        let selected = vec!["local:conflict".to_owned()];
+        let input = vec![MagpieAgentLibrarySkillInput {
+            id: selected[0].clone(),
+            directory: directory.clone(),
+        }];
+
+        let (changes, warnings, ids) = build_library_skills_changes(
+            &descriptor,
+            &input,
+            &selected,
+            "fixture-package#fixture-agent",
+        )
+        .unwrap();
+        assert!(changes.is_empty());
+        assert!(ids.is_empty());
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("unmanaged destination")));
+        assert_eq!(
+            std::fs::read_to_string(user_dir.join("SKILL.md")).unwrap(),
+            "# User-owned copy\n"
+        );
+        let _ = std::fs::remove_dir_all(source);
+    }
+
+    #[test]
+    fn file_transaction_can_remove_and_restore_an_owned_skill_file() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-file-delete-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("owned.md");
+        let original = b"owned content\n".to_vec();
+        std::fs::write(&target, &original).unwrap();
+        let changes = vec![AgentFileChange {
+            target_path: target.clone(),
+            old_bytes: original.clone(),
+            next_bytes: Vec::new(),
+            existed: true,
+            next_exists: false,
+            max_bytes: MAX_LIBRARY_SKILL_FILE_BYTES as u64,
+        }];
+        let receipts = apply_test_file_changes(&changes);
+        assert!(!target.exists());
+        restore_file(&receipts[0], &target, &home).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        cleanup_receipt_backups(&receipts);
     }
 
     #[test]
@@ -3651,12 +4955,16 @@ mod agent_library_projection_tests {
                 old_bytes: first_old.clone(),
                 next_bytes: b"{\"model\":\"new\"}".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
             AgentFileChange {
                 target_path: second_path.clone(),
                 old_bytes: second_old.clone(),
                 next_bytes: b"# Keep user instructions\nmanaged\n".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
         ];
         let attempted = std::cell::Cell::new(0);
@@ -3701,12 +5009,16 @@ mod agent_library_projection_tests {
                 old_bytes: config_old.clone(),
                 next_bytes: b"{\"model\":\"managed\"}\n".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
             AgentFileChange {
                 target_path: instructions_path.clone(),
                 old_bytes: instructions_old.clone(),
                 next_bytes: b"managed rules\n# My rules\n".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
         ];
         let receipts = publish_file_changes(&changes, |change| {
@@ -3755,12 +5067,16 @@ mod agent_library_projection_tests {
                 old_bytes: first_old.clone(),
                 next_bytes: b"new config".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
             AgentFileChange {
                 target_path: second_path,
                 old_bytes: b"previewed value".to_vec(),
                 next_bytes: b"new Library block".to_vec(),
                 existed: true,
+                next_exists: true,
+                max_bytes: MAX_CONFIG_BYTES as u64,
             },
         ];
         let attempted = std::cell::Cell::new(false);

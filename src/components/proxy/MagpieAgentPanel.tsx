@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { skillsApi, type InstalledSkill } from "@/lib/api/skills";
 import {
   magpieAgentApi,
   type MagpieAgentApplyReceipt,
@@ -19,6 +20,14 @@ export function MagpieAgentPanel() {
   const { t } = useTranslation();
   const [pluginsRoot, setPluginsRoot] = useState("");
   const [packages, setPackages] = useState<MagpieAgentPackage[]>([]);
+  const [installedSkills, setInstalledSkills] = useState<InstalledSkill[]>([]);
+  const [skillLoadError, setSkillLoadError] = useState("");
+  const [selectedLibrarySkillIds, setSelectedLibrarySkillIds] = useState<
+    string[]
+  >([]);
+  const [rollbackLibrarySkillIds, setRollbackLibrarySkillIds] = useState<
+    string[] | null
+  >(null);
   const [notices, setNotices] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState("");
   const [gatewayUrl, setGatewayUrl] = useState("");
@@ -51,13 +60,12 @@ export function MagpieAgentPanel() {
       const found = await magpieAgentApi.discover(pluginsRoot);
       setPackages(found);
       setNotices([]);
-      setSelectedKey((current) =>
-        found.some((item) => `${item.packageName}:${item.agent.id}` === current)
-          ? current
-          : found[0]
-            ? `${found[0].packageName}:${found[0].agent.id}`
-            : "",
-      );
+      const next =
+        found.find(
+          (item) => `${item.packageName}:${item.agent.id}` === selectedKey,
+        ) ?? found[0];
+      setSelectedKey(next ? `${next.packageName}:${next.agent.id}` : "");
+      setSelectedLibrarySkillIds(next?.librarySkillIds ?? []);
     } catch (cause) {
       setError(String(cause));
       setPackages([]);
@@ -80,15 +88,12 @@ export function MagpieAgentPanel() {
         );
       setPackages(found.agents);
       setNotices(found.notices);
-      setSelectedKey((current) =>
-        found.agents.some(
-          (item) => `${item.packageName}:${item.agent.id}` === current,
-        )
-          ? current
-          : found.agents[0]
-            ? `${found.agents[0].packageName}:${found.agents[0].agent.id}`
-            : "",
-      );
+      const next =
+        found.agents.find(
+          (item) => `${item.packageName}:${item.agent.id}` === selectedKey,
+        ) ?? found.agents[0];
+      setSelectedKey(next ? `${next.packageName}:${next.agent.id}` : "");
+      setSelectedLibrarySkillIds(next?.librarySkillIds ?? []);
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -101,6 +106,26 @@ export function MagpieAgentPanel() {
     // The first discovery uses Magpie's documented default install path.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void skillsApi
+      .getInstalled()
+      .then((skills) => {
+        if (active) setInstalledSkills(skills);
+      })
+      .catch((cause) => {
+        if (active) setSkillLoadError(String(cause));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSelectedLibrarySkillIds(selected?.librarySkillIds ?? []);
+    setRollbackLibrarySkillIds(null);
+  }, [selectedKey]);
 
   const buildInput = (): MagpieAgentConnectInput => {
     if (!selected) throw new Error(t("proxy.magpieAgent.notSelected"));
@@ -168,6 +193,7 @@ export function MagpieAgentPanel() {
       models,
       decisionModels,
       launchPlain,
+      librarySkillIds: selectedLibrarySkillIds,
     };
   };
 
@@ -191,8 +217,19 @@ export function MagpieAgentPanel() {
     setBusy(true);
     setError("");
     try {
-      const next = await magpieAgentApi.apply(buildInput(), preview.planToken);
+      const input = buildInput();
+      const previousSkillIds = selected?.librarySkillIds ?? [];
+      const next = await magpieAgentApi.apply(input, preview.planToken);
       setReceipt(next);
+      setSelectedLibrarySkillIds(next.librarySkillIds);
+      setRollbackLibrarySkillIds(previousSkillIds);
+      setPackages((current) =>
+        current.map((item) =>
+          `${item.packageName}:${item.agent.id}` === selectedKey
+            ? { ...item, librarySkillIds: next.librarySkillIds }
+            : item,
+        ),
+      );
       setPreview(null);
     } catch (cause) {
       setError(String(cause));
@@ -207,7 +244,17 @@ export function MagpieAgentPanel() {
     setError("");
     try {
       await magpieAgentApi.rollback(receipt);
+      const restoredSkillIds = rollbackLibrarySkillIds ?? [];
+      setSelectedLibrarySkillIds(restoredSkillIds);
+      setPackages((current) =>
+        current.map((item) =>
+          `${item.packageName}:${item.agent.id}` === selectedKey
+            ? { ...item, librarySkillIds: restoredSkillIds }
+            : item,
+        ),
+      );
       setReceipt(null);
+      setRollbackLibrarySkillIds(null);
       setError(t("proxy.magpieAgent.rollbackDone"));
     } catch (cause) {
       setError(String(cause));
@@ -397,21 +444,118 @@ export function MagpieAgentPanel() {
           })}
         </p>
       )}
-      {selected &&
-        (selected.agent.library?.mcp || selected.agent.library?.skills) && (
-          <p className="text-xs text-warning">
-            {t("proxy.magpieAgent.libraryDestinationsUnavailable", {
-              destinations: [
-                selected.agent.library.mcp &&
-                  `mcp: ${selected.agent.library.mcp}`,
-                selected.agent.library.skills &&
-                  `skills: ${selected.agent.library.skills}`,
-              ]
-                .filter(Boolean)
-                .join(", "),
-            })}
-          </p>
-        )}
+      {selected?.librarySelectionError && (
+        <p role="status" className="break-words text-xs text-warning">
+          {t("proxy.magpieAgent.librarySelectionError", {
+            error: selected.librarySelectionError,
+            defaultValue:
+              "The saved Agent Skills selection could not be read: {{error}}",
+          })}
+        </p>
+      )}
+      {selected?.agent.library?.skills && (
+        <section className="space-y-2 rounded-control border border-border bg-subtle p-3">
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium text-fg-1">
+              {t("proxy.magpieAgent.librarySkillsTitle", {
+                defaultValue: "Skills for this Agent",
+              })}
+            </h3>
+            <p className="break-all text-[11px] text-fg-3">
+              {t("proxy.magpieAgent.librarySkillsTarget", {
+                path: selected.agent.library.skills,
+                defaultValue:
+                  "Selected managed Skills will be copied to {{path}}",
+              })}
+            </p>
+            <p className="text-xs text-fg-2">
+              {t("proxy.magpieAgent.librarySkillsDescription", {
+                defaultValue:
+                  "Choose managed Skills for this Agent. Existing unmanaged files are kept, and manually edited projected files are preserved.",
+              })}
+            </p>
+          </div>
+          {skillLoadError ? (
+            <p role="status" className="break-words text-xs text-warning">
+              {skillLoadError}
+            </p>
+          ) : installedSkills.length === 0 ? (
+            <p className="text-xs text-fg-3">
+              {t("proxy.magpieAgent.librarySkillsEmpty", {
+                defaultValue: "No managed Skills are installed.",
+              })}
+            </p>
+          ) : null}
+          <div className="max-h-48 space-y-1 overflow-y-auto">
+            {installedSkills.map((skill) => (
+              <label
+                key={skill.id}
+                className="flex items-start gap-2 rounded-control px-2 py-1 text-xs text-fg-2 hover:bg-surface"
+              >
+                <input
+                  type="checkbox"
+                  disabled={busy || Boolean(skillLoadError)}
+                  checked={selectedLibrarySkillIds.includes(skill.id)}
+                  onChange={(event) =>
+                    setSelectedLibrarySkillIds((current) =>
+                      event.target.checked
+                        ? current.includes(skill.id)
+                          ? current
+                          : [...current, skill.id]
+                        : current.filter((id) => id !== skill.id),
+                    )
+                  }
+                  aria-label={t("proxy.magpieAgent.librarySkillToggle", {
+                    name: skill.name,
+                    defaultValue: "Project {{name}} to this Agent",
+                  })}
+                />
+                <span className="min-w-0">
+                  <span className="block text-fg-1">{skill.name}</span>
+                  {skill.description && (
+                    <span className="block break-words text-fg-3">
+                      {skill.description}
+                    </span>
+                  )}
+                </span>
+              </label>
+            ))}
+            {selectedLibrarySkillIds
+              .filter((id) => !installedSkills.some((skill) => skill.id === id))
+              .map((id) => (
+                <label
+                  key={`missing-${id}`}
+                  className="flex items-start gap-2 rounded-control px-2 py-1 text-xs text-warning"
+                >
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled={busy || Boolean(skillLoadError)}
+                    onChange={() =>
+                      setSelectedLibrarySkillIds((current) =>
+                        current.filter((selectedId) => selectedId !== id),
+                      )
+                    }
+                    aria-label={t(
+                      "proxy.magpieAgent.libraryMissingSkillToggle",
+                      {
+                        id,
+                        defaultValue:
+                          "Remove missing Skill {{id}} from this Agent",
+                      },
+                    )}
+                  />
+                  <span>
+                    {t("proxy.magpieAgent.libraryMissingSkill", {
+                      id,
+                      defaultValue: "Selected managed Skill is missing: {{id}}",
+                    })}
+                  </span>
+                </label>
+              ))}
+          </div>
+        </section>
+      )}
       {selected?.agent.launch?.plain.length ? (
         <label className="block space-y-1 text-xs text-fg-2">
           <span>{t("proxy.magpieAgent.nativeCommandLabel")}</span>

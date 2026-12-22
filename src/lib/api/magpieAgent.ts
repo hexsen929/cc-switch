@@ -36,6 +36,8 @@ export interface MagpieAgentPackage {
   descriptorPath: string;
   sourceKind: "magpieInstalled" | "ccSwitchProviderPlugin" | "both";
   providerPluginId: string | null;
+  librarySkillIds: string[];
+  librarySelectionError: string | null;
 }
 
 export interface MagpieAgentDiscoveryResult {
@@ -54,6 +56,7 @@ export interface MagpieAgentConnectInput {
   models: Array<{ id: string; name: string; [key: string]: unknown }>;
   decisionModels: Array<{ id: string; name: string; [key: string]: unknown }>;
   launchPlain?: string;
+  librarySkillIds: string[];
 }
 
 export interface MagpieAgentChange {
@@ -82,11 +85,14 @@ export interface MagpieAgentApplyReceipt {
   backupPath: string | null;
   appliedSha256: string;
   createdTarget: boolean;
+  librarySkillIds: string[];
   files?: Array<{
     targetPath: string;
     backupPath?: string | null;
     appliedSha256: string;
     createdTarget: boolean;
+    appliedExists?: boolean;
+    maxBytes?: number;
   }>;
 }
 
