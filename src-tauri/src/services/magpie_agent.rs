@@ -300,6 +300,13 @@ struct AgentPlan {
     library_skill_ids: Vec<String>,
 }
 
+#[derive(Default)]
+struct LibrarySkillChanges {
+    changes: Vec<AgentFileChange>,
+    warnings: Vec<String>,
+    projected_skill_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 struct AgentFileChange {
     target_path: PathBuf,
@@ -588,16 +595,18 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     let owner = format!("{}#{}", agent.info.package_name, descriptor.id);
     let (library_mcp_changes, library_mcp_unsupported) =
         build_library_mcp_changes(descriptor, &input.library_mcp_servers, &owner)?;
-    let (library_skill_changes, library_skill_unsupported, projected_skill_ids) =
-        match build_library_skills_changes(
-            descriptor,
-            &input.library_skills,
-            &input.library_skill_ids,
-            &owner,
-        ) {
-            Ok(result) => result,
-            Err(error) => (Vec::new(), vec![format!("skills: {error}")], Vec::new()),
-        };
+    let library_skill_plan = match build_library_skills_changes(
+        descriptor,
+        &input.library_skills,
+        &input.library_skill_ids,
+        &owner,
+    ) {
+        Ok(result) => result,
+        Err(error) => LibrarySkillChanges {
+            warnings: vec![format!("skills: {error}")],
+            ..Default::default()
+        },
+    };
     let library_skill_root = descriptor
         .library
         .as_ref()
@@ -647,7 +656,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     for change in library_instruction_change
         .iter()
         .chain(library_mcp_changes.iter())
-        .chain(library_skill_changes.iter())
+        .chain(library_skill_plan.changes.iter())
     {
         if !transaction_paths.insert(change.target_path.clone()) {
             return Err(
@@ -694,7 +703,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         library_changes.push(change.clone());
     }
     library_changes.extend(library_mcp_changes.iter().cloned());
-    library_changes.extend(library_skill_changes.iter().cloned());
+    library_changes.extend(library_skill_plan.changes.iter().cloned());
     let library_fingerprints = library_changes
         .iter()
         .map(library_change_fingerprint)
@@ -751,14 +760,14 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         .library
         .as_ref()
         .and_then(|library| nonempty(&library.skills))
-        .filter(|_| !library_skill_changes.is_empty())
+        .filter(|_| !library_skill_plan.changes.is_empty())
     {
         changes.push(MagpieAgentChange {
             path: format!("library.skills ({target})"),
             before: Some("Owned Skills and unchanged manual files are preserved".into()),
             after: Some(format!(
                 "{} managed Skills selected",
-                projected_skill_ids.len()
+                library_skill_plan.projected_skill_ids.len()
             )),
             redacted: true,
         });
@@ -766,7 +775,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     let mut unsupported_library_destinations =
         unsupported_library_destinations(descriptor.library.as_ref());
     unsupported_library_destinations.extend(library_mcp_unsupported);
-    unsupported_library_destinations.extend(library_skill_unsupported);
+    unsupported_library_destinations.extend(library_skill_plan.warnings);
     let config_note = if existed {
         "Apply creates byte-for-byte backups beside the changed files."
     } else {
@@ -798,7 +807,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         next_bytes: after_bytes,
         existed,
         additional_files: library_changes,
-        library_skill_ids: projected_skill_ids,
+        library_skill_ids: library_skill_plan.projected_skill_ids,
     })
 }
 
@@ -1621,28 +1630,26 @@ fn build_library_skills_changes(
     skills: &[MagpieAgentLibrarySkillInput],
     selected_skill_ids: &[String],
     owner: &str,
-) -> Result<(Vec<AgentFileChange>, Vec<String>, Vec<String>), String> {
+) -> Result<LibrarySkillChanges, String> {
     let Some(library) = descriptor.library.as_ref() else {
-        return Ok((
-            Vec::new(),
-            if selected_skill_ids.is_empty() {
+        return Ok(LibrarySkillChanges {
+            warnings: if selected_skill_ids.is_empty() {
                 Vec::new()
             } else {
                 vec!["skills were selected but this Agent declares no Library".into()]
             },
-            Vec::new(),
-        ));
+            ..Default::default()
+        });
     };
     let Some(raw_target) = nonempty(&library.skills) else {
-        return Ok((
-            Vec::new(),
-            if selected_skill_ids.is_empty() {
+        return Ok(LibrarySkillChanges {
+            warnings: if selected_skill_ids.is_empty() {
                 Vec::new()
             } else {
                 vec!["skills were selected but this Agent declares no Skills destination".into()]
             },
-            Vec::new(),
-        ));
+            ..Default::default()
+        });
     };
     let target =
         resolve_home_path_without_symlinks(Path::new(raw_target), &crate::config::get_home_dir())?;
@@ -2013,7 +2020,11 @@ fn build_library_skills_changes(
             max_bytes: MAX_LIBRARY_SKILLS_SIDECAR_BYTES as u64,
         });
     }
-    Ok((changes, unsupported, projected_skill_ids))
+    Ok(LibrarySkillChanges {
+        changes,
+        warnings: unsupported,
+        projected_skill_ids,
+    })
 }
 
 fn build_library_mcp_changes(
@@ -4444,12 +4455,11 @@ mod agent_library_projection_tests {
             directory: directory.clone(),
         }];
 
-        let (changes, warnings, projected) =
-            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(projected, selected);
-        assert_eq!(changes.len(), 3);
-        apply_test_file_changes(&changes);
+        let first = build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert!(first.warnings.is_empty());
+        assert_eq!(first.projected_skill_ids, selected);
+        assert_eq!(first.changes.len(), 3);
+        apply_test_file_changes(&first.changes);
 
         assert_eq!(
             std::fs::read_to_string(target.join(&directory).join("SKILL.md")).unwrap(),
@@ -4464,12 +4474,11 @@ mod agent_library_projection_tests {
             selected
         );
 
-        let (remove_changes, warnings, projected) =
-            build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
-        assert!(warnings.is_empty());
-        assert!(projected.is_empty());
-        assert_eq!(remove_changes.len(), 3);
-        apply_test_file_changes(&remove_changes);
+        let removal = build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
+        assert!(removal.warnings.is_empty());
+        assert!(removal.projected_skill_ids.is_empty());
+        assert_eq!(removal.changes.len(), 3);
+        apply_test_file_changes(&removal.changes);
         assert!(!target.join(&directory).join("SKILL.md").exists());
         assert!(!target.join(&directory).join("scripts/read.py").exists());
         assert!(!library_skills_sidecar_path(&target).unwrap().exists());
@@ -4497,11 +4506,10 @@ mod agent_library_projection_tests {
             id: selected[0].clone(),
             directory: directory.clone(),
         }];
-        let (changes, warnings, projected) =
-            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(projected, selected);
-        apply_test_file_changes(&changes);
+        let first = build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert!(first.warnings.is_empty());
+        assert_eq!(first.projected_skill_ids, selected);
+        apply_test_file_changes(&first.changes);
 
         let destination = target.join(&directory);
         std::fs::write(destination.join("SKILL.md"), "# My edited instructions\n").unwrap();
@@ -4510,13 +4518,13 @@ mod agent_library_projection_tests {
         std::fs::write(source.join("reference.md"), "Updated reference.\n").unwrap();
         std::fs::write(source.join("scripts/read.py"), "print('new')\n").unwrap();
 
-        let (update_changes, warnings, projected) =
-            build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
-        assert_eq!(projected, selected);
-        assert!(warnings
+        let update = build_library_skills_changes(&descriptor, &input, &selected, owner).unwrap();
+        assert_eq!(update.projected_skill_ids, selected);
+        assert!(update
+            .warnings
             .iter()
             .any(|warning| warning.contains("manual edit")));
-        apply_test_file_changes(&update_changes);
+        apply_test_file_changes(&update.changes);
         assert_eq!(
             std::fs::read_to_string(destination.join("SKILL.md")).unwrap(),
             "# My edited instructions\n"
@@ -4534,13 +4542,13 @@ mod agent_library_projection_tests {
             "Keep this file.\n"
         );
 
-        let (remove_changes, warnings, projected) =
-            build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
-        assert!(projected.is_empty());
-        assert!(warnings
+        let removal = build_library_skills_changes(&descriptor, &[], &[], owner).unwrap();
+        assert!(removal.projected_skill_ids.is_empty());
+        assert!(removal
+            .warnings
             .iter()
             .any(|warning| warning.contains("manual edit")));
-        apply_test_file_changes(&remove_changes);
+        apply_test_file_changes(&removal.changes);
         assert_eq!(
             std::fs::read_to_string(destination.join("SKILL.md")).unwrap(),
             "# My edited instructions\n"
@@ -4568,26 +4576,26 @@ mod agent_library_projection_tests {
             directory: directory.clone(),
         }];
 
-        let (first, first_warnings, first_ids) =
+        let first =
             build_library_skills_changes(&descriptor, &input, &selected, "package-a#agent-a")
                 .unwrap();
-        assert!(first_warnings.is_empty());
-        assert_eq!(first_ids, selected);
-        apply_test_file_changes(&first);
+        assert!(first.warnings.is_empty());
+        assert_eq!(first.projected_skill_ids, selected);
+        apply_test_file_changes(&first.changes);
 
-        let (second, second_warnings, second_ids) =
+        let second =
             build_library_skills_changes(&descriptor, &input, &selected, "package-b#agent-b")
                 .unwrap();
-        assert!(second_warnings.is_empty());
-        assert_eq!(second_ids, selected);
-        assert!(second.is_empty());
+        assert!(second.warnings.is_empty());
+        assert_eq!(second.projected_skill_ids, selected);
+        assert!(second.changes.is_empty());
 
-        let (remove_first, warnings, ids) =
+        let remove_first =
             build_library_skills_changes(&descriptor, &[], &[], "package-a#agent-a").unwrap();
-        assert!(warnings.is_empty());
-        assert!(ids.is_empty());
-        assert_eq!(remove_first.len(), 1);
-        apply_test_file_changes(&remove_first);
+        assert!(remove_first.warnings.is_empty());
+        assert!(remove_first.projected_skill_ids.is_empty());
+        assert_eq!(remove_first.changes.len(), 1);
+        apply_test_file_changes(&remove_first.changes);
         assert_eq!(
             std::fs::read_to_string(target.join(&directory).join("SKILL.md")).unwrap(),
             "# Shared skill\n"
@@ -4597,11 +4605,11 @@ mod agent_library_projection_tests {
             selected
         );
 
-        let (remove_second, warnings, ids) =
+        let remove_second =
             build_library_skills_changes(&descriptor, &[], &[], "package-b#agent-b").unwrap();
-        assert!(warnings.is_empty());
-        assert!(ids.is_empty());
-        apply_test_file_changes(&remove_second);
+        assert!(remove_second.warnings.is_empty());
+        assert!(remove_second.projected_skill_ids.is_empty());
+        apply_test_file_changes(&remove_second.changes);
         assert!(!target.join(&directory).join("SKILL.md").exists());
         assert!(!library_skills_sidecar_path(&target).unwrap().exists());
         let _ = std::fs::remove_dir_all(source);
@@ -4627,16 +4635,17 @@ mod agent_library_projection_tests {
             directory: directory.clone(),
         }];
 
-        let (changes, warnings, ids) = build_library_skills_changes(
+        let projection = build_library_skills_changes(
             &descriptor,
             &input,
             &selected,
             "fixture-package#fixture-agent",
         )
         .unwrap();
-        assert!(changes.is_empty());
-        assert!(ids.is_empty());
-        assert!(warnings
+        assert!(projection.changes.is_empty());
+        assert!(projection.projected_skill_ids.is_empty());
+        assert!(projection
+            .warnings
             .iter()
             .any(|warning| warning.contains("unmanaged destination")));
         assert_eq!(
