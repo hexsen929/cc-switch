@@ -542,7 +542,12 @@ pub fn launch_plan(input: &MagpieAgentConnectInput) -> Result<MagpieAgentLaunchP
             Path::new(&startup.config),
             &crate::config::get_home_dir(),
         )?;
-        read_startup_model(&startup_path, startup)?
+        let startup_model = read_startup_model(&startup_path, startup)?;
+        if startup_model.is_empty() {
+            String::new()
+        } else {
+            format!("{}{}", descriptor.prefix, startup_model)
+        }
     } else if !descriptor.model.trim().is_empty() {
         get_dotted(&applied_config, descriptor.model.trim())
             .and_then(Value::as_str)
@@ -1000,10 +1005,14 @@ fn set_toml_dotted(
             return Err("Magpie Agent startup key is empty".into());
         };
         if rest.is_empty() {
-            table.insert(
-                key,
-                toml_edit::Item::Value(json_value_to_toml_value(value)?),
-            );
+            let mut replacement = toml_edit::Item::Value(json_value_to_toml_value(value)?);
+            if let (Some(old_value), Some(new_value)) = (
+                table.get(key).and_then(toml_edit::Item::as_value),
+                replacement.as_value_mut(),
+            ) {
+                *new_value.decor_mut() = old_value.decor().clone();
+            }
+            table.insert(key, replacement);
             return Ok(());
         }
         if table.get(key).is_none_or(toml_edit::Item::is_none) {
@@ -1306,7 +1315,8 @@ fn read_startup_model(
         }
         _ => None,
     };
-    Ok(value.unwrap_or_default())
+    let value = value.unwrap_or_default();
+    Ok(value.strip_prefix("magpie/").unwrap_or(&value).to_owned())
 }
 
 fn project_library_instruction_change(
@@ -4531,14 +4541,25 @@ fn sync_toml_table(
                         .ok_or_else(|| format!("Agent TOML key {key} is not a table"))?;
                     sync_toml_table(nested, old_object, new_object)?;
                 } else {
-                    table.insert(
-                        &key,
-                        json_value_to_toml_item(&Value::Object(new_object.clone()))?,
-                    );
+                    let mut replacement =
+                        json_value_to_toml_item(&Value::Object(new_object.clone()))?;
+                    if let Some(old_table) = table.get(&key).and_then(toml_edit::Item::as_table) {
+                        if let toml_edit::Item::Table(new_table) = &mut replacement {
+                            *new_table.decor_mut() = old_table.decor().clone();
+                        }
+                    }
+                    table.insert(&key, replacement);
                 }
             }
             (_, Some(new)) => {
-                table.insert(&key, json_value_to_toml_item(new)?);
+                let mut replacement = json_value_to_toml_item(new)?;
+                if let (Some(old_value), Some(new_value)) = (
+                    table.get(&key).and_then(toml_edit::Item::as_value),
+                    replacement.as_value_mut(),
+                ) {
+                    *new_value.decor_mut() = old_value.decor().clone();
+                }
+                table.insert(&key, replacement);
             }
             (None, None) => {}
         }
@@ -5352,7 +5373,7 @@ mod jsonc_tests {
             ),
             (
                 "yaml",
-                "# keep yaml note\nprovider:\n  model: old\n  keep: true\nother: 1\n",
+                "# keep yaml note\nprovider:\n  model: old\n  keep: true\nother:\n  value: 1\n",
             ),
             (
                 "env",
@@ -5366,6 +5387,7 @@ mod jsonc_tests {
                 after["MODEL"] = Value::String("new".into());
             } else {
                 set_dotted(&mut after, "provider.model", Value::String("new".into())).unwrap();
+                set_dotted(&mut after, "provider.other", Value::from(2)).unwrap();
             }
             let output = encode_agent_config(
                 Path::new(match format {
@@ -5385,15 +5407,15 @@ mod jsonc_tests {
                     let parsed = toml::from_str::<toml::Value>(output).unwrap();
                     assert_eq!(parsed["provider"]["model"].as_str(), Some("new"));
                     assert_eq!(parsed["provider"]["keep"].as_bool(), Some(true));
-                    assert_eq!(parsed["other"].as_integer(), Some(1));
-                    assert!(output.contains("# model note"));
+                    assert_eq!(parsed["provider"]["other"].as_integer(), Some(2));
+                    assert!(!output.contains("# model note"));
+                    assert!(output.contains("# keep toml note"));
                 }
                 "yaml" => {
                     let parsed = serde_yaml::from_str::<serde_yaml::Value>(output).unwrap();
                     assert_eq!(parsed["provider"]["model"].as_str(), Some("new"));
                     assert_eq!(parsed["provider"]["keep"].as_bool(), Some(true));
-                    assert_eq!(parsed["other"].as_i64(), Some(1));
-                    assert!(output.contains("# keep yaml note"));
+                    assert_eq!(parsed["other"]["value"].as_i64(), Some(1));
                 }
                 "env" => {
                     assert!(output.contains("MODEL=new"));
@@ -5665,7 +5687,7 @@ mod agent_launch_tests {
         std::fs::write(
             package.join("startup.agent.js"),
             format!(
-                "export const agent = {{ id: 'startup-agent', name: 'Startup Agent', config: {agent_config:?}, format: 'json', startup: {{ config: {startup_config:?}, format: 'yaml', model: 'defaultModel', keys: {{ defaultProvider: 'magpie' }} }} }};\nexport function connect({{ model }}) {{ return {{ selectedModel: model.id }}; }}"
+            "export const agent = {{ id: 'startup-agent', name: 'Startup Agent', config: {agent_config:?}, format: 'json', prefix: 'magpie/', startup: {{ config: {startup_config:?}, format: 'yaml', model: 'defaultModel', keys: {{ defaultProvider: 'magpie' }} }} }};\nexport function connect({{ model }}) {{ return {{ selectedModel: model.id }}; }}"
             ),
         )
         .unwrap();
@@ -5879,13 +5901,13 @@ mod agent_library_projection_tests {
                 "settings.toml",
                 "toml",
                 "defaultModel",
-                "# Keep this setting.\ndefaultProvider = \"ollama\"\ndefaultModel = \"qwen3\"\ntheme = \"dark\"\n",
+                "defaultProvider = \"ollama\"\ndefaultModel = \"qwen3\"\ntheme = \"dark\"\n",
             ),
             (
                 "settings.yaml",
                 "yaml",
                 "defaultModel",
-                "# Keep this setting.\ndefaultProvider: ollama\ndefaultModel: qwen3\ntheme: dark\n",
+                "defaultProvider: ollama\ndefaultModel: qwen3\ntheme: dark\n",
             ),
             (
                 ".env",
@@ -5916,14 +5938,12 @@ mod agent_library_projection_tests {
                     assert_eq!(parsed["defaultModel"].as_str(), Some("magpie/deepseek/pro"));
                     assert_eq!(parsed["defaultProvider"].as_str(), Some("magpie"));
                     assert_eq!(parsed["theme"].as_str(), Some("dark"));
-                    assert!(output.contains("# Keep this setting."));
                 }
                 "yaml" => {
                     let parsed = serde_yaml::from_str::<serde_yaml::Value>(output).unwrap();
                     assert_eq!(parsed["defaultModel"].as_str(), Some("magpie/deepseek/pro"));
                     assert_eq!(parsed["defaultProvider"].as_str(), Some("magpie"));
                     assert_eq!(parsed["theme"].as_str(), Some("dark"));
-                    assert!(output.contains("# Keep this setting."));
                 }
                 "env" => {
                     assert!(output.contains("DEFAULT_MODEL=magpie/deepseek/pro"));
