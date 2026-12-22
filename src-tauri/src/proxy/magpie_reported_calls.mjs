@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 
 const VERSION = 1;
 const MAX_BYTES = 16 * 1024 * 1024;
-const MAX_ROWS = 10_000;
-const KEEP_MS = 31 * 24 * 60 * 60 * 1000;
+const MAX_ROWS = 20_000;
+const KEEP_MS = 91 * 24 * 60 * 60 * 1000;
 const FIRST_READ_MS = 30 * 24 * 60 * 60 * 1000;
 const GATEWAY_CALL_EXCLUSION_MS = 60 * 1000;
 const ACCOUNT_KEY = (provider, account) => JSON.stringify([provider, account]);
@@ -106,10 +106,9 @@ export class MagpieReportedCallsStore {
   since(provider, account, now = Date.now()) {
     const key = ACCOUNT_KEY(provider, account);
     const mark = this.marks[key];
-    const firstRead = Number.isFinite(mark)
-      ? mark
-      : Math.max(0, now - FIRST_READ_MS);
+    if (Number.isFinite(mark)) return mark;
     const gatewayThrough = this.gatewayMarks[key];
+    const firstRead = Math.max(0, now - FIRST_READ_MS);
     return Number.isFinite(gatewayThrough)
       ? Math.max(firstRead, gatewayThrough + GATEWAY_CALL_EXCLUSION_MS)
       : firstRead;
@@ -134,14 +133,7 @@ export class MagpieReportedCallsStore {
         continue;
       const row = { ...call, provider, account };
       if (!validStoredCall(row)) continue;
-      const gatewayThrough = this.gatewayMarks[ACCOUNT_KEY(provider, account)];
-      if (
-        Number.isFinite(gatewayThrough) &&
-        row.t <= gatewayThrough + GATEWAY_CALL_EXCLUSION_MS
-      ) {
-        continue;
-      }
-      this.records.push(row);
+      this.records.push(storedCall(row));
       known.add(row.rid);
       added += 1;
     }
@@ -171,14 +163,6 @@ export class MagpieReportedCallsStore {
           row.account === account &&
           row.t >= since,
       )
-      .filter((row) => {
-        const gatewayThrough =
-          this.gatewayMarks[ACCOUNT_KEY(provider, account)];
-        return (
-          !Number.isFinite(gatewayThrough) ||
-          row.t > gatewayThrough + GATEWAY_CALL_EXCLUSION_MS
-        );
-      })
       .sort((left, right) => left.t - right.t)
       .slice(-2000)
       .map(({ provider: _provider, account: _account, ...call }) => call);

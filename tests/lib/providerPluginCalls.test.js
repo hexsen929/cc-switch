@@ -24,6 +24,7 @@ afterEach(async () => {
 });
 
 async function startHost() {
+  const callTime = Date.now() - 60_000;
   const root = await mkdtemp(path.join(os.tmpdir(), "ccswitch-plugin-calls-"));
   temporaryDirectories.push(root);
   const packageRoot = path.join(root, "package");
@@ -39,8 +40,8 @@ async function startHost() {
       return { auth: {
         provider: "calls-test",
         calls: async (_getAuth, _provider, { since }) => ({ calls: [
-          { rid: "valid", t: 1700000000000, model: "since-" + since, in: -1, out: 9.8, cache_read: 4, cache_write: 3, cost: 0.25, session: "session-a" },
-          { rid: "", t: 1700000000000, model: "missing-rid" },
+          { rid: "valid", t: ${callTime}, model: "since-" + since, in: -1, out: 9.8, cache_read: 4, cache_write: 3, cost: 0.25, session: "session-a" },
+          { rid: "", t: ${callTime}, model: "missing-rid" },
           { rid: "missing-time", t: 0, model: "missing-time" },
         ] }),
       }};
@@ -102,12 +103,12 @@ async function startHost() {
   }).catch((error) => {
     throw new Error(`${error.message}\n${stderr}`);
   });
-  return { call, initialized };
+  return { call, initialized, callTime };
 }
 
 describe("Magpie auth.calls provider hook", () => {
   it("discovers the hook and returns bounded account-scoped call records", async () => {
-    const { call, initialized } = await startHost();
+    const { call, initialized, callTime } = await startHost();
 
     expect(initialized.providers[0].capabilities).toContain("calls");
     await call("provider.import", {
@@ -120,15 +121,15 @@ describe("Magpie auth.calls provider hook", () => {
       call("provider.calls", {
         provider: "calls-test",
         account: "test-account",
-        since: 42,
+        since: callTime - 60_000,
       }),
     ).resolves.toEqual({
       source: "plugin-reported",
       calls: [
         {
           rid: "valid",
-          t: 1700000000000,
-          model: "since-42",
+          t: callTime,
+          model: `since-${callTime - 60_000}`,
           in: 0,
           out: 10,
           cache_read: 4,

@@ -153,7 +153,8 @@ pub async fn get_magpie_npm_package_details(
     let latest = metadata
         .get("dist-tags")
         .and_then(|tags| tags.get("latest"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .filter(|version| semver::Version::parse(version).is_ok());
     let version = latest.and_then(|version| {
         metadata
             .get("versions")

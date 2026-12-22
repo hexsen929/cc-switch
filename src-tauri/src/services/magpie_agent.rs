@@ -143,6 +143,15 @@ pub struct MagpieModelInput {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MagpieAgentLibraryMcpServerInput {
+    pub id: String,
+    pub server: Value,
+    #[serde(default)]
+    pub enabled_apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MagpieAgentConnectInput {
     pub agent_id: String,
     pub package_name: String,
@@ -163,6 +172,10 @@ pub struct MagpieAgentConnectInput {
     pub decision_models: Vec<MagpieModelInput>,
     #[serde(default)]
     pub launch_plain: String,
+    /// Built from the managed MCP registry by the Tauri command before preview
+    /// or apply. Frontend-supplied MCP definitions are ignored.
+    #[serde(default)]
+    pub library_mcp_servers: Vec<MagpieAgentLibraryMcpServerInput>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,6 +222,14 @@ pub struct MagpieAgentFileReceipt {
     pub backup_path: Option<String>,
     pub applied_sha256: String,
     pub created_target: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MagpieAgentLibraryMcpOwnership {
+    version: u8,
+    format: String,
+    owners: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -507,11 +528,40 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
     let library_instruction_change = build_library_instruction_change(descriptor)?;
+    let (library_mcp_changes, library_mcp_unsupported) = build_library_mcp_changes(
+        descriptor,
+        &input.library_mcp_servers,
+        &format!("{}#{}", agent.info.package_name, descriptor.id),
+    )?;
     if library_instruction_change
         .as_ref()
         .is_some_and(|library| library.target_path == target_path)
     {
         return Err("Magpie Agent config and Library instructions cannot share one file".into());
+    }
+    if library_mcp_changes
+        .iter()
+        .any(|library| library.target_path == target_path)
+        || library_instruction_change
+            .as_ref()
+            .is_some_and(|instructions| {
+                library_mcp_changes
+                    .iter()
+                    .any(|mcp| mcp.target_path == instructions.target_path)
+            })
+    {
+        return Err("Magpie Agent Library destinations cannot share one managed file".into());
+    }
+    let mut transaction_paths = BTreeSet::from([target_path.clone()]);
+    for change in library_instruction_change
+        .iter()
+        .chain(library_mcp_changes.iter())
+    {
+        if !transaction_paths.insert(change.target_path.clone()) {
+            return Err(
+                "Magpie Agent Library transaction contains duplicate file destinations".into(),
+            );
+        }
     }
 
     let own_models = if let Some((_, _, base_config, _)) = &base {
@@ -547,9 +597,15 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
 
     let before_sha256 = sha256(&old_bytes);
     let after_sha256 = sha256(&after_bytes);
-    let library_fingerprint = library_instruction_change
-        .as_ref()
-        .map(library_change_fingerprint);
+    let mut library_changes = Vec::new();
+    if let Some(change) = library_instruction_change.as_ref() {
+        library_changes.push(change.clone());
+    }
+    library_changes.extend(library_mcp_changes.iter().cloned());
+    let library_fingerprints = library_changes
+        .iter()
+        .map(library_change_fingerprint)
+        .collect::<Vec<_>>();
     let token_material = serde_json::json!({
         "agentId": descriptor.id,
         "packageName": agent.info.package_name,
@@ -559,7 +615,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         "beforeSha256": before_sha256,
         "afterSha256": after_sha256,
         "existed": existed,
-        "libraryInstructions": library_fingerprint,
+        "libraryChanges": library_fingerprints,
     });
     let plan_token = sha256(
         &serde_json::to_vec(&token_material)
@@ -582,8 +638,25 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
             redacted: true,
         });
     }
-    let unsupported_library_destinations =
+    if let Some(target) = descriptor
+        .library
+        .as_ref()
+        .and_then(|library| nonempty(&library.mcp))
+        .filter(|_| !library_mcp_changes.is_empty())
+    {
+        changes.push(MagpieAgentChange {
+            path: format!("library.mcp ({target})"),
+            before: Some("Existing unmanaged entries are preserved".into()),
+            after: Some(format!(
+                "{} managed server entries",
+                input.library_mcp_servers.len()
+            )),
+            redacted: true,
+        });
+    }
+    let mut unsupported_library_destinations =
         unsupported_library_destinations(descriptor.library.as_ref());
+    unsupported_library_destinations.extend(library_mcp_unsupported);
     let config_note = if existed {
         "Apply creates byte-for-byte backups beside the changed files."
     } else {
@@ -593,7 +666,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         config_note.to_owned()
     } else {
         format!(
-            "{config_note} MCP and skills Library destinations are declared but unsupported by this adapter."
+            "{config_note} Some MCP transports or skills Library destinations are not applied by this adapter."
         )
     };
     let preview = MagpieAgentPreview {
@@ -614,7 +687,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         old_bytes,
         next_bytes: after_bytes,
         existed,
-        additional_files: library_instruction_change.into_iter().collect(),
+        additional_files: library_changes,
     })
 }
 
@@ -631,12 +704,9 @@ fn unsupported_library_destinations(library: Option<&MagpieAgentLibraryDescripto
     library
         .into_iter()
         .flat_map(|library| {
-            [
-                nonempty(&library.mcp).map(|path| format!("mcp: {path}")),
-                nonempty(&library.skills).map(|path| format!("skills: {path}")),
-            ]
-            .into_iter()
-            .flatten()
+            [nonempty(&library.skills).map(|path| format!("skills: {path}"))]
+                .into_iter()
+                .flatten()
         })
         .collect()
 }
@@ -694,6 +764,605 @@ fn project_library_instruction_change(
     }))
 }
 
+fn library_mcp_root(format: &str) -> Option<&'static str> {
+    match format {
+        "opencode" | "crush" => Some("mcp"),
+        "zed" => Some("context_servers"),
+        "zcode" => Some("mcpServers"),
+        "codex" | "grok" => Some("mcp_servers"),
+        "hermes" => Some("mcp_servers"),
+        "alma" | "antigravity" | "claude" | "cline" | "commandcode" | "copilot" | "cursor"
+        | "devin" | "gemini" | "kimi" | "omp" => Some("mcpServers"),
+        _ => None,
+    }
+}
+
+fn library_mcp_source_app(format: &str) -> Option<crate::app_config::AppType> {
+    use crate::app_config::AppType;
+    match format {
+        "claude" => Some(AppType::Claude),
+        "codex" => Some(AppType::Codex),
+        "gemini" => Some(AppType::Gemini),
+        "antigravity" => Some(AppType::Agy),
+        "opencode" => Some(AppType::OpenCode),
+        "copilot" => Some(AppType::Copilot),
+        "kimi" => Some(AppType::Kimi),
+        "omp" => Some(AppType::Omp),
+        "zcode" => Some(AppType::ZCode),
+        "hermes" => Some(AppType::Hermes),
+        "grok" => Some(AppType::GrokBuild),
+        _ => None,
+    }
+}
+
+fn library_mcp_object(format: &str, spec: &Value) -> Result<Option<Value>, String> {
+    crate::mcp::validation::validate_server_spec(spec)
+        .map_err(|error| format!("Invalid managed MCP source: {error}"))?;
+    let transport = crate::mcp::validation::spec_transport_type(spec);
+    let remote = transport == "http" || transport == "sse";
+    if transport == "sse" && matches!(format, "commandcode" | "zed" | "opencode" | "crush") {
+        return Ok(None);
+    }
+    let string_field = |key: &str| spec.get(key).and_then(Value::as_str).map(str::to_owned);
+    let string_map = |key: &str| -> Result<Option<Value>, String> {
+        let Some(value) = spec.get(key) else {
+            return Ok(None);
+        };
+        let Some(map) = value.as_object() else {
+            return Err(format!("Managed MCP {key} must be an object"));
+        };
+        if map.values().any(|value| !value.is_string()) {
+            return Err(format!("Managed MCP {key} values must be strings"));
+        }
+        Ok((!map.is_empty()).then(|| value.clone()))
+    };
+    let args = match spec.get("args") {
+        Some(Value::Array(values)) if values.iter().all(Value::is_string) => {
+            Value::Array(values.clone())
+        }
+        Some(_) => return Err("Managed MCP args must be an array of strings".into()),
+        None => Value::Array(Vec::new()),
+    };
+    let env = string_map("env")?;
+    let headers = string_map("headers")?;
+    let mut output = Map::new();
+    macro_rules! insert {
+        ($key:expr, $value:expr) => {{
+            output.insert($key.to_owned(), $value);
+        }};
+    }
+    macro_rules! optional {
+        ($key:expr, $value:expr) => {{
+            if let Some(value) = $value {
+                output.insert($key.to_owned(), value);
+            }
+        }};
+    }
+    match format {
+        "claude" | "crush" | "zcode" => {
+            insert!("type", Value::String(transport.to_owned()));
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default()),
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "gemini" => {
+            if transport == "http" {
+                insert!(
+                    "httpUrl",
+                    Value::String(string_field("url").unwrap_or_default()),
+                );
+                optional!("headers", headers);
+            } else if transport == "sse" {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default()),
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "antigravity" => {
+            if remote {
+                if transport == "sse" {
+                    insert!("type", Value::String("sse".into()));
+                }
+                insert!(
+                    "serverUrl",
+                    Value::String(string_field("url").unwrap_or_default()),
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default()),
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "cline" => {
+            let mut nested = Map::new();
+            if remote {
+                nested.insert(
+                    "type".into(),
+                    Value::String(if transport == "sse" {
+                        "sse".into()
+                    } else {
+                        "streamableHttp".into()
+                    }),
+                );
+                nested.insert(
+                    "url".into(),
+                    Value::String(string_field("url").unwrap_or_default()),
+                );
+                if let Some(headers) = headers {
+                    nested.insert("headers".into(), headers);
+                }
+            } else {
+                nested.insert("type".into(), Value::String("stdio".into()));
+                nested.insert(
+                    "command".into(),
+                    Value::String(string_field("command").unwrap_or_default()),
+                );
+                nested.insert("args".into(), args);
+                if let Some(env) = env {
+                    nested.insert("env".into(), env);
+                }
+            }
+            insert!("transport", Value::Object(nested));
+        }
+        "commandcode" => {
+            insert!(
+                "transport",
+                Value::String(if remote { "http" } else { "stdio" }.into())
+            );
+            insert!("enabled", Value::Bool(true));
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "copilot" => {
+            insert!(
+                "type",
+                Value::String(if remote { transport } else { "local" }.into())
+            );
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+            insert!("tools", Value::Array(vec![Value::String("*".into())]));
+        }
+        "devin" => {
+            insert!("transport", Value::String(transport.to_owned()));
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "kimi" => {
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                insert!("transport", Value::String(transport.to_owned()));
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "omp" => {
+            if remote {
+                insert!("type", Value::String(transport.to_owned()));
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "opencode" => {
+            if remote {
+                insert!("type", Value::String("remote".into()));
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                let mut command = vec![Value::String(string_field("command").unwrap_or_default())];
+                command.extend(args.as_array().cloned().unwrap_or_default());
+                insert!("type", Value::String("local".into()));
+                insert!("command", Value::Array(command));
+                optional!("environment", env);
+            }
+            insert!("enabled", Value::Bool(true));
+        }
+        "zed" => {
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        "alma" => {
+            if remote {
+                insert!(
+                    "url",
+                    Value::String(string_field("url").unwrap_or_default())
+                );
+                optional!("headers", headers);
+                if transport == "sse" {
+                    insert!("transport", Value::String("sse".into()));
+                }
+            } else {
+                insert!(
+                    "command",
+                    Value::String(string_field("command").unwrap_or_default())
+                );
+                insert!("args", args);
+                optional!("env", env);
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(Value::Object(output)))
+}
+
+fn unsupported_library_mcp_fields(spec: &Value) -> Vec<&'static str> {
+    let Some(object) = spec.as_object() else {
+        return Vec::new();
+    };
+    object
+        .keys()
+        .filter_map(|key| match key.as_str() {
+            "type" | "command" | "args" | "env" | "url" | "headers" => None,
+            "timeout" | "toolCallTimeoutMs" | "cwd" => Some("per-server runtime options"),
+            _ => Some("unknown server fields"),
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn json_object_path_mut<'a>(
+    root: &'a mut Value,
+    dotted_path: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
+    if !root.is_object() {
+        return Err("Magpie Agent MCP destination must have a JSON object root".into());
+    }
+    let mut current = root;
+    let parts = dotted_path.split('.').collect::<Vec<_>>();
+    for part in parts {
+        let object = current
+            .as_object_mut()
+            .ok_or_else(|| format!("MCP destination path {dotted_path} crosses a non-object"))?;
+        current = object
+            .entry(part.to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !current.is_object() {
+            return Err(format!(
+                "MCP destination path {dotted_path} is not an object"
+            ));
+        }
+    }
+    current
+        .as_object_mut()
+        .ok_or_else(|| format!("MCP destination path {dotted_path} is not an object"))
+}
+
+fn library_mcp_sidecar_path(target: &Path) -> Result<PathBuf, String> {
+    let filename = target
+        .file_name()
+        .ok_or_else(|| "Magpie Agent MCP destination has no file name".to_owned())?
+        .to_string_lossy();
+    let path = target.with_file_name(format!(".{filename}.ccswitch-magpie-mcp.json"));
+    resolve_home_path(&path, &crate::config::get_home_dir())
+}
+
+fn read_library_mcp_ownership(
+    path: &Path,
+    format: &str,
+) -> Result<(Vec<u8>, bool, MagpieAgentLibraryMcpOwnership), String> {
+    let existed = path.exists();
+    let bytes = read_config_bytes(path)?;
+    if bytes.is_empty() {
+        return Ok((
+            bytes,
+            existed,
+            MagpieAgentLibraryMcpOwnership {
+                version: 1,
+                format: format.to_owned(),
+                owners: BTreeMap::new(),
+            },
+        ));
+    }
+    if bytes.len() > 1024 * 1024 {
+        return Err("Magpie Agent MCP ownership sidecar exceeds 1 MiB".into());
+    }
+    let ownership: MagpieAgentLibraryMcpOwnership = serde_json::from_slice(&bytes)
+        .map_err(|_| "Magpie Agent MCP ownership sidecar is invalid".to_owned())?;
+    if ownership.version != 1
+        || ownership.format != format
+        || ownership.owners.len() > 512
+        || ownership.owners.values().any(|entries| {
+            entries.len() > 512
+                || entries.iter().any(|(id, hash)| {
+                    id.trim().is_empty()
+                        || id.len() > 256
+                        || hash.len() != 64
+                        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
+    {
+        return Err("Magpie Agent MCP ownership sidecar failed validation".into());
+    }
+    Ok((bytes, existed, ownership))
+}
+
+fn build_library_mcp_changes(
+    descriptor: &MagpieAgentDescriptor,
+    servers: &[MagpieAgentLibraryMcpServerInput],
+    owner: &str,
+) -> Result<(Vec<AgentFileChange>, Vec<String>), String> {
+    let Some(library) = descriptor.library.as_ref() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let Some(raw_target) = nonempty(&library.mcp) else {
+        return Ok((Vec::new(), unsupported_library_destinations(Some(library))));
+    };
+    let format = library.mcp_format.trim().to_ascii_lowercase();
+    let Some(root_key) = library_mcp_root(&format) else {
+        return Ok((
+            Vec::new(),
+            vec![format!("mcp format {format}: unsupported target layout")],
+        ));
+    };
+    let Some(source_app) = library_mcp_source_app(&format) else {
+        return Ok((
+            Vec::new(),
+            vec![format!(
+                "mcp format {format}: no matching managed client source"
+            )],
+        ));
+    };
+    // This slice uses JSON/JSONC target files. TOML and YAML destinations
+    // stay visible as unsupported until a comment-preserving format patcher is
+    // implemented for each native schema.
+    if format == "codex" || format == "grok" || format == "hermes" {
+        return Ok((
+            Vec::new(),
+            vec![format!(
+                "mcp format {format}: TOML/YAML projection is not available yet"
+            )],
+        ));
+    }
+    let target = resolve_home_path(Path::new(raw_target), &crate::config::get_home_dir())?;
+    let sidecar = library_mcp_sidecar_path(&target)?;
+    if target == sidecar {
+        return Err("Magpie Agent MCP destination collides with its ownership sidecar".into());
+    }
+    let target_existed = target.exists();
+    let old_bytes = read_config_bytes(&target)?;
+    if old_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent MCP destination exceeds 1 MiB".into());
+    }
+    let is_jsonc = is_jsonc_path(&target.to_string_lossy(), "");
+    let mut before = if old_bytes.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        parse_config_bytes(&old_bytes, is_jsonc)?
+    };
+    if !before.is_object() {
+        return Err("Magpie Agent MCP destination must contain a JSON object".into());
+    }
+    let original = before.clone();
+    let mut after_root = json_object_path_mut(&mut before, root_key)?.clone();
+
+    let (sidecar_old_bytes, sidecar_existed, mut ownership) =
+        read_library_mcp_ownership(&sidecar, &format)?;
+    let previous_entries = ownership.owners.remove(owner).unwrap_or_default();
+    let desired_by_id = servers
+        .iter()
+        .filter(|server| {
+            server
+                .enabled_apps
+                .iter()
+                .any(|app| app == source_app.as_str())
+        })
+        .map(|server| (server.id.as_str(), server))
+        .collect::<BTreeMap<_, _>>();
+    let mut unsupported = Vec::new();
+
+    let mut projected_by_id = BTreeMap::<String, Value>::new();
+    for (id, source) in &desired_by_id {
+        match library_mcp_object(&format, &source.server)? {
+            Some(projected) => {
+                for field in unsupported_library_mcp_fields(&source.server) {
+                    unsupported.push(format!("mcp {id}: {field} are not projected"));
+                }
+                projected_by_id.insert((*id).to_owned(), projected);
+            }
+            None => unsupported.push(format!("mcp {id}: transport is not supported by {format}")),
+        }
+    }
+
+    for (id, previous_hash) in &previous_entries {
+        if projected_by_id.contains_key(id) {
+            continue;
+        }
+        let current_hash = after_root
+            .get(id)
+            .map(|value| serde_json::to_vec(value).map(|bytes| sha256(&bytes)))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let owned_by_other = ownership
+            .owners
+            .values()
+            .any(|entries| entries.get(id) == current_hash.as_ref());
+        if current_hash.as_ref() == Some(previous_hash) && !owned_by_other {
+            after_root.remove(id);
+        } else if current_hash.is_some() && current_hash.as_ref() != Some(previous_hash) {
+            unsupported.push(format!(
+                "mcp {id}: the prior managed entry was manually changed and is preserved"
+            ));
+        }
+    }
+
+    let mut managed_entries = BTreeMap::new();
+    for (id, projected) in projected_by_id {
+        let projected_hash =
+            sha256(&serde_json::to_vec(&projected).map_err(|error| error.to_string())?);
+        let current = after_root.get(id).cloned();
+        let current_hash = current
+            .as_ref()
+            .map(|value| serde_json::to_vec(value).map(|bytes| sha256(&bytes)))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let owner_hash = previous_entries.get(&id);
+        let other_owner_hash = ownership
+            .owners
+            .values()
+            .filter_map(|entries| entries.get(&id))
+            .next();
+        match (current, current_hash.as_ref(), owner_hash, other_owner_hash) {
+            (Some(_), Some(current_hash), Some(owned_hash), other)
+                if current_hash == owned_hash
+                    && other.is_none_or(|other_hash| {
+                        other_hash.as_str() == current_hash.as_str()
+                            && projected_hash.as_str() == current_hash.as_str()
+                    }) =>
+            {
+                after_root.insert(id.clone(), projected);
+                managed_entries.insert(id, projected_hash);
+            }
+            (Some(_), Some(current_hash), None, Some(other_hash)) if current_hash == other_hash => {
+                if current_hash == &projected_hash {
+                    managed_entries.insert(id, projected_hash);
+                } else {
+                    unsupported.push(format!("mcp {id}: already managed by another Agent"));
+                }
+            }
+            (Some(_), _, _, _) => {
+                unsupported.push(format!(
+                    "mcp {id}: an unmanaged entry with this name is preserved"
+                ));
+            }
+            (None, _, _, Some(_)) => {
+                unsupported.push(format!(
+                    "mcp {id}: another Agent owns this name but its entry is missing"
+                ));
+            }
+            (None, _, _, _) => {
+                after_root.insert(id.clone(), projected);
+                managed_entries.insert(id, projected_hash);
+            }
+        }
+    }
+    if !managed_entries.is_empty() {
+        ownership.owners.insert(owner, managed_entries);
+    }
+    let root_before = json_object_path_mut(&mut before, root_key)?.clone();
+    let next_target_bytes = if root_before == after_root {
+        old_bytes.clone()
+    } else {
+        let mut next = before;
+        *json_object_path_mut(&mut next, root_key)? = after_root;
+        encode_config(&old_bytes, &original, &next, is_jsonc)?
+    };
+    let next_sidecar_bytes = serde_json::to_vec_pretty(&ownership)
+        .map_err(|error| format!("Cannot encode Magpie Agent MCP ownership: {error}"))?;
+    let mut changes = Vec::new();
+    if next_target_bytes != old_bytes {
+        changes.push(AgentFileChange {
+            target_path: target,
+            old_bytes,
+            next_bytes: next_target_bytes,
+            existed: target_existed,
+        });
+    }
+    if next_sidecar_bytes != sidecar_old_bytes && (!ownership.owners.is_empty() || sidecar_existed)
+    {
+        changes.push(AgentFileChange {
+            target_path: sidecar,
+            old_bytes: sidecar_old_bytes,
+            next_bytes: next_sidecar_bytes,
+            existed: sidecar_existed,
+        });
+    }
+    Ok((changes, unsupported))
+}
+
 fn publish_file_changes(
     changes: &[AgentFileChange],
     mut write: impl FnMut(&AgentFileChange) -> Result<(), String>,
@@ -734,12 +1403,12 @@ fn publish_file_changes(
     for (index, change) in changes.iter().enumerate() {
         if let Err(error) = write(change) {
             let rollback_errors = restore_files(&receipts[..index], &changes[..index]);
-            cleanup_receipt_backups(&receipts);
             if rollback_errors.is_empty() {
+                cleanup_receipt_backups(&receipts);
                 return Err(error);
             }
             return Err(format!(
-                "Magpie Agent apply failed ({error}); prior targets could not all be restored: {}",
+                "Magpie Agent apply failed ({error}); prior targets could not all be restored and recovery backups were retained: {}",
                 rollback_errors.join("; ")
             ));
         }
@@ -812,12 +1481,12 @@ pub fn apply(
         Ok(records) => records,
         Err(_) => {
             let rollback_errors = restore_files(&file_receipts, &changes);
-            cleanup_receipt_backups(&file_receipts);
             if rollback_errors.is_empty() {
+                cleanup_receipt_backups(&file_receipts);
                 return Err("Magpie Agent rollback receipt store is unavailable".into());
             }
             return Err(format!(
-                "Magpie Agent rollback receipt store is unavailable; target rollback failed: {}",
+                "Magpie Agent rollback receipt store is unavailable; target rollback failed and recovery backups were retained: {}",
                 rollback_errors.join("; ")
             ));
         }
@@ -1606,6 +2275,7 @@ fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String>
         || input.model.len() > 256
         || input.models.len() > 512
         || input.decision_models.len() > 512
+        || input.library_mcp_servers.len() > 512
     {
         return Err("Magpie Agent connection input exceeds its supported limits".into());
     }
@@ -1617,6 +2287,28 @@ fn validate_connect_input(input: &MagpieAgentConnectInput) -> Result<(), String>
             || model.name.chars().any(char::is_control)
         {
             return Err("Magpie Agent model entries must have a valid id and name".into());
+        }
+    }
+    let mut library_mcp_ids = BTreeSet::new();
+    let mut library_mcp_bytes = 0usize;
+    for server in &input.library_mcp_servers {
+        let bytes = serde_json::to_vec(&server.server)
+            .map_err(|error| format!("Could not inspect managed MCP source: {error}"))?
+            .len();
+        library_mcp_bytes = library_mcp_bytes.saturating_add(bytes);
+        if server.id.trim().is_empty()
+            || server.id.len() > 256
+            || server.id.chars().any(char::is_control)
+            || !server.server.is_object()
+            || bytes > MAX_CONFIG_BYTES
+            || library_mcp_bytes > 4 * 1024 * 1024
+            || !library_mcp_ids.insert(server.id.as_str())
+            || server.enabled_apps.len() > 32
+            || server.enabled_apps.iter().any(|app| {
+                <crate::app_config::AppType as std::str::FromStr>::from_str(app).is_err()
+            })
+        {
+            return Err("Magpie Agent Library MCP source entries are invalid".into());
         }
     }
     validate_gateway_url(&input.gateway.url)?;
@@ -2419,6 +3111,7 @@ mod agent_launch_tests {
                 properties: Map::from_iter([("kind".into(), Value::String("classifier".into()))]),
             }],
             launch_plain: String::new(),
+            library_mcp_servers: Vec::new(),
         };
         let descriptor = MagpieAgentDescriptor {
             id: "fixture".into(),
@@ -2488,6 +3181,7 @@ mod agent_launch_tests {
             }],
             decision_models: vec![],
             launch_plain: String::new(),
+            library_mcp_servers: Vec::new(),
         };
 
         assert!(launch_plan(&input).unwrap_err().contains("Apply"));
@@ -2669,11 +3363,269 @@ mod agent_library_projection_tests {
         };
         assert_eq!(
             unsupported_library_destinations(Some(&library)),
-            vec![
-                "mcp: ~/.agent/mcp.json".to_owned(),
-                "skills: ~/.agent/skills".to_owned()
-            ]
+            vec!["skills: ~/.agent/skills".to_owned()]
         );
+    }
+
+    #[test]
+    fn library_mcp_projection_converts_common_json_formats_and_skips_sse_gaps() {
+        let stdio = serde_json::json!({
+            "type":"stdio",
+            "command":"node",
+            "args":["server.js"],
+            "env":{"API_KEY":"${API_KEY}"}
+        });
+        let claude = library_mcp_object("claude", &stdio).unwrap().unwrap();
+        assert_eq!(claude["type"], "stdio");
+        assert_eq!(claude["command"], "node");
+        assert_eq!(claude["args"], serde_json::json!(["server.js"]));
+        assert_eq!(claude["env"]["API_KEY"], "${API_KEY}");
+
+        let remote = serde_json::json!({
+            "type":"http",
+            "url":"https://mcp.example.test/mcp",
+            "headers":{"Authorization":"Bearer ${TOKEN}"}
+        });
+        let opencode = library_mcp_object("opencode", &remote).unwrap().unwrap();
+        assert_eq!(opencode["type"], "remote");
+        assert_eq!(opencode["url"], "https://mcp.example.test/mcp");
+        assert_eq!(opencode["headers"]["Authorization"], "Bearer ${TOKEN}");
+        assert!(library_mcp_object(
+            "opencode",
+            &serde_json::json!({"type":"sse","url":"https://mcp.example.test/sse"})
+        )
+        .unwrap()
+        .is_none());
+        assert_eq!(
+            unsupported_library_mcp_fields(&serde_json::json!({
+                "type":"stdio",
+                "command":"node",
+                "args":[],
+                "timeout":1000,
+                "customOption":true
+            })),
+            vec!["per-server runtime options", "unknown server fields"]
+        );
+    }
+
+    #[test]
+    fn library_mcp_source_app_mapping_is_explicit_and_does_not_union_clients() {
+        assert_eq!(
+            library_mcp_source_app("claude"),
+            Some(crate::app_config::AppType::Claude)
+        );
+        assert_eq!(
+            library_mcp_source_app("opencode"),
+            Some(crate::app_config::AppType::OpenCode)
+        );
+        assert_eq!(library_mcp_source_app("cursor"), None);
+    }
+
+    #[test]
+    fn library_mcp_projection_uses_only_the_declared_client_and_preserves_unmanaged_entries() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join(".mcp.json");
+        std::fs::write(
+            &target,
+            serde_json::to_vec(&serde_json::json!({
+                "other":"preserve",
+                "mcpServers":{"user-owned":{"command":"keep"}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let descriptor = MagpieAgentDescriptor {
+            id: "fixture-agent".into(),
+            name: "Fixture Agent".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: Some(MagpieAgentLibraryDescriptor {
+                instructions: String::new(),
+                mcp: target.to_string_lossy().into_owned(),
+                mcp_format: "claude".into(),
+                skills: String::new(),
+            }),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        };
+        let servers = vec![
+            MagpieAgentLibraryMcpServerInput {
+                id: "for-claude".into(),
+                server: serde_json::json!({"type":"stdio","command":"node","args":["server.js"]}),
+                enabled_apps: vec!["claude".into()],
+            },
+            MagpieAgentLibraryMcpServerInput {
+                id: "codex-only".into(),
+                server: serde_json::json!({"type":"stdio","command":"must-not-project"}),
+                enabled_apps: vec!["codex".into()],
+            },
+        ];
+        let (changes, unsupported) =
+            build_library_mcp_changes(&descriptor, &servers, "fixture#fixture-agent").unwrap();
+        assert!(unsupported.is_empty());
+        assert_eq!(changes.len(), 2);
+        let result = std::str::from_utf8(&changes[0].next_bytes).unwrap();
+        let result: Value = serde_json::from_str(result).unwrap();
+        assert_eq!(result["other"], "preserve");
+        assert_eq!(result["mcpServers"]["user-owned"]["command"], "keep");
+        assert_eq!(result["mcpServers"]["for-claude"]["command"], "node");
+        assert!(result["mcpServers"].get("codex-only").is_none());
+
+        let conflict = vec![MagpieAgentLibraryMcpServerInput {
+            id: "user-owned".into(),
+            server: serde_json::json!({"type":"stdio","command":"replace-me"}),
+            enabled_apps: vec!["claude".into()],
+        }];
+        let (_, warnings) =
+            build_library_mcp_changes(&descriptor, &conflict, "another-agent").unwrap();
+        assert!(warnings.iter().any(|warning| warning.contains("unmanaged")));
+    }
+
+    #[test]
+    fn library_mcp_jsonc_projection_adds_a_missing_root_without_losing_comments() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-jsonc-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("opencode.jsonc");
+        let original = "{\n  // Keep this user comment.\n  \"model\": \"keep\",\n}\n";
+        std::fs::write(&target, original).unwrap();
+        let descriptor = MagpieAgentDescriptor {
+            id: "fixture-agent".into(),
+            name: "Fixture Agent".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: Some(MagpieAgentLibraryDescriptor {
+                instructions: String::new(),
+                mcp: target.to_string_lossy().into_owned(),
+                mcp_format: "opencode".into(),
+                skills: String::new(),
+            }),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        };
+        let servers = vec![MagpieAgentLibraryMcpServerInput {
+            id: "mcp-for-opencode".into(),
+            server: serde_json::json!({"type":"stdio","command":"node","args":["mcp.js"]}),
+            enabled_apps: vec!["opencode".into()],
+        }];
+        let (changes, unsupported) =
+            build_library_mcp_changes(&descriptor, &servers, "pkg#fixture-agent").unwrap();
+        assert!(unsupported.is_empty());
+        let output = std::str::from_utf8(
+            &changes
+                .iter()
+                .find(|change| change.target_path == target)
+                .unwrap()
+                .next_bytes,
+        )
+        .unwrap();
+        assert!(output.contains("// Keep this user comment."));
+        let parsed: Value = json5::from_str(output).unwrap();
+        assert_eq!(parsed["model"], "keep");
+        assert_eq!(parsed["mcp"]["mcp-for-opencode"]["type"], "local");
+    }
+
+    #[test]
+    fn library_mcp_ownership_survives_descriptor_rename_and_preserves_manual_edits() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-owner-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("mcp.json");
+        std::fs::write(&target, br#"{"mcpServers":{"manual":{"command":"kept"}}}"#).unwrap();
+        let descriptor = MagpieAgentDescriptor {
+            id: "agent-id".into(),
+            name: "Agent name".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: Some(MagpieAgentLibraryDescriptor {
+                instructions: String::new(),
+                mcp: target.to_string_lossy().into_owned(),
+                mcp_format: "claude".into(),
+                skills: String::new(),
+            }),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        };
+        let old_owner = "package-a#agent-id";
+        let added = vec![MagpieAgentLibraryMcpServerInput {
+            id: "managed-one".into(),
+            server: serde_json::json!({"type":"stdio","command":"node"}),
+            enabled_apps: vec!["claude".into()],
+        }];
+        let (first_changes, _) = build_library_mcp_changes(&descriptor, &added, old_owner).unwrap();
+        let sidecar = library_mcp_sidecar_path(&target).unwrap();
+        for change in &first_changes {
+            atomic_write(
+                &change.target_path,
+                &change.next_bytes,
+                Some(&change.target_path),
+            )
+            .unwrap();
+        }
+        let mut edited_target: Value =
+            serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        edited_target["mcpServers"]["managed-one"]["timeout"] = serde_json::json!(77);
+        std::fs::write(&target, serde_json::to_vec(&edited_target).unwrap()).unwrap();
+
+        let renamed_descriptor = MagpieAgentDescriptor {
+            name: "Renamed label".into(),
+            ..descriptor
+        };
+        let desired = vec![MagpieAgentLibraryMcpServerInput {
+            id: "managed-two".into(),
+            server: serde_json::json!({"type":"stdio","command":"node-2"}),
+            enabled_apps: vec!["claude".into()],
+        }];
+        let (next_changes, warnings) =
+            build_library_mcp_changes(&renamed_descriptor, &desired, old_owner).unwrap();
+        let updated_target = next_changes
+            .iter()
+            .find(|change| change.target_path == target)
+            .unwrap();
+        let next: Value = serde_json::from_slice(&updated_target.next_bytes).unwrap();
+        assert_eq!(next["mcpServers"]["manual"]["command"], "kept");
+        assert_eq!(next["mcpServers"]["managed-one"]["timeout"], 77);
+        assert_eq!(next["mcpServers"]["managed-two"]["command"], "node-2");
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("manual edit")));
+
+        let state: MagpieAgentLibraryMcpOwnership =
+            serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
+        assert!(state.owners.contains_key(old_owner));
+        let _ = std::fs::remove_file(sidecar);
     }
 
     #[test]

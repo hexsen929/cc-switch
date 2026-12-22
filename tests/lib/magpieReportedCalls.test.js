@@ -73,17 +73,24 @@ describe("Magpie reported auth.calls ledger", () => {
     );
   });
 
-  it("skips a recent range already used by the plugin gateway", () => {
+  it("applies the gateway boundary only on first import and preserves history", () => {
     const { store } = makeStore();
     const gatewayCall = Date.now();
-    store.markGatewayCall("provider-a", "account-1", gatewayCall);
     store.merge("provider-a", "account-1", [
-      call("gateway-rid", gatewayCall + 30_000),
-      call("outside-rid", gatewayCall + 2 * 60_000),
+      call("outside-earlier", gatewayCall - 3600_000),
     ]);
+    store.markGatewayCall("provider-a", "account-1", gatewayCall);
+    expect(store.since("provider-a", "account-1", gatewayCall)).toBe(
+      gatewayCall + 60_000,
+    );
+    store.advance("provider-a", "account-1", gatewayCall + 60_000);
+    store.markGatewayCall("provider-a", "account-1", gatewayCall + 120_000);
+    expect(store.since("provider-a", "account-1", gatewayCall + 180_000)).toBe(
+      gatewayCall + 60_000,
+    );
     expect(
       store.list("provider-a", "account-1", 0).map((row) => row.rid),
-    ).toEqual(["outside-rid"]);
+    ).toEqual(["outside-earlier"]);
   });
 
   it("clears only the selected account and fails closed for corrupt state", () => {

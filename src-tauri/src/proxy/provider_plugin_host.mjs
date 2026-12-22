@@ -300,7 +300,6 @@ function removeAuth(provider, account) {
     throw error;
   }
   loaders.delete(key);
-  host.reportedCalls?.clearAccount(provider, account);
   void event("auth", provider, account);
 }
 
@@ -2435,7 +2434,7 @@ async function checkin(params, signal) {
   };
 }
 
-function normalizeOutsideCallRows(rawCalls) {
+function normalizeOutsideCallRows(rawCalls, since = 0) {
   const callText = (value, max) =>
     typeof value === "string" ? value.slice(0, max) : "";
   const normalized = [];
@@ -2444,7 +2443,7 @@ function normalizeOutsideCallRows(rawCalls) {
     const rid = callText(item.rid, 200);
     const timestamp =
       typeof item.t === "number" && Number.isFinite(item.t) ? item.t : 0;
-    if (!rid || timestamp <= 0) continue;
+    if (!rid || timestamp <= 0 || timestamp < since) continue;
     const count = (value) =>
       typeof value === "number" && Number.isFinite(value)
         ? Math.min(1_000_000_000_000, Math.max(0, Math.round(value)))
@@ -2480,7 +2479,7 @@ async function fetchAccountCalls(context, since, signal) {
       { since, signal },
     ),
   );
-  return normalizeOutsideCallRows(result?.calls);
+  return normalizeOutsideCallRows(result?.calls, since);
 }
 
 async function scanReportedCalls() {
@@ -2500,6 +2499,7 @@ async function scanReportedCalls() {
       const timer = setTimeout(() => controller.abort(), 5 * 60 * 1000);
       timer.unref?.();
       try {
+        await refresh(context, controller.signal);
         const rows = await fetchAccountCalls(context, since, controller.signal);
         added += host.reportedCalls.merge(
           provider,
@@ -2536,15 +2536,23 @@ function startReportedCallsScan() {
     return;
   }
   const scan = () => {
-    void scanReportedCalls().finally(() => {
-      if (host && !closing) {
-        host.reportedCallsTimer = setTimeout(
-          scan,
-          REPORTED_CALLS_SCAN_INTERVAL_MS,
-        );
-        host.reportedCallsTimer.unref();
-      }
-    });
+    void scanReportedCalls()
+      .catch((error) => {
+        void send({
+          event: "log",
+          level: "debug",
+          message: `Provider plugin call-history scan failed: ${publicError(error)}`,
+        }).catch(() => {});
+      })
+      .finally(() => {
+        if (host && !closing) {
+          host.reportedCallsTimer = setTimeout(
+            scan,
+            REPORTED_CALLS_SCAN_INTERVAL_MS,
+          );
+          host.reportedCallsTimer.unref();
+        }
+      });
   };
   host.reportedCallsTimer = setTimeout(scan, 60 * 1000);
   host.reportedCallsTimer.unref();
@@ -2561,12 +2569,17 @@ async function calls(params, signal) {
   const since = Number.isFinite(rawSince)
     ? Math.max(0, Math.floor(rawSince))
     : 0;
-  const rows = await fetchAccountCalls(context, since, signal);
+  const fetchSince = Math.max(
+    since,
+    host.reportedCalls?.since(context.provider, context.account, Date.now()) ??
+      since,
+  );
+  const rows = await fetchAccountCalls(context, fetchSince, signal);
   host.reportedCalls?.merge(context.provider, context.account, rows);
   host.reportedCalls?.advance(
     context.provider,
     context.account,
-    Math.max(since, Date.now() - REPORTED_CALLS_OVERLAP_MS),
+    Math.max(fetchSince, Date.now() - REPORTED_CALLS_OVERLAP_MS),
   );
   return {
     source: "plugin-reported",

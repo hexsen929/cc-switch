@@ -17,6 +17,43 @@ use super::{
 const NPM_REGISTRY_ORIGIN: &str = "https://registry.npmjs.org";
 const NPM_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 const EMBEDDED_PROVIDER_HOST: &str = include_str!("provider_plugin_host.mjs");
+const EMBEDDED_PROVIDER_MODULES: &[(&str, &str)] = &[
+    (
+        "magpie_pi_provider.mjs",
+        include_str!("magpie_pi_provider.mjs"),
+    ),
+    (
+        "magpie_gateway_contract.mjs",
+        include_str!("magpie_gateway_contract.mjs"),
+    ),
+    (
+        "magpie_signin_alerts.mjs",
+        include_str!("magpie_signin_alerts.mjs"),
+    ),
+    (
+        "magpie_reported_calls.mjs",
+        include_str!("magpie_reported_calls.mjs"),
+    ),
+];
+
+fn materialize_provider_host(root: &Path) -> Result<PathBuf, String> {
+    private_directory(root)?;
+    // Publish dependencies first. An existing host may keep running while the
+    // next process is prepared, and every fresh launch must find all imports.
+    for (filename, source) in EMBEDDED_PROVIDER_MODULES {
+        let target = root.join(filename);
+        if std::fs::read_to_string(&target).ok().as_deref() != Some(*source) {
+            crate::config::atomic_write_private(&target, source.as_bytes())
+                .map_err(|_| format!("Could not install Provider host module {filename}"))?;
+        }
+    }
+    let host = root.join("provider-host.mjs");
+    if std::fs::read_to_string(&host).ok().as_deref() != Some(EMBEDDED_PROVIDER_HOST) {
+        crate::config::atomic_write_private(&host, EMBEDDED_PROVIDER_HOST.as_bytes())
+            .map_err(|_| "Could not install the OpenCode Provider host".to_owned())?;
+    }
+    Ok(host)
+}
 
 pub fn valid_package_source(source: &str) -> bool {
     if source.is_empty()
@@ -455,11 +492,7 @@ pub(crate) async fn prepare_package(
         return Err("The installed Provider package could not be found".into());
     }
 
-    let host = root.join("provider-host.mjs");
-    if std::fs::read_to_string(&host).ok().as_deref() != Some(EMBEDDED_PROVIDER_HOST) {
-        crate::config::atomic_write_private(&host, EMBEDDED_PROVIDER_HOST.as_bytes())
-            .map_err(|_| "Could not install the OpenCode Provider host".to_owned())?;
-    }
+    let host = materialize_provider_host(&root)?;
     let plugin_settings = if plugin
         .granted_permissions
         .secret_scopes
@@ -586,7 +619,33 @@ fn isolated_runtime_env(home: &Path, runtime_program: &Path) -> Vec<(OsString, O
 
 #[cfg(test)]
 mod tests {
-    use super::valid_package_source;
+    use super::{
+        materialize_provider_host, valid_package_source, EMBEDDED_PROVIDER_HOST,
+        EMBEDDED_PROVIDER_MODULES,
+    };
+
+    #[test]
+    fn prepared_host_contains_every_embedded_relative_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("runtime");
+        let host = materialize_provider_host(&root).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&host).unwrap(),
+            EMBEDDED_PROVIDER_HOST
+        );
+        for (filename, source) in EMBEDDED_PROVIDER_MODULES {
+            let target = root.join(filename);
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), *source);
+            std::fs::write(&target, "stale runtime module").unwrap();
+        }
+        materialize_provider_host(&root).unwrap();
+        for (filename, source) in EMBEDDED_PROVIDER_MODULES {
+            assert_eq!(
+                std::fs::read_to_string(root.join(filename)).unwrap(),
+                *source
+            );
+        }
+    }
 
     #[test]
     fn package_source_requires_a_pinned_npm_version_or_absolute_path() {

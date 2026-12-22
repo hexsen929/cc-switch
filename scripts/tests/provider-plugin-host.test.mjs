@@ -1556,7 +1556,7 @@ test("deduplicates plugin-reported auth.calls across host restarts", async (t) =
   const first = await client.call("provider.calls", {
     provider: "reported",
     account: "card-1",
-    since,
+    since: Date.now() - 7 * 24 * 60 * 60 * 1000,
   });
   assert.equal(first.source, "plugin-reported");
   assert.deepEqual(

@@ -119,6 +119,30 @@ async fn validated_package_root(
     state: &State<'_, crate::store::AppState>,
     input: &mut MagpieAgentConnectInput,
 ) -> Result<(), String> {
+    let servers = crate::services::mcp::McpService::get_all_servers(state.inner())
+        .map_err(|error| format!("Could not read the managed MCP Library: {error}"))?;
+    let enabled_servers = servers
+        .into_values()
+        .filter(|server| !server.apps.is_empty())
+        .collect::<Vec<_>>();
+    if enabled_servers.len() > 512 {
+        return Err("The managed MCP Library exceeds the Magpie Agent projection limit".into());
+    }
+    input.library_mcp_servers = enabled_servers
+        .into_iter()
+        .map(
+            |server| crate::services::magpie_agent::MagpieAgentLibraryMcpServerInput {
+                id: server.id,
+                server: server.server,
+                enabled_apps: server
+                    .apps
+                    .enabled_apps()
+                    .into_iter()
+                    .map(|app| app.as_str().to_owned())
+                    .collect(),
+            },
+        )
+        .collect();
     if input.provider_plugin_id.trim().is_empty() {
         if !input.package_root.trim().is_empty() {
             return Err("A package root can only be used for a CC Switch Provider plugin".into());
