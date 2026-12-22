@@ -390,6 +390,28 @@ export function MagpieAgentPanel() {
       {selected?.agent.notice && (
         <p className="text-xs text-fg-2">{selected.agent.notice}</p>
       )}
+      {selected?.agent.library?.instructions && (
+        <p className="break-all text-[11px] text-fg-3">
+          {t("proxy.magpieAgent.libraryInstructionsTarget", {
+            path: selected.agent.library.instructions,
+          })}
+        </p>
+      )}
+      {selected &&
+        (selected.agent.library?.mcp || selected.agent.library?.skills) && (
+          <p className="text-xs text-warning">
+            {t("proxy.magpieAgent.libraryDestinationsUnavailable", {
+              destinations: [
+                selected.agent.library.mcp &&
+                  `mcp: ${selected.agent.library.mcp}`,
+                selected.agent.library.skills &&
+                  `skills: ${selected.agent.library.skills}`,
+              ]
+                .filter(Boolean)
+                .join(", "),
+            })}
+          </p>
+        )}
       {selected?.agent.launch?.plain.length ? (
         <label className="block space-y-1 text-xs text-fg-2">
           <span>{t("proxy.magpieAgent.nativeCommandLabel")}</span>
@@ -456,7 +478,12 @@ export function MagpieAgentPanel() {
       {receipt && (
         <p className="break-all text-xs text-fg-2">
           {t("proxy.magpieAgent.appliedBackup", {
-            path: receipt.backupPath ?? t("proxy.magpieAgent.newFileRollback"),
+            path:
+              receipt.files
+                ?.flatMap((file) => (file.backupPath ? [file.backupPath] : []))
+                .join(", ") ||
+              receipt.backupPath ||
+              t("proxy.magpieAgent.newFileRollback"),
           })}
         </p>
       )}
@@ -466,6 +493,13 @@ export function MagpieAgentPanel() {
             {preview.agentName} → {preview.configPath}
           </div>
           <p className="text-xs text-fg-2">{preview.note}</p>
+          {preview.unsupportedLibraryDestinations.length > 0 && (
+            <p role="status" className="text-xs text-warning">
+              {t("proxy.magpieAgent.libraryDestinationsUnavailable", {
+                destinations: preview.unsupportedLibraryDestinations.join(", "),
+              })}
+            </p>
+          )}
           {preview.changes.length === 0 ? (
             <p className="text-xs text-fg-2">
               {t("proxy.magpieAgent.configUnchanged")}

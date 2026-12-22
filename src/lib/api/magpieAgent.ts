@@ -11,6 +11,12 @@ export interface MagpieAgentDescriptor {
   dir: string;
   ua: string[];
   aliases: string[];
+  library?: {
+    instructions: string;
+    mcp: string;
+    mcpFormat: string;
+    skills: string;
+  } | null;
   notice: string;
   merge: string[];
   base: string;
@@ -65,6 +71,7 @@ export interface MagpieAgentPreview {
   configFormat: string;
   planToken: string;
   changes: MagpieAgentChange[];
+  unsupportedLibraryDestinations: string[];
   ownModels: unknown[];
   note: string;
 }
@@ -75,6 +82,12 @@ export interface MagpieAgentApplyReceipt {
   backupPath: string | null;
   appliedSha256: string;
   createdTarget: boolean;
+  files?: Array<{
+    targetPath: string;
+    backupPath?: string | null;
+    appliedSha256: string;
+    createdTarget: boolean;
+  }>;
 }
 
 export const magpieAgentApi = {

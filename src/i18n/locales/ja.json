@@ -4697,6 +4697,7 @@
       "directoryLabel": "ディレクトリ",
       "aliasesLabel": "別名",
       "launchAgent": "Agent を起動",
+      "libraryDestinationsUnavailable": "宣言済みですが未適用の MCP／Skills の保存先：{{destinations}}",
       "nativeCommandLabel": "起動方法",
       "gatewayLaunchOption": "設定済みのゲートウェイモデルを使用",
       "rollbackDone": "Restored the configuration from before Apply.",

@@ -4697,6 +4697,7 @@
       "directoryLabel": "Verzeichnis",
       "aliasesLabel": "Aliase",
       "launchAgent": "Agent starten",
+      "libraryDestinationsUnavailable": "Deklarierte, noch nicht angewendete MCP- und Skills-Ziele: {{destinations}}",
       "nativeCommandLabel": "Startmodus",
       "gatewayLaunchOption": "Konfiguriertes Gateway-Modell verwenden",
       "rollbackDone": "Restored the configuration from before Apply.",

@@ -4697,6 +4697,7 @@
       "directoryLabel": "目录",
       "aliasesLabel": "别名",
       "launchAgent": "启动 Agent",
+      "libraryDestinationsUnavailable": "已声明但尚未应用 MCP 和 Skills 目标：{{destinations}}",
       "nativeCommandLabel": "启动方式",
       "gatewayLaunchOption": "使用已配置的网关模型",
       "rollbackDone": "已恢复到应用前的配置。",

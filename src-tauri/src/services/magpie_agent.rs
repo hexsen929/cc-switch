@@ -60,6 +60,8 @@ pub struct MagpieAgentDescriptor {
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
+    pub library: Option<MagpieAgentLibraryDescriptor>,
+    #[serde(default)]
     pub notice: String,
     #[serde(default)]
     pub merge: Vec<String>,
@@ -67,6 +69,22 @@ pub struct MagpieAgentDescriptor {
     pub base: String,
     #[serde(default)]
     pub launch: Option<MagpieAgentLaunchDescriptor>,
+}
+
+/// Magpie Agent Library destinations. Instructions can use the shared
+/// managed-block projection. MCP format conversion and skills directory
+/// projection are not yet available in this adapter.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentLibraryDescriptor {
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub mcp: String,
+    #[serde(default)]
+    pub mcp_format: String,
+    #[serde(default)]
+    pub skills: String,
 }
 
 /// Magpie Agent launch metadata. Values are argv entries and environment
@@ -166,6 +184,8 @@ pub struct MagpieAgentPreview {
     pub config_format: String,
     pub plan_token: String,
     pub changes: Vec<MagpieAgentChange>,
+    #[serde(default)]
+    pub unsupported_library_destinations: Vec<String>,
     pub own_models: Vec<Value>,
     pub note: String,
 }
@@ -174,6 +194,17 @@ pub struct MagpieAgentPreview {
 #[serde(rename_all = "camelCase")]
 pub struct MagpieAgentApplyReceipt {
     pub receipt_id: String,
+    pub target_path: String,
+    pub backup_path: Option<String>,
+    pub applied_sha256: String,
+    pub created_target: bool,
+    #[serde(default)]
+    pub files: Vec<MagpieAgentFileReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentFileReceipt {
     pub target_path: String,
     pub backup_path: Option<String>,
     pub applied_sha256: String,
@@ -193,6 +224,15 @@ struct AgentPlan {
     old_bytes: Vec<u8>,
     next_bytes: Vec<u8>,
     existed: bool,
+    additional_files: Vec<AgentFileChange>,
+}
+
+#[derive(Debug, Clone)]
+struct AgentFileChange {
+    target_path: PathBuf,
+    old_bytes: Vec<u8>,
+    next_bytes: Vec<u8>,
+    existed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +241,7 @@ struct RollbackRecord {
     backup_path: Option<String>,
     applied_sha256: String,
     created_target: bool,
+    files: Vec<MagpieAgentFileReceipt>,
 }
 
 static ROLLBACK_RECEIPTS: std::sync::OnceLock<
@@ -465,6 +506,13 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     if after_bytes.len() > MAX_CONFIG_BYTES {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
+    let library_instruction_change = build_library_instruction_change(descriptor)?;
+    if library_instruction_change
+        .as_ref()
+        .is_some_and(|library| library.target_path == target_path)
+    {
+        return Err("Magpie Agent config and Library instructions cannot share one file".into());
+    }
 
     let own_models = if let Some((_, _, base_config, _)) = &base {
         let current_model = if descriptor.model.trim().is_empty() {
@@ -499,6 +547,9 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
 
     let before_sha256 = sha256(&old_bytes);
     let after_sha256 = sha256(&after_bytes);
+    let library_fingerprint = library_instruction_change
+        .as_ref()
+        .map(library_change_fingerprint);
     let token_material = serde_json::json!({
         "agentId": descriptor.id,
         "packageName": agent.info.package_name,
@@ -508,12 +559,43 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         "beforeSha256": before_sha256,
         "afterSha256": after_sha256,
         "existed": existed,
+        "libraryInstructions": library_fingerprint,
     });
     let plan_token = sha256(
         &serde_json::to_vec(&token_material)
             .map_err(|error| format!("Cannot fingerprint Magpie Agent plan: {error}"))?,
     );
-    let changes = diff_values(&old_config, &next);
+    let mut changes = diff_values(&old_config, &next);
+    if let Some(library) = &library_instruction_change {
+        changes.push(MagpieAgentChange {
+            path: format!("library.instructions ({})", library.target_path.display()),
+            before: if library.existed {
+                Some("Existing user content is preserved".into())
+            } else {
+                None
+            },
+            after: if library.next_bytes.is_empty() {
+                None
+            } else {
+                Some("CC Switch managed instruction block".into())
+            },
+            redacted: true,
+        });
+    }
+    let unsupported_library_destinations =
+        unsupported_library_destinations(descriptor.library.as_ref());
+    let config_note = if existed {
+        "Apply creates byte-for-byte backups beside the changed files."
+    } else {
+        "Apply creates the config; rollback removes newly created files if they are still unchanged."
+    };
+    let note = if unsupported_library_destinations.is_empty() {
+        config_note.to_owned()
+    } else {
+        format!(
+            "{config_note} MCP and skills Library destinations are declared but unsupported by this adapter."
+        )
+    };
     let preview = MagpieAgentPreview {
         agent_id: descriptor.id.clone(),
         agent_name: descriptor.name.clone(),
@@ -522,13 +604,9 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         config_format: config_format(&target_path, &descriptor.format).to_owned(),
         plan_token,
         changes,
+        unsupported_library_destinations,
         own_models,
-        note: if existed {
-            "Apply creates a byte-for-byte backup beside the config."
-        } else {
-            "Apply creates the config; rollback removes it if it is still unchanged."
-        }
-        .into(),
+        note,
     };
     Ok(AgentPlan {
         preview,
@@ -536,11 +614,141 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         old_bytes,
         next_bytes: after_bytes,
         existed,
+        additional_files: library_instruction_change.into_iter().collect(),
     })
 }
 
-/// Recompute a preview, reject stale plans, back up the original bytes, and
-/// atomically replace the JSON file.
+fn library_change_fingerprint(change: &AgentFileChange) -> Value {
+    serde_json::json!({
+        "targetPath": change.target_path,
+        "beforeSha256": sha256(&change.old_bytes),
+        "afterSha256": sha256(&change.next_bytes),
+        "existed": change.existed,
+    })
+}
+
+fn unsupported_library_destinations(library: Option<&MagpieAgentLibraryDescriptor>) -> Vec<String> {
+    library
+        .into_iter()
+        .flat_map(|library| {
+            [
+                nonempty(&library.mcp).map(|path| format!("mcp: {path}")),
+                nonempty(&library.skills).map(|path| format!("skills: {path}")),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect()
+}
+
+fn build_library_instruction_change(
+    descriptor: &MagpieAgentDescriptor,
+) -> Result<Option<AgentFileChange>, String> {
+    let Some(library) = descriptor.library.as_ref() else {
+        return Ok(None);
+    };
+    let Some(instructions_path) = nonempty(&library.instructions) else {
+        return Ok(None);
+    };
+    let home = crate::config::get_home_dir();
+    let target_path = resolve_home_path(Path::new(instructions_path), &home)?;
+    let existed = target_path.exists();
+    let old_bytes = if existed {
+        let bytes = fs::read(&target_path)
+            .map_err(|error| format!("Cannot read Magpie Agent Library instructions: {error}"))?;
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err("Magpie Agent Library instructions exceed 1 MiB".into());
+        }
+        bytes
+    } else {
+        Vec::new()
+    };
+    let existing = std::str::from_utf8(&old_bytes)
+        .map_err(|_| "Magpie Agent Library instructions are not UTF-8".to_owned())?;
+    let shared = crate::shared_instructions::magpie_agent_library_source(&target_path)
+        .map_err(|error| format!("Could not read shared Library instructions: {error}"))?;
+    project_library_instruction_change(target_path, old_bytes, existed, existing, &shared)
+}
+
+fn project_library_instruction_change(
+    target_path: PathBuf,
+    old_bytes: Vec<u8>,
+    existed: bool,
+    existing: &str,
+    shared: &str,
+) -> Result<Option<AgentFileChange>, String> {
+    let next = crate::shared_instructions::project_magpie_agent_instructions(existing, shared)
+        .map_err(|error| format!("Could not project shared Library instructions: {error}"))?;
+    if next.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent Library instructions exceed 1 MiB".into());
+    }
+    let next_bytes = next.into_bytes();
+    if next_bytes == old_bytes || (!existed && next_bytes.is_empty()) {
+        return Ok(None);
+    }
+    Ok(Some(AgentFileChange {
+        target_path,
+        old_bytes,
+        next_bytes,
+        existed,
+    }))
+}
+
+fn publish_file_changes(
+    changes: &[AgentFileChange],
+    mut write: impl FnMut(&AgentFileChange) -> Result<(), String>,
+) -> Result<Vec<MagpieAgentFileReceipt>, String> {
+    let home = crate::config::get_home_dir();
+    for change in changes {
+        let checked = resolve_home_path(&change.target_path, &home)?;
+        if checked != change.target_path {
+            return Err("Magpie Agent target path changed during apply; preview it again".into());
+        }
+        if read_config_bytes(&change.target_path)? != change.old_bytes {
+            return Err(format!(
+                "Magpie Agent target changed during apply; preview it again: {}",
+                change.target_path.display()
+            ));
+        }
+    }
+    let mut receipts = Vec::with_capacity(changes.len());
+    for change in changes {
+        let backup_path = if change.existed {
+            match write_backup(&change.target_path, &change.old_bytes) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    cleanup_receipt_backups(&receipts);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        receipts.push(MagpieAgentFileReceipt {
+            target_path: change.target_path.to_string_lossy().into_owned(),
+            backup_path,
+            applied_sha256: sha256(&change.next_bytes),
+            created_target: !change.existed,
+        });
+    }
+    for (index, change) in changes.iter().enumerate() {
+        if let Err(error) = write(change) {
+            let rollback_errors = restore_files(&receipts[..index], &changes[..index]);
+            cleanup_receipt_backups(&receipts);
+            if rollback_errors.is_empty() {
+                return Err(error);
+            }
+            return Err(format!(
+                "Magpie Agent apply failed ({error}); prior targets could not all be restored: {}",
+                rollback_errors.join("; ")
+            ));
+        }
+    }
+    Ok(receipts)
+}
+
+/// Recompute a preview, reject stale plans, and atomically replace each owned
+/// target after backing up all original bytes.
 pub fn apply(
     input: &MagpieAgentConnectInput,
     expected_plan_token: &str,
@@ -567,42 +775,53 @@ pub fn apply(
     if checked_target != plan.target_path {
         return Err("Magpie Agent config path changed during apply; preview it again".into());
     }
-    let current = read_config_bytes(&plan.target_path)?;
-    if current != plan.old_bytes {
-        return Err("Magpie Agent config changed during apply; preview it again".into());
-    }
-    let backup_path = if plan.existed {
-        Some(write_backup(&plan.target_path, &plan.old_bytes)?)
-    } else {
-        None
-    };
-    if let Err(error) = atomic_write(
-        &plan.target_path,
-        &after_bytes,
-        if plan.existed {
-            Some(&plan.target_path)
-        } else {
-            None
-        },
-    ) {
-        if let Some(backup) = &backup_path {
-            let _ = fs::remove_file(backup);
-        }
-        return Err(error);
-    }
+    let mut changes = vec![AgentFileChange {
+        target_path: plan.target_path.clone(),
+        old_bytes: plan.old_bytes.clone(),
+        next_bytes: after_bytes,
+        existed: plan.existed,
+    }];
+    changes.extend(plan.additional_files.clone());
+    let file_receipts = publish_file_changes(&changes, |change| {
+        atomic_write(
+            &change.target_path,
+            &change.next_bytes,
+            if change.existed {
+                Some(&change.target_path)
+            } else {
+                None
+            },
+        )
+    })?;
+    let primary = file_receipts
+        .first()
+        .cloned()
+        .ok_or_else(|| "Magpie Agent apply plan contains no files".to_owned())?;
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let receipt = MagpieAgentApplyReceipt {
         receipt_id: receipt_id.clone(),
-        target_path: plan.target_path.to_string_lossy().into_owned(),
-        backup_path,
-        applied_sha256: sha256(&after_bytes),
-        created_target: !plan.existed,
+        target_path: primary.target_path.clone(),
+        backup_path: primary.backup_path.clone(),
+        applied_sha256: primary.applied_sha256.clone(),
+        created_target: primary.created_target,
+        files: file_receipts,
     };
     let receipts =
         ROLLBACK_RECEIPTS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
-    let mut records = receipts
-        .lock()
-        .map_err(|_| "Magpie Agent rollback receipt store is unavailable".to_owned())?;
+    let mut records = match receipts.lock() {
+        Ok(records) => records,
+        Err(_) => {
+            let rollback_errors = restore_files(&file_receipts, &changes);
+            cleanup_receipt_backups(&file_receipts);
+            if rollback_errors.is_empty() {
+                return Err("Magpie Agent rollback receipt store is unavailable".into());
+            }
+            return Err(format!(
+                "Magpie Agent rollback receipt store is unavailable; target rollback failed: {}",
+                rollback_errors.join("; ")
+            ));
+        }
+    };
     records.insert(
         receipt_id,
         RollbackRecord {
@@ -610,6 +829,7 @@ pub fn apply(
             backup_path: receipt.backup_path.clone(),
             applied_sha256: receipt.applied_sha256.clone(),
             created_target: receipt.created_target,
+            files: receipt.files.clone(),
         },
     );
     while records.len() > 128 {
@@ -634,53 +854,141 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
         || receipt.backup_path != record.backup_path
         || receipt.applied_sha256 != record.applied_sha256
         || receipt.created_target != record.created_target
+        || receipt.files != record.files
     {
         return Err("Rollback receipt does not match the recorded Apply operation".into());
     }
     let home = crate::config::get_home_dir();
-    let target = resolve_home_path(Path::new(&record.target_path), &home)?;
-    let current = read_config_bytes(&target)?;
-    if sha256(&current) != record.applied_sha256 {
-        return Err("Magpie Agent config changed after Apply; refusing to overwrite it".into());
-    }
-    if record.created_target {
-        if record.backup_path.is_some() {
-            return Err("Invalid rollback receipt for a newly created config".into());
+    let file_receipts = if record.files.is_empty() {
+        vec![MagpieAgentFileReceipt {
+            target_path: record.target_path.clone(),
+            backup_path: record.backup_path.clone(),
+            applied_sha256: record.applied_sha256.clone(),
+            created_target: record.created_target,
+        }]
+    } else {
+        record.files.clone()
+    };
+    let mut targets = Vec::with_capacity(file_receipts.len());
+    let mut current_states = Vec::with_capacity(file_receipts.len());
+    for file_receipt in &file_receipts {
+        let target = resolve_home_path(Path::new(&file_receipt.target_path), &home)?;
+        let current = read_config_bytes(&target)?;
+        if sha256(&current) != file_receipt.applied_sha256 {
+            return Err(format!(
+                "Magpie Agent target changed after Apply; refusing to overwrite it: {}",
+                target.display()
+            ));
         }
-        fs::remove_file(&target)
-            .map_err(|error| format!("Cannot remove applied config: {error}"))?;
-        if let Ok(mut records) = receipts.lock() {
-            records.remove(&receipt.receipt_id);
-        }
-        return Ok(());
+        validate_file_backup(file_receipt, &target, &home)?;
+        targets.push(target);
+        current_states.push(current);
     }
-    let backup_text = record
+    let mut restored = Vec::new();
+    for index in (0..file_receipts.len()).rev() {
+        if let Err(error) = restore_file(&file_receipts[index], &targets[index], &home) {
+            let mut rollback_errors = Vec::new();
+            for restored_index in restored.into_iter().rev() {
+                let target = &targets[restored_index];
+                let current = read_config_bytes(target).unwrap_or_default();
+                if current_states[restored_index].is_empty()
+                    && file_receipts[restored_index].created_target
+                {
+                    if let Err(rollback) = fs::remove_file(target) {
+                        rollback_errors.push(format!("{}: {rollback}", target.display()));
+                    }
+                } else if let Err(rollback) =
+                    atomic_write(target, &current_states[restored_index], Some(target))
+                {
+                    rollback_errors.push(format!("{}: {rollback}", target.display()));
+                }
+            }
+            if rollback_errors.is_empty() {
+                return Err(error);
+            }
+            return Err(format!(
+                "Magpie Agent rollback failed ({error}); restored targets were re-applied with errors: {}",
+                rollback_errors.join("; ")
+            ));
+        }
+        restored.push(index);
+    }
+    if let Ok(mut records) = receipts.lock() {
+        records.remove(&receipt.receipt_id);
+    }
+    Ok(())
+}
+
+fn cleanup_receipt_backups(receipts: &[MagpieAgentFileReceipt]) {
+    for receipt in receipts {
+        if let Some(path) = &receipt.backup_path {
+            // Remove the generated directory entry itself, never a symlink's target.
+            let _ = fs::remove_file(PathBuf::from(path));
+        }
+    }
+}
+
+fn validate_file_backup(
+    receipt: &MagpieAgentFileReceipt,
+    target: &Path,
+    home: &Path,
+) -> Result<Option<PathBuf>, String> {
+    if receipt.created_target {
+        if receipt.backup_path.is_some() {
+            return Err("Invalid rollback receipt for a newly created target".into());
+        }
+        return Ok(None);
+    }
+    let backup_text = receipt
         .backup_path
         .as_deref()
         .ok_or_else(|| "Rollback backup is missing".to_owned())?;
-    let backup = resolve_home_path(Path::new(backup_text), &home)?;
+    let backup = resolve_home_path(Path::new(backup_text), home)?;
     let target_name = target
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .ok_or_else(|| "Agent config has no file name".to_owned())?;
+        .ok_or_else(|| "Magpie Agent target has no file name".to_owned())?;
     if backup.parent() != target.parent()
         || !backup
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with(&format!("{target_name}.before-ccswitch-")))
     {
-        return Err("Rollback backup does not belong to this config".into());
+        return Err("Rollback backup does not belong to this Agent target".into());
     }
+    let metadata = fs::symlink_metadata(&backup)
+        .map_err(|error| format!("Cannot inspect rollback backup: {error}"))?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES as u64 {
+        return Err("Rollback backup is not a regular file or exceeds the 1 MiB limit".into());
+    }
+    Ok(Some(backup))
+}
+
+fn restore_file(
+    receipt: &MagpieAgentFileReceipt,
+    target: &Path,
+    home: &Path,
+) -> Result<(), String> {
+    let backup = validate_file_backup(receipt, target, home)?;
+    if receipt.created_target {
+        return fs::remove_file(target)
+            .map_err(|error| format!("Cannot remove applied Agent target: {error}"));
+    }
+    let backup = backup.ok_or_else(|| "Rollback backup is missing".to_owned())?;
     let original =
         fs::read(&backup).map_err(|error| format!("Cannot read rollback backup: {error}"))?;
-    if original.len() > MAX_CONFIG_BYTES {
-        return Err("Rollback backup exceeds the 1 MiB safety limit".into());
+    atomic_write(target, &original, Some(target))
+}
+
+fn restore_files(receipts: &[MagpieAgentFileReceipt], changes: &[AgentFileChange]) -> Vec<String> {
+    let home = crate::config::get_home_dir();
+    let mut failures = Vec::new();
+    for index in (0..receipts.len().min(changes.len())).rev() {
+        if let Err(error) = restore_file(&receipts[index], &changes[index].target_path, &home) {
+            failures.push(format!("{}: {error}", changes[index].target_path.display()));
+        }
     }
-    atomic_write(&target, &original, Some(&target))?;
-    if let Ok(mut records) = receipts.lock() {
-        records.remove(&receipt.receipt_id);
-    }
-    Ok(())
+    failures
 }
 
 fn default_plugins_root() -> Result<PathBuf, String> {
@@ -850,7 +1158,65 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
             return Err("Magpie Agent aliases are invalid or duplicated".into());
         }
     }
+    validate_agent_library_descriptor(agent.library.as_ref())?;
     validate_launch_descriptor(agent)?;
+    Ok(())
+}
+
+fn validate_agent_library_descriptor(
+    library: Option<&MagpieAgentLibraryDescriptor>,
+) -> Result<(), String> {
+    let Some(library) = library else {
+        return Ok(());
+    };
+    if library.instructions.len() > 4096
+        || library.mcp.len() > 4096
+        || library.mcp_format.len() > 32
+        || library.skills.len() > 4096
+        || [
+            library.instructions.as_str(),
+            library.mcp.as_str(),
+            library.skills.as_str(),
+        ]
+        .iter()
+        .any(|path| path.chars().any(char::is_control))
+    {
+        return Err("Magpie Agent Library destinations exceed their supported limits".into());
+    }
+    if library.mcp.trim().is_empty() != library.mcp_format.trim().is_empty() {
+        return Err("Magpie Agent Library MCP path and format must be declared together".into());
+    }
+    if !library.mcp_format.trim().is_empty()
+        && ![
+            "alma",
+            "antigravity",
+            "claude",
+            "cline",
+            "codex",
+            "commandcode",
+            "copilot",
+            "crush",
+            "cursor",
+            "devin",
+            "gemini",
+            "goose",
+            "grok",
+            "hermes",
+            "kimi",
+            "omp",
+            "opencode",
+            "zed",
+        ]
+        .contains(&library.mcp_format.trim().to_ascii_lowercase().as_str())
+    {
+        return Err("Magpie Agent Library MCP format is unsupported".into());
+    }
+    let home = crate::config::get_home_dir();
+    for path in [&library.instructions, &library.mcp, &library.skills] {
+        if let Some(path) = nonempty(path) {
+            resolve_home_path(Path::new(path), &home)?;
+        }
+    }
     Ok(())
 }
 
@@ -2017,6 +2383,7 @@ mod jsonc_tests {
             dir: String::new(),
             ua: Vec::new(),
             aliases: Vec::new(),
+            library: None,
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2065,6 +2432,7 @@ mod agent_launch_tests {
             dir: String::new(),
             ua: Vec::new(),
             aliases: Vec::new(),
+            library: None,
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2182,6 +2550,7 @@ mod agent_launch_tests {
             dir: String::new(),
             ua: Vec::new(),
             aliases: Vec::new(),
+            library: None,
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2208,6 +2577,7 @@ mod agent_launch_tests {
             dir: String::new(),
             ua: Vec::new(),
             aliases: vec!["gemini".into()],
+            library: None,
             notice: String::new(),
             merge: Vec::new(),
             base: String::new(),
@@ -2220,5 +2590,236 @@ mod agent_launch_tests {
 
         descriptor.aliases.push("GEMINI".into());
         assert!(validate_descriptor(&descriptor).is_err());
+    }
+}
+
+#[cfg(test)]
+mod agent_library_projection_tests {
+    use super::*;
+
+    #[test]
+    fn library_instructions_keep_user_content_and_remove_only_the_managed_block() {
+        let original = "# User instructions\nKeep this line.\n";
+        let change = project_library_instruction_change(
+            PathBuf::from("/tmp/agent/AGENTS.md"),
+            original.as_bytes().to_vec(),
+            true,
+            original,
+            "Use the shared Library.",
+        )
+        .unwrap()
+        .unwrap();
+        let projected = std::str::from_utf8(&change.next_bytes).unwrap();
+        assert!(projected.starts_with("<!-- cc-switch:shared-instructions:start -->\n"));
+        assert!(projected.contains("# User instructions\nKeep this line.\n"));
+
+        let removed = project_library_instruction_change(
+            change.target_path.clone(),
+            change.next_bytes.clone(),
+            true,
+            projected,
+            "",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(removed.next_bytes, original.as_bytes());
+    }
+
+    #[test]
+    fn library_instructions_fail_closed_on_malformed_managed_markers() {
+        let source = "<!-- cc-switch:shared-instructions:start -->\npartial";
+        assert!(project_library_instruction_change(
+            PathBuf::from("/tmp/agent/AGENTS.md"),
+            source.as_bytes().to_vec(),
+            true,
+            source,
+            "shared",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn library_instruction_fingerprint_invalidates_changed_source_or_target() {
+        let base = AgentFileChange {
+            target_path: PathBuf::from("/tmp/agent/AGENTS.md"),
+            old_bytes: b"old target".to_vec(),
+            next_bytes: b"managed block and user content".to_vec(),
+            existed: true,
+        };
+        let mut changed_source = base.clone();
+        changed_source.next_bytes = b"new shared source in managed block".to_vec();
+        let mut changed_target = base.clone();
+        changed_target.old_bytes = b"external user edit".to_vec();
+        assert_ne!(
+            library_change_fingerprint(&base),
+            library_change_fingerprint(&changed_source)
+        );
+        assert_ne!(
+            library_change_fingerprint(&base),
+            library_change_fingerprint(&changed_target)
+        );
+    }
+
+    #[test]
+    fn unsupported_library_destinations_are_explicitly_reported() {
+        let library = MagpieAgentLibraryDescriptor {
+            instructions: "~/AGENTS.md".into(),
+            mcp: "~/.agent/mcp.json".into(),
+            mcp_format: "codex".into(),
+            skills: "~/.agent/skills".into(),
+        };
+        assert_eq!(
+            unsupported_library_destinations(Some(&library)),
+            vec![
+                "mcp: ~/.agent/mcp.json".to_owned(),
+                "skills: ~/.agent/skills".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_file_apply_publishes_receipts_and_rolls_back_second_write_failure() {
+        let home = crate::config::get_home_dir();
+        let first_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-first-")
+            .tempdir_in(&home)
+            .unwrap();
+        let second_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-second-")
+            .tempdir_in(&home)
+            .unwrap();
+        let first_path = first_dir.path().join("config.json");
+        let second_path = second_dir.path().join("AGENTS.md");
+        let first_old = b"{\"model\":\"old\"}".to_vec();
+        let second_old = b"# Keep user instructions\n".to_vec();
+        std::fs::write(&first_path, &first_old).unwrap();
+        std::fs::write(&second_path, &second_old).unwrap();
+        let changes = vec![
+            AgentFileChange {
+                target_path: first_path.clone(),
+                old_bytes: first_old.clone(),
+                next_bytes: b"{\"model\":\"new\"}".to_vec(),
+                existed: true,
+            },
+            AgentFileChange {
+                target_path: second_path.clone(),
+                old_bytes: second_old.clone(),
+                next_bytes: b"# Keep user instructions\nmanaged\n".to_vec(),
+                existed: true,
+            },
+        ];
+        let attempted = std::cell::Cell::new(0);
+        let error = publish_file_changes(&changes, |change| {
+            attempted.set(attempted.get() + 1);
+            if change.target_path == second_path {
+                return Err("injected second target failure".into());
+            }
+            atomic_write(
+                &change.target_path,
+                &change.next_bytes,
+                Some(&change.target_path),
+            )
+        })
+        .unwrap_err();
+        assert!(error.contains("injected second target failure"));
+        assert_eq!(attempted.get(), 2);
+        assert_eq!(std::fs::read(&first_path).unwrap(), first_old);
+        assert_eq!(std::fs::read(&second_path).unwrap(), second_old);
+    }
+
+    #[test]
+    fn multi_file_receipts_restore_all_targets_after_apply() {
+        let home = crate::config::get_home_dir();
+        let config_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-config-")
+            .tempdir_in(&home)
+            .unwrap();
+        let agent_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-instructions-")
+            .tempdir_in(&home)
+            .unwrap();
+        let config_path = config_dir.path().join("settings.json");
+        let instructions_path = agent_dir.path().join("AGENTS.md");
+        let config_old = b"{\"model\":\"custom\"}".to_vec();
+        let instructions_old = b"# My rules\n".to_vec();
+        std::fs::write(&config_path, &config_old).unwrap();
+        std::fs::write(&instructions_path, &instructions_old).unwrap();
+        let changes = vec![
+            AgentFileChange {
+                target_path: config_path.clone(),
+                old_bytes: config_old.clone(),
+                next_bytes: b"{\"model\":\"managed\"}\n".to_vec(),
+                existed: true,
+            },
+            AgentFileChange {
+                target_path: instructions_path.clone(),
+                old_bytes: instructions_old.clone(),
+                next_bytes: b"managed rules\n# My rules\n".to_vec(),
+                existed: true,
+            },
+        ];
+        let receipts = publish_file_changes(&changes, |change| {
+            atomic_write(
+                &change.target_path,
+                &change.next_bytes,
+                Some(&change.target_path),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&config_path).unwrap(),
+            b"{\"model\":\"managed\"}\n"
+        );
+        assert!(std::fs::read(&instructions_path)
+            .unwrap()
+            .starts_with(b"managed rules"));
+
+        for index in (0..receipts.len()).rev() {
+            let target = PathBuf::from(&receipts[index].target_path);
+            restore_file(&receipts[index], &target, &home).unwrap();
+        }
+        assert_eq!(std::fs::read(&config_path).unwrap(), config_old);
+        assert_eq!(std::fs::read(&instructions_path).unwrap(), instructions_old);
+    }
+
+    #[test]
+    fn multi_file_apply_rejects_stale_second_target_before_writing_first() {
+        let home = crate::config::get_home_dir();
+        let first_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-first-")
+            .tempdir_in(&home)
+            .unwrap();
+        let second_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-second-")
+            .tempdir_in(&home)
+            .unwrap();
+        let first_path = first_dir.path().join("settings.json");
+        let second_path = second_dir.path().join("AGENTS.md");
+        let first_old = b"old config".to_vec();
+        std::fs::write(&first_path, &first_old).unwrap();
+        std::fs::write(&second_path, b"external edit").unwrap();
+        let changes = vec![
+            AgentFileChange {
+                target_path: first_path.clone(),
+                old_bytes: first_old.clone(),
+                next_bytes: b"new config".to_vec(),
+                existed: true,
+            },
+            AgentFileChange {
+                target_path: second_path,
+                old_bytes: b"previewed value".to_vec(),
+                next_bytes: b"new Library block".to_vec(),
+                existed: true,
+            },
+        ];
+        let attempted = std::cell::Cell::new(false);
+        let error = publish_file_changes(&changes, |_| {
+            attempted.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.contains("preview it again"));
+        assert!(!attempted.get());
+        assert_eq!(std::fs::read(first_path).unwrap(), first_old);
     }
 }

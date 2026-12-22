@@ -4697,6 +4697,7 @@
       "directoryLabel": "디렉터리",
       "aliasesLabel": "별칭",
       "launchAgent": "Agent 실행",
+      "libraryDestinationsUnavailable": "선언되었지만 아직 적용되지 않은 MCP 및 Skills 경로: {{destinations}}",
       "nativeCommandLabel": "실행 방식",
       "gatewayLaunchOption": "설정된 게이트웨이 모델 사용",
       "rollbackDone": "Restored the configuration from before Apply.",

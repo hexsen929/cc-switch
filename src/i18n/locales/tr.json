@@ -4610,6 +4610,7 @@
       "directoryLabel": "Dizin",
       "aliasesLabel": "Takma adlar",
       "launchAgent": "Agent'ı başlat",
+      "libraryDestinationsUnavailable": "Bildirilmiş ancak henüz uygulanmayan MCP ve Skills hedefleri: {{destinations}}",
       "nativeCommandLabel": "Başlatma modu",
       "gatewayLaunchOption": "Yapılandırılmış ağ geçidi modelini kullan",
       "rollbackDone": "Restored the configuration from before Apply.",
