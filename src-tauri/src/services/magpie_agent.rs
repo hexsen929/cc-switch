@@ -5431,7 +5431,7 @@ mod jsonc_tests {
                     assert_eq!(parsed["provider"]["model"].as_str(), Some("new"));
                     assert_eq!(parsed["provider"]["keep"].as_bool(), Some(true));
                     assert_eq!(parsed["provider"]["other"].as_integer(), Some(2));
-                    assert!(!output.contains("# model note"));
+                    assert!(output.contains("# model note"));
                     assert!(output.contains("# keep toml note"));
                 }
                 "yaml" => {
