@@ -4715,7 +4715,7 @@
       "nativeCommandLabel": "启动方式",
       "gatewayLaunchOption": "使用已配置的网关模型",
       "rollbackDone": "已恢复到应用前的配置。",
-      "description": "发现已安装的 Magpie {{extension}} 包。预览和应用支持用户主目录内的 JSON/JSONC Agent 配置及其声明的 Library 目标。应用前会重新检查预览，并为每个改动文件创建备份。自定义目录仅用于查找已安装的 Magpie 包，不会安装任意 npm 包。",
+      "description": "发现已安装的 Magpie {{extension}} 包。预览和应用支持用户主目录内的 JSON、JSONC、YAML、TOML、env Agent 配置、独立启动模型文件及声明的 Library 目标。每个改动文件都会按预览重新核对并创建可回滚备份。自定义目录仅用于查找已安装的 Magpie 包，不会安装任意 npm 包。",
       "pluginsRootPlaceholder": "Magpie plugins/node_modules（留空使用默认路径）",
       "pluginsRootLabel": "Magpie 插件目录",
       "rediscover": "重新发现",

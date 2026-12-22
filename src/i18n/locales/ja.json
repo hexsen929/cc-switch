@@ -4715,7 +4715,7 @@
       "nativeCommandLabel": "起動方法",
       "gatewayLaunchOption": "設定済みのゲートウェイモデルを使用",
       "rollbackDone": "Restored the configuration from before Apply.",
-      "description": "Discovers installed Magpie {{extension}} packages. Preview and Apply support plain JSON configuration files under your home directory. Apply checks that the preview is still current and creates a byte-for-byte backup. A custom directory is used only to find installed Magpie packages. Arbitrary npm packages are not installed.",
+      "description": "Discovers installed Magpie {{extension}} packages. Preview and Apply support JSON, JSONC, YAML, TOML and env Agent configs, separate startup model files and declared Library destinations under your home directory. Each changed file is checked against the preview and backed up for rollback. A custom directory locates installed Magpie packages. Arbitrary npm packages are not installed.",
       "pluginsRootPlaceholder": "Magpie plugins/node_modules (leave empty to use the default)",
       "pluginsRootLabel": "Magpie plugin directory",
       "rediscover": "Discover again",

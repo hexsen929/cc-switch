@@ -531,10 +531,10 @@ pub fn launch_plan(input: &MagpieAgentConnectInput) -> Result<MagpieAgentLaunchP
     if !plan.preview.changes.is_empty() {
         return Err("Apply the Magpie Agent config preview before launching this Agent".into());
     }
-    let applied_config = parse_config_bytes(
-        &plan.next_bytes,
-        is_jsonc_path(&descriptor.config, &descriptor.format),
-    )?;
+    let agent_format =
+        supported_agent_file_format(Path::new(&descriptor.config), &descriptor.format)
+            .ok_or_else(|| "Agent config format is unsupported".to_owned())?;
+    let applied_config = parse_agent_config_bytes(&plan.next_bytes, agent_format)?;
     let selected_model = if !input.model.trim().is_empty() {
         format!("{}{}", descriptor.prefix, input.model.trim())
     } else if let Some(startup) = descriptor.startup.as_ref() {
@@ -615,12 +615,10 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     if !next.is_object() {
         return Err("Magpie Agent config must remain a JSON object".into());
     }
-    let after_bytes = encode_config(
-        &old_bytes,
-        &old_config,
-        &next,
-        is_jsonc_path(&descriptor.config, &descriptor.format),
-    )?;
+    let agent_format = supported_agent_file_format(&target_path, &descriptor.format)
+        .ok_or_else(|| "Agent config format is unsupported".to_owned())?;
+    let after_bytes =
+        encode_agent_config(&target_path, agent_format, &old_bytes, &old_config, &next)?;
     if after_bytes.len() > MAX_CONFIG_BYTES {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
@@ -918,7 +916,7 @@ fn build_library_instruction_change(
     project_library_instruction_change(target_path, old_bytes.clone(), existed, existing, &shared)
 }
 
-fn startup_config_format(path: &Path, declared: &str) -> Option<&'static str> {
+fn supported_agent_file_format(path: &Path, declared: &str) -> Option<&'static str> {
     let declared = declared.trim().to_ascii_lowercase();
     match declared.as_str() {
         "json" => Some("json"),
@@ -1135,7 +1133,7 @@ fn build_library_startup_change(
         Path::new(&startup.config),
         &crate::config::get_home_dir(),
     )?;
-    let Some(format) = startup_config_format(&target, &startup.format) else {
+    let Some(format) = supported_agent_file_format(&target, &startup.format) else {
         return Ok((
             None,
             vec![format!(
@@ -1212,7 +1210,7 @@ fn build_library_startup_change(
             let mut patched = text.to_owned();
             for key in top_level {
                 let section = root
-                    .get(&serde_yaml::Value::String(key.clone()))
+                    .get(serde_yaml::Value::String(key.clone()))
                     .cloned()
                     .ok_or_else(|| "Magpie Agent startup YAML section disappeared".to_owned())?;
                 patched = crate::hermes_config::replace_yaml_section(&patched, &key, &section)
@@ -1258,7 +1256,7 @@ fn read_startup_model(
     path: &Path,
     startup: &MagpieAgentStartupDescriptor,
 ) -> Result<String, String> {
-    let format = startup_config_format(path, &startup.format)
+    let format = supported_agent_file_format(path, &startup.format)
         .ok_or_else(|| "Magpie Agent startup config format is unsupported".to_owned())?;
     let bytes =
         read_regular_file_bounded(path, MAX_CONFIG_BYTES as u64, "Magpie Agent startup config")?
@@ -3723,29 +3721,14 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
     {
         return Err("Magpie Agent id, name and config path must be valid".into());
     }
-    let extension = Path::new(&agent.config)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default();
-    let format = agent.format.trim();
-    if !format.is_empty()
-        && !format.eq_ignore_ascii_case("json")
-        && !format.eq_ignore_ascii_case("jsonc")
-    {
+    let config_format = supported_agent_file_format(Path::new(&agent.config), &agent.format)
+        .ok_or_else(|| {
+            "Agent config needs a supported JSON, JSONC, YAML, TOML or env format".to_owned()
+        })?;
+    if !agent.merge.is_empty() && !matches!(config_format, "json" | "jsonc") {
         return Err(
-            "This CC Switch adapter currently applies JSON and JSONC Agent configs only".into(),
+            "Magpie Agent merge paths are supported only for JSON and JSONC configs".into(),
         );
-    }
-    let extension_is_json = extension.eq_ignore_ascii_case("json");
-    let extension_is_jsonc = extension.eq_ignore_ascii_case("jsonc");
-    if format.is_empty() && !extension_is_json && !extension_is_jsonc {
-        return Err("Agent config needs format=json/jsonc or a .json/.jsonc config path".into());
-    }
-    if format.eq_ignore_ascii_case("json") && extension_is_jsonc {
-        return Err("Agent config format=json conflicts with its .jsonc path".into());
-    }
-    if format.eq_ignore_ascii_case("jsonc") && extension_is_json {
-        return Err("Agent config format=jsonc conflicts with its .json path".into());
     }
     if agent.merge.len() > 32 || agent.merge.iter().any(|path| !valid_dotted_path(path)) {
         return Err("Magpie Agent merge paths are invalid".into());
@@ -3860,7 +3843,7 @@ fn validate_startup_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), Stri
     ) {
         return Err("Magpie Agent startup and connection config cannot share a file".into());
     }
-    let format = startup_config_format(&target, &startup.format)
+    let format = supported_agent_file_format(&target, &startup.format)
         .ok_or_else(|| "Magpie Agent startup format is unsupported".to_owned())?;
     if startup.keys.keys().any(|key| {
         if format == "env" {
@@ -4369,15 +4352,16 @@ fn load_json_path(
     } else {
         Vec::new()
     };
+    let format = supported_agent_file_format(Path::new(path), declared_format)
+        .ok_or_else(|| "Agent config format is unsupported".to_owned())?;
     let config = if raw.is_empty() {
         Value::Object(Map::new())
     } else {
-        let parsed = parse_config_bytes(&raw, is_jsonc_path(path, declared_format))?;
-        if !parsed.is_object() {
-            return Err("Agent config must contain a JSON object".into());
-        }
-        parsed
+        parse_agent_config_bytes(&raw, format)?
     };
+    if !config.is_object() {
+        return Err("Agent config must contain an object or key/value mapping".into());
+    }
     Ok((target, raw, config, existed))
 }
 
@@ -4390,11 +4374,87 @@ fn is_jsonc_path(path: &str, declared_format: &str) -> bool {
 }
 
 fn config_format(target: &Path, declared_format: &str) -> &'static str {
-    if is_jsonc_path(&target.to_string_lossy(), declared_format) {
-        "jsonc"
-    } else {
-        "json"
+    supported_agent_file_format(target, declared_format).unwrap_or("unknown")
+}
+
+fn parse_agent_config_bytes(bytes: &[u8], format: &str) -> Result<Value, String> {
+    match format {
+        "json" => serde_json::from_slice(bytes)
+            .map_err(|error| format!("Agent config is not valid JSON: {error}")),
+        "jsonc" => {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "Agent JSONC config is not UTF-8".to_owned())?;
+            json5::from_str(text).map_err(|error| format!("Agent JSONC config is invalid: {error}"))
+        }
+        "yaml" => {
+            let yaml = serde_yaml::from_slice::<serde_yaml::Value>(bytes)
+                .map_err(|error| format!("Agent YAML config is invalid: {error}"))?;
+            serde_json::to_value(yaml).map_err(|error| {
+                format!("Agent YAML config cannot be represented as JSON: {error}")
+            })
+        }
+        "toml" => {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "Agent TOML config is not UTF-8".to_owned())?;
+            let value = toml::from_str::<toml::Value>(text)
+                .map_err(|error| format!("Agent TOML config is invalid: {error}"))?;
+            toml_value_to_json(&value)
+        }
+        "env" => parse_agent_env_config(bytes),
+        _ => Err(format!("Agent config format {format} is unsupported")),
     }
+}
+
+fn toml_value_to_json(value: &toml::Value) -> Result<Value, String> {
+    match value {
+        toml::Value::String(value) => Ok(Value::String(value.clone())),
+        toml::Value::Integer(value) => Ok(Value::from(*value)),
+        toml::Value::Float(value) => serde_json::Number::from_f64(*value)
+            .map(Value::Number)
+            .ok_or_else(|| "Agent TOML contains a non-finite float".to_owned()),
+        toml::Value::Boolean(value) => Ok(Value::Bool(*value)),
+        toml::Value::Datetime(value) => Ok(Value::String(value.to_string())),
+        toml::Value::Array(values) => values
+            .iter()
+            .map(toml_value_to_json)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        toml::Value::Table(values) => values
+            .iter()
+            .map(|(key, value)| toml_value_to_json(value).map(|value| (key.clone(), value)))
+            .collect::<Result<Map<_, _>, _>>()
+            .map(Value::Object),
+    }
+}
+
+fn parse_agent_env_config(bytes: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "Agent environment config is not UTF-8".to_owned())?;
+    let mut values = Map::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let trimmed = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        let Some((key, raw)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if !startup_env_key(key) {
+            continue;
+        }
+        let raw = raw.trim();
+        let value = if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+            raw[1..raw.len() - 1].to_owned()
+        } else if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+            serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw[1..raw.len() - 1].to_owned())
+        } else {
+            raw.split_once('#')
+                .map(|(value, _)| value.trim_end())
+                .unwrap_or(raw)
+                .to_owned()
+        };
+        values.insert(key.to_owned(), Value::String(value));
+    }
+    Ok(Value::Object(values))
 }
 
 fn parse_config_bytes(bytes: &[u8], jsonc: bool) -> Result<Value, String> {
@@ -4426,6 +4486,163 @@ fn encode_config(
         std::str::from_utf8(old_bytes).map_err(|_| "Agent JSONC config is not UTF-8".to_owned())?;
     let patched = patch_jsonc_object(source, before, after)?;
     Ok(patched.into_bytes())
+}
+
+fn json_value_to_toml_item(value: &Value) -> Result<toml_edit::Item, String> {
+    match value {
+        Value::Object(values) => {
+            let mut table = toml_edit::Table::new();
+            for (key, value) in values {
+                table.insert(key, json_value_to_toml_item(value)?);
+            }
+            Ok(toml_edit::Item::Table(table))
+        }
+        _ => Ok(toml_edit::Item::Value(json_value_to_toml_value(value)?)),
+    }
+}
+
+fn sync_toml_table(
+    table: &mut dyn toml_edit::TableLike,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Result<(), String> {
+    let keys = before
+        .keys()
+        .chain(after.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    for key in keys {
+        let old = before.get(&key);
+        let new = after.get(&key);
+        match (old, new) {
+            (Some(_), None) => {
+                table.remove(&key);
+            }
+            (_, Some(new)) if old == Some(new) => {}
+            (Some(Value::Object(old_object)), Some(Value::Object(new_object))) => {
+                if table
+                    .get(&key)
+                    .and_then(toml_edit::Item::as_table_like)
+                    .is_some()
+                {
+                    let nested = table
+                        .get_mut(&key)
+                        .and_then(toml_edit::Item::as_table_like_mut)
+                        .ok_or_else(|| format!("Agent TOML key {key} is not a table"))?;
+                    sync_toml_table(nested, old_object, new_object)?;
+                } else {
+                    table.insert(&key, json_value_to_toml_item(new)?);
+                }
+            }
+            (_, Some(new)) => {
+                table.insert(&key, json_value_to_toml_item(new)?);
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(())
+}
+
+fn env_line_key(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("export ").unwrap_or(line);
+    let key = line.split_once('=')?.0.trim();
+    startup_env_key(key).then_some(key)
+}
+
+fn remove_env_key(lines: &mut Vec<String>, key: &str) {
+    lines.retain(|line| env_line_key(line) != Some(key));
+}
+
+fn encode_agent_config(
+    path: &Path,
+    format: &str,
+    old_bytes: &[u8],
+    before: &Value,
+    after: &Value,
+) -> Result<Vec<u8>, String> {
+    if matches!(format, "json" | "jsonc") {
+        return encode_config(old_bytes, before, after, format == "jsonc");
+    }
+    let before_object = before
+        .as_object()
+        .ok_or_else(|| "Agent config must contain an object".to_owned())?;
+    let after_object = after
+        .as_object()
+        .ok_or_else(|| "Magpie Agent config must remain an object".to_owned())?;
+    match format {
+        "toml" => {
+            let mut document = if old_bytes.is_empty() {
+                toml_edit::DocumentMut::new()
+            } else {
+                std::str::from_utf8(old_bytes)
+                    .map_err(|_| "Agent TOML config is not UTF-8".to_owned())?
+                    .parse::<toml_edit::DocumentMut>()
+                    .map_err(|error| format!("Agent TOML config is invalid: {error}"))?
+            };
+            sync_toml_table(document.as_table_mut(), before_object, after_object)?;
+            Ok(document.to_string().into_bytes())
+        }
+        "yaml" => {
+            let mut result = std::str::from_utf8(old_bytes)
+                .map_err(|_| "Agent YAML config is not UTF-8".to_owned())?
+                .to_owned();
+            let keys = before_object
+                .keys()
+                .chain(after_object.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for key in keys {
+                if before_object.get(&key) == after_object.get(&key) {
+                    continue;
+                }
+                if let Some(value) = after_object.get(&key) {
+                    let section = serde_yaml::to_value(value)
+                        .map_err(|error| format!("Cannot encode Agent YAML value: {error}"))?;
+                    result = crate::hermes_config::replace_yaml_section(&result, &key, &section)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    result = crate::hermes_config::remove_yaml_section(&result, &key);
+                }
+            }
+            Ok(result.into_bytes())
+        }
+        "env" => {
+            let mut lines = std::str::from_utf8(old_bytes)
+                .map_err(|_| "Agent environment config is not UTF-8".to_owned())?
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let keys = before_object
+                .keys()
+                .chain(after_object.keys())
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for key in keys {
+                if !startup_env_key(&key) {
+                    return Err(format!("Agent environment config key {key} is invalid"));
+                }
+                if before_object.get(&key) == after_object.get(&key) {
+                    continue;
+                }
+                match after_object.get(&key) {
+                    Some(value) => {
+                        set_env_dotted(&mut lines, &key, value)?;
+                    }
+                    None => remove_env_key(&mut lines, &key),
+                }
+            }
+            let mut result = lines.join("\n");
+            if !result.is_empty() && !result.ends_with('\n') {
+                result.push('\n');
+            }
+            Ok(result.into_bytes())
+        }
+        _ => Err(format!(
+            "Cannot encode Agent config {} with format {format}",
+            path.display()
+        )),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -5121,6 +5338,69 @@ mod jsonc_tests {
         assert_eq!(reparsed, after);
         assert!(patched.contains("// Keep this provider note."));
         assert!(patched.contains("/* Preserve endpoint rationale. */"));
+    }
+
+    #[test]
+    fn agent_config_other_formats_round_trip_with_unrelated_content_preserved() {
+        let cases = [
+            (
+                "toml",
+                "# keep toml note\n[provider]\nmodel = \"old\" # model note\nkeep = true\nother = 1\n",
+            ),
+            (
+                "yaml",
+                "# keep yaml note\nprovider:\n  model: old\n  keep: true\nother: 1\n",
+            ),
+            (
+                "env",
+                "# keep env note\nMODEL=old\nKEEP=true\nOTHER=1\n",
+            ),
+        ];
+        for (format, original) in cases {
+            let before = parse_agent_config_bytes(original.as_bytes(), format).unwrap();
+            let mut after = before.clone();
+            if format == "env" {
+                after["MODEL"] = Value::String("new".into());
+            } else {
+                set_dotted(&mut after, "provider.model", Value::String("new".into())).unwrap();
+            }
+            let output = encode_agent_config(
+                Path::new(match format {
+                    "toml" => "agent.toml",
+                    "yaml" => "agent.yaml",
+                    _ => ".env",
+                }),
+                format,
+                original.as_bytes(),
+                &before,
+                &after,
+            )
+            .unwrap();
+            let output = std::str::from_utf8(&output).unwrap();
+            match format {
+                "toml" => {
+                    let parsed = toml::from_str::<toml::Value>(output).unwrap();
+                    assert_eq!(parsed["provider"]["model"].as_str(), Some("new"));
+                    assert_eq!(parsed["provider"]["keep"].as_bool(), Some(true));
+                    assert_eq!(parsed["other"].as_integer(), Some(1));
+                    assert!(output.contains("# model note"));
+                }
+                "yaml" => {
+                    let parsed = serde_yaml::from_str::<serde_yaml::Value>(output).unwrap();
+                    assert_eq!(parsed["provider"]["model"].as_str(), Some("new"));
+                    assert_eq!(parsed["provider"]["keep"].as_bool(), Some(true));
+                    assert_eq!(parsed["other"].as_i64(), Some(1));
+                    assert!(output.contains("# keep yaml note"));
+                }
+                "env" => {
+                    assert!(output.contains("MODEL=new"));
+                    assert!(output.contains("KEEP=true"));
+                    assert!(output.contains("OTHER=1"));
+                    assert!(output.contains("# keep env note"));
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[test]
