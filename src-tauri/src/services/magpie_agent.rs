@@ -1212,6 +1212,26 @@ fn unsupported_library_mcp_fields(spec: &Value) -> Vec<&'static str> {
         .collect()
 }
 
+fn unsupported_library_mcp_fields_for_format(format: &str, spec: &Value) -> Vec<&'static str> {
+    let mut fields = unsupported_library_mcp_fields(spec);
+    if format == "codex" {
+        fields.retain(|field| {
+            *field != "per-server runtime options"
+                || spec
+                    .as_object()
+                    .is_some_and(|object| object.keys().any(|key| key == "timeout"))
+        });
+        if let Some(object) = spec.as_object() {
+            if object.contains_key("toolCallTimeoutMs") || object.contains_key("cwd") {
+                if !object.contains_key("timeout") {
+                    fields.retain(|field| *field != "per-server runtime options");
+                }
+            }
+        }
+    }
+    fields
+}
+
 fn json_object_path_mut<'a>(
     root: &'a mut Value,
     dotted_path: &str,
@@ -1245,15 +1265,20 @@ fn library_mcp_sidecar_path(target: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "Magpie Agent MCP destination has no file name".to_owned())?
         .to_string_lossy();
     let path = target.with_file_name(format!(".{filename}.ccswitch-magpie-mcp.json"));
-    resolve_home_path(&path, &crate::config::get_home_dir())
+    resolve_home_path_without_symlinks(&path, &crate::config::get_home_dir())
 }
 
 fn read_library_mcp_ownership(
     path: &Path,
     format: &str,
 ) -> Result<(Vec<u8>, bool, MagpieAgentLibraryMcpOwnership), String> {
-    let existed = path.exists();
-    let bytes = read_config_bytes(path)?;
+    let stored = read_regular_file_bounded(
+        path,
+        MAX_CONFIG_BYTES as u64,
+        "Magpie Agent MCP ownership sidecar",
+    )?;
+    let existed = stored.is_some();
+    let bytes = stored.unwrap_or_default();
     if bytes.is_empty() {
         return Ok((
             bytes,
@@ -1264,9 +1289,6 @@ fn read_library_mcp_ownership(
                 owners: BTreeMap::new(),
             },
         ));
-    }
-    if bytes.len() > 1024 * 1024 {
-        return Err("Magpie Agent MCP ownership sidecar exceeds 1 MiB".into());
     }
     let ownership: MagpieAgentLibraryMcpOwnership = serde_json::from_slice(&bytes)
         .map_err(|_| "Magpie Agent MCP ownership sidecar is invalid".to_owned())?;
@@ -1570,6 +1592,28 @@ fn update_other_owner_hashes(
     }
 }
 
+fn record_shared_skill_file(
+    owners: &mut BTreeMap<String, BTreeMap<String, MagpieAgentLibrarySkillOwnership>>,
+    owner: &str,
+    skill_id: &str,
+    directory: &str,
+    relative_file: &str,
+    hash: &str,
+) {
+    for (other_owner, skills) in owners {
+        if other_owner == owner {
+            continue;
+        }
+        if let Some(skill) = skills.get_mut(skill_id) {
+            if skill.directory == directory {
+                skill
+                    .files
+                    .insert(relative_file.to_owned(), hash.to_owned());
+            }
+        }
+    }
+}
+
 fn library_skill_destination_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !valid_skill_relative_path(relative) {
         return Err("Magpie Agent Skill destination path is invalid".into());
@@ -1833,7 +1877,16 @@ fn build_library_skills_changes(
                         None,
                         Some(next_bytes.clone()),
                     )?;
-                    next_files.insert(relative_file.clone(), sha256(next_bytes));
+                    let next_hash = sha256(next_bytes);
+                    record_shared_skill_file(
+                        &mut ownership.owners,
+                        owner,
+                        skill_id,
+                        &previous.directory,
+                        relative_file,
+                        &next_hash,
+                    );
+                    next_files.insert(relative_file.clone(), next_hash);
                 }
                 continue;
             };
@@ -1853,6 +1906,14 @@ fn build_library_skills_changes(
                             &mut ownership.owners,
                             owner,
                             &target_relative,
+                            &next_hash,
+                        );
+                        record_shared_skill_file(
+                            &mut ownership.owners,
+                            owner,
+                            skill_id,
+                            &previous.directory,
+                            relative_file,
                             &next_hash,
                         );
                     }
@@ -1911,7 +1972,16 @@ fn build_library_skills_changes(
                         None,
                         Some(next_bytes.clone()),
                     )?;
-                    next_files.insert(relative_file.clone(), sha256(next_bytes));
+                    let next_hash = sha256(next_bytes);
+                    record_shared_skill_file(
+                        &mut ownership.owners,
+                        owner,
+                        skill_id,
+                        &previous.directory,
+                        relative_file,
+                        &next_hash,
+                    );
+                    next_files.insert(relative_file.clone(), next_hash);
                 }
             }
         }
@@ -1981,7 +2051,16 @@ fn build_library_skills_changes(
                     None,
                     Some(next_bytes.clone()),
                 )?;
-                managed_files.insert(relative_file.clone(), sha256(next_bytes));
+                let next_hash = sha256(next_bytes);
+                record_shared_skill_file(
+                    &mut ownership.owners,
+                    owner,
+                    skill_id,
+                    directory,
+                    relative_file,
+                    &next_hash,
+                );
+                managed_files.insert(relative_file.clone(), next_hash);
             }
         }
         if !managed_files.is_empty() {
@@ -2027,6 +2106,464 @@ fn build_library_skills_changes(
     })
 }
 
+fn mcp_toml_table(format: &str, spec: &Value) -> Result<toml_edit::Table, String> {
+    crate::mcp::validation::validate_server_spec(spec)
+        .map_err(|error| format!("Invalid managed MCP source: {error}"))?;
+    match format {
+        "codex" => crate::mcp::codex::json_server_to_codex_toml_table(spec)
+            .map_err(|error| error.to_string()),
+        "grok" => crate::mcp::grokbuild::json_server_to_grokbuild_toml_table(spec)
+            .map_err(|error| error.to_string()),
+        _ => Err(format!("TOML MCP format {format} is not supported")),
+    }
+}
+
+fn toml_item_hash(id: &str, item: &toml_edit::Item) -> String {
+    let mut document = toml_edit::DocumentMut::new();
+    let mut servers = toml_edit::Table::new();
+    servers.insert(id, item.clone());
+    document["mcp_servers"] = toml_edit::Item::Table(servers);
+    sha256(document.to_string().as_bytes())
+}
+
+fn build_library_mcp_toml_changes(
+    descriptor: &MagpieAgentDescriptor,
+    servers: &[MagpieAgentLibraryMcpServerInput],
+    owner: &str,
+    format: &str,
+    source_app: &str,
+) -> Result<(Vec<AgentFileChange>, Vec<String>), String> {
+    let Some(raw_target) = descriptor
+        .library
+        .as_ref()
+        .and_then(|library| nonempty(&library.mcp))
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let target =
+        resolve_home_path_without_symlinks(Path::new(raw_target), &crate::config::get_home_dir())?;
+    let sidecar = library_mcp_sidecar_path(&target)?;
+    if target == sidecar {
+        return Err("Magpie Agent MCP destination collides with its ownership sidecar".into());
+    }
+    let target_bytes = read_regular_file_bounded(
+        &target,
+        MAX_CONFIG_BYTES as u64,
+        "Magpie Agent MCP destination",
+    )?;
+    let target_existed = target_bytes.is_some();
+    let old_bytes = target_bytes.unwrap_or_default();
+    let mut document = if old_bytes.is_empty() {
+        toml_edit::DocumentMut::new()
+    } else {
+        std::str::from_utf8(&old_bytes)
+            .map_err(|_| "Magpie Agent TOML MCP destination is not UTF-8".to_owned())?
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| format!("Invalid TOML MCP destination: {error}"))?
+    };
+    let (sidecar_old_bytes, sidecar_existed, mut ownership) =
+        read_library_mcp_ownership(&sidecar, format)?;
+    let previous_entries = ownership.owners.remove(owner).unwrap_or_default();
+    let desired_by_id = servers
+        .iter()
+        .filter(|server| server.enabled_apps.iter().any(|app| app == source_app))
+        .map(|server| (server.id.as_str(), server))
+        .collect::<BTreeMap<_, _>>();
+    let mut unsupported = Vec::new();
+    let mut projected = BTreeMap::<String, toml_edit::Table>::new();
+    for (id, server) in desired_by_id {
+        if crate::mcp::validation::spec_transport_type(&server.server) == "sse" {
+            unsupported.push(format!(
+                "mcp {id}: SSE transport is not supported by {format}"
+            ));
+            continue;
+        }
+        match mcp_toml_table(format, &server.server) {
+            Ok(table) => {
+                for field in unsupported_library_mcp_fields_for_format(format, &server.server) {
+                    unsupported.push(format!("mcp {id}: {field} are not projected"));
+                }
+                projected.insert(id.to_owned(), table);
+            }
+            Err(error) => unsupported.push(format!("mcp {id}: {error}")),
+        }
+    }
+
+    if document
+        .get("mcp_servers")
+        .is_some_and(|item| item.as_table_like().is_none())
+    {
+        return Err("TOML MCP destination mcp_servers is not a table".into());
+    }
+    let has_mcp_root = document
+        .get("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some();
+    let mut managed_entries = BTreeMap::new();
+    let mut remove_empty_root = false;
+    let mut toml_root_changed = false;
+    if has_mcp_root || !projected.is_empty() {
+        let entries = toml_document_mcp_servers_mut(&mut document)?;
+        for (id, previous_hash) in &previous_entries {
+            if projected.contains_key(id) {
+                continue;
+            }
+            let current_hash = entries
+                .get(id)
+                .filter(|item| !item.is_none())
+                .map(|item| toml_item_hash(id, item));
+            let owned_by_other = ownership
+                .owners
+                .values()
+                .any(|items| items.get(id) == current_hash.as_ref());
+            if current_hash.as_ref() == Some(previous_hash) && !owned_by_other {
+                toml_root_changed |= entries.remove(id).is_some();
+            } else if current_hash.is_some() && current_hash.as_ref() != Some(previous_hash) {
+                unsupported.push(format!(
+                    "mcp {id}: a manual edit to the prior managed entry was detected and is preserved"
+                ));
+            }
+        }
+        for (id, table) in projected {
+            let desired_item = toml_edit::Item::Table(table);
+            let desired_hash = toml_item_hash(&id, &desired_item);
+            let current = entries.get(&id).filter(|item| !item.is_none()).cloned();
+            let current_hash = current.as_ref().map(|item| toml_item_hash(&id, item));
+            let owner_hash = previous_entries.get(&id);
+            let other_hash = ownership
+                .owners
+                .values()
+                .filter_map(|items| items.get(&id))
+                .next();
+            match (current, current_hash.as_ref(), owner_hash, other_hash) {
+                (Some(_), Some(current_hash), Some(owned_hash), other)
+                    if current_hash == owned_hash
+                        && other.is_none_or(|hash| {
+                            hash == current_hash && desired_hash == *current_hash
+                        }) =>
+                {
+                    if current_hash != &desired_hash {
+                        entries.insert(&id, desired_item);
+                        toml_root_changed = true;
+                    }
+                    let applied_hash = entries
+                        .get(&id)
+                        .filter(|item| !item.is_none())
+                        .map(|item| toml_item_hash(&id, item))
+                        .unwrap_or(desired_hash);
+                    managed_entries.insert(id, applied_hash);
+                }
+                (Some(_), Some(current_hash), None, Some(other_hash))
+                    if current_hash == other_hash =>
+                {
+                    if current_hash == &desired_hash {
+                        managed_entries.insert(id, current_hash.to_owned());
+                    } else {
+                        unsupported.push(format!("mcp {id}: already managed by another Agent"));
+                    }
+                }
+                (Some(_), _, _, _) => unsupported.push(format!(
+                    "mcp {id}: an unmanaged entry with this name is preserved"
+                )),
+                (None, _, _, Some(_)) => unsupported.push(format!(
+                    "mcp {id}: another Agent owns this name but its entry is missing"
+                )),
+                (None, _, _, _) => {
+                    entries.insert(&id, desired_item);
+                    toml_root_changed = true;
+                    let applied_hash = entries
+                        .get(&id)
+                        .filter(|item| !item.is_none())
+                        .map(|item| toml_item_hash(&id, item))
+                        .unwrap_or(desired_hash);
+                    managed_entries.insert(id, applied_hash);
+                }
+            }
+        }
+        remove_empty_root =
+            entries.is_empty() && ownership.owners.is_empty() && !previous_entries.is_empty();
+    }
+    if remove_empty_root {
+        document.as_table_mut().remove("mcp_servers");
+        toml_root_changed = true;
+    }
+    if !managed_entries.is_empty() {
+        ownership.owners.insert(owner.to_owned(), managed_entries);
+    }
+    let next_target_bytes = if !toml_root_changed {
+        old_bytes.clone()
+    } else {
+        document.to_string().into_bytes()
+    };
+    if next_target_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent TOML MCP destination exceeds 1 MiB after projection".into());
+    }
+    let next_sidecar_exists = !ownership.owners.is_empty();
+    let sidecar_bytes = if next_sidecar_exists {
+        serde_json::to_vec_pretty(&ownership)
+            .map_err(|error| format!("Cannot encode Magpie Agent MCP ownership: {error}"))?
+    } else {
+        Vec::new()
+    };
+    if sidecar_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent MCP ownership sidecar exceeds 1 MiB".into());
+    }
+    let mut changes = Vec::new();
+    if next_target_bytes != old_bytes {
+        changes.push(AgentFileChange {
+            target_path: target,
+            old_bytes,
+            next_bytes: next_target_bytes,
+            existed: target_existed,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
+        });
+    }
+    if sidecar_bytes != sidecar_old_bytes || next_sidecar_exists != sidecar_existed {
+        changes.push(AgentFileChange {
+            target_path: sidecar,
+            old_bytes: sidecar_old_bytes,
+            next_bytes: sidecar_bytes,
+            existed: sidecar_existed,
+            next_exists: next_sidecar_exists,
+            max_bytes: MAX_CONFIG_BYTES as u64,
+        });
+    }
+    Ok((changes, unsupported))
+}
+
+fn toml_document_mcp_servers_mut(
+    document: &mut toml_edit::DocumentMut,
+) -> Result<&mut dyn toml_edit::TableLike, String> {
+    if document
+        .get("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_none()
+    {
+        if document
+            .get("mcp_servers")
+            .is_some_and(|item| !item.is_none())
+        {
+            return Err("TOML MCP destination mcp_servers is not a table".into());
+        }
+        document["mcp_servers"] = toml_edit::table();
+    }
+    document
+        .get_mut("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .ok_or_else(|| "TOML MCP destination mcp_servers is not a table".to_owned())
+}
+
+fn yaml_mcp_entry_hash(entry: &serde_yaml::Value) -> Result<String, String> {
+    let json = serde_json::to_value(entry)
+        .map_err(|error| format!("Could not inspect Hermes MCP entry: {error}"))?;
+    let bytes = serde_json::to_vec(&json)
+        .map_err(|error| format!("Could not hash Hermes MCP entry: {error}"))?;
+    Ok(sha256(&bytes))
+}
+
+fn build_library_mcp_hermes_yaml_changes(
+    descriptor: &MagpieAgentDescriptor,
+    servers: &[MagpieAgentLibraryMcpServerInput],
+    owner: &str,
+    source_app: &str,
+) -> Result<(Vec<AgentFileChange>, Vec<String>), String> {
+    let Some(raw_target) = descriptor
+        .library
+        .as_ref()
+        .and_then(|library| nonempty(&library.mcp))
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let target =
+        resolve_home_path_without_symlinks(Path::new(raw_target), &crate::config::get_home_dir())?;
+    let sidecar = library_mcp_sidecar_path(&target)?;
+    if target == sidecar {
+        return Err("Magpie Agent MCP destination collides with its ownership sidecar".into());
+    }
+    let target_bytes = read_regular_file_bounded(
+        &target,
+        MAX_CONFIG_BYTES as u64,
+        "Magpie Agent Hermes MCP destination",
+    )?;
+    let target_existed = target_bytes.is_some();
+    let old_bytes = target_bytes.unwrap_or_default();
+    let old_text = std::str::from_utf8(&old_bytes)
+        .map_err(|_| "Magpie Agent Hermes MCP destination is not UTF-8".to_owned())?;
+    let parsed_text = crate::hermes_config::deduplicate_top_level_keys(old_text);
+    let root = if parsed_text.trim().is_empty() {
+        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+    } else {
+        serde_yaml::from_str::<serde_yaml::Value>(&parsed_text)
+            .map_err(|error| format!("Invalid Hermes MCP YAML destination: {error}"))?
+    };
+    let Some(root_map) = root.as_mapping() else {
+        return Err("Hermes MCP YAML destination must contain a mapping root".into());
+    };
+    let mcp_key = serde_yaml::Value::String("mcp_servers".into());
+    let existing_mcp = root_map.get(&mcp_key).cloned();
+    if existing_mcp
+        .as_ref()
+        .is_some_and(|value| !value.is_mapping())
+    {
+        return Err("Hermes mcp_servers destination must be a mapping".into());
+    }
+    let has_mcp_root = existing_mcp.is_some();
+    let original_mcp = existing_mcp.clone();
+    let mut entries = existing_mcp
+        .and_then(|value| value.as_mapping().cloned())
+        .unwrap_or_default();
+
+    let (sidecar_old_bytes, sidecar_existed, mut ownership) =
+        read_library_mcp_ownership(&sidecar, "hermes")?;
+    let previous_entries = ownership.owners.remove(owner).unwrap_or_default();
+    let desired_by_id = servers
+        .iter()
+        .filter(|server| server.enabled_apps.iter().any(|app| app == source_app))
+        .map(|server| (server.id.as_str(), server))
+        .collect::<BTreeMap<_, _>>();
+    let mut unsupported = Vec::new();
+    let mut projected = BTreeMap::<String, serde_yaml::Value>::new();
+    for (id, server) in desired_by_id {
+        match crate::mcp::hermes::convert_to_hermes_format(&server.server) {
+            Ok(value) => {
+                for field in unsupported_library_mcp_fields_for_format("hermes", &server.server) {
+                    unsupported.push(format!("mcp {id}: {field} are not projected"));
+                }
+                let mut value = value;
+                if crate::mcp::validation::spec_transport_type(&server.server) == "sse" {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("transport".into(), Value::String("sse".into()));
+                    }
+                }
+                let value = serde_yaml::to_value(value)
+                    .map_err(|error| format!("Cannot convert Hermes MCP entry: {error}"))?;
+                projected.insert(id.to_owned(), value);
+            }
+            Err(error) => unsupported.push(format!("mcp {id}: {error}")),
+        }
+    }
+
+    let mut managed_entries = BTreeMap::new();
+    if has_mcp_root || !projected.is_empty() {
+        for (id, previous_hash) in &previous_entries {
+            if projected.contains_key(id) {
+                continue;
+            }
+            let key = serde_yaml::Value::String(id.clone());
+            let current_hash = entries.get(&key).map(yaml_mcp_entry_hash).transpose()?;
+            let owned_by_other = ownership
+                .owners
+                .values()
+                .any(|items| items.get(id) == current_hash.as_ref());
+            if current_hash.as_ref() == Some(previous_hash) && !owned_by_other {
+                entries.remove(&key);
+            } else if current_hash.is_some() && current_hash.as_ref() != Some(previous_hash) {
+                unsupported.push(format!(
+                    "mcp {id}: a manual edit to the prior managed entry was detected and is preserved"
+                ));
+            }
+        }
+        for (id, desired) in projected {
+            let key = serde_yaml::Value::String(id.clone());
+            let desired_hash = yaml_mcp_entry_hash(&desired)?;
+            let current = entries.get(&key).cloned();
+            let current_hash = current.as_ref().map(yaml_mcp_entry_hash).transpose()?;
+            let owner_hash = previous_entries.get(&id);
+            let other_hash = ownership
+                .owners
+                .values()
+                .filter_map(|items| items.get(&id))
+                .next();
+            match (current, current_hash.as_ref(), owner_hash, other_hash) {
+                (Some(_), Some(current_hash), Some(owned_hash), other)
+                    if current_hash == owned_hash
+                        && other.is_none_or(|hash| {
+                            hash == current_hash && desired_hash == *current_hash
+                        }) =>
+                {
+                    entries.insert(key, desired);
+                    managed_entries.insert(id, desired_hash);
+                }
+                (Some(_), Some(current_hash), None, Some(other_hash))
+                    if current_hash == other_hash =>
+                {
+                    if current_hash == &desired_hash {
+                        managed_entries.insert(id, desired_hash);
+                    } else {
+                        unsupported.push(format!("mcp {id}: already managed by another Agent"));
+                    }
+                }
+                (Some(_), _, _, _) => unsupported.push(format!(
+                    "mcp {id}: an unmanaged entry with this name is preserved"
+                )),
+                (None, _, _, Some(_)) => unsupported.push(format!(
+                    "mcp {id}: another Agent owns this name but its entry is missing"
+                )),
+                (None, _, _, _) => {
+                    entries.insert(key, desired);
+                    managed_entries.insert(id, desired_hash);
+                }
+            }
+        }
+    }
+    if !managed_entries.is_empty() {
+        ownership.owners.insert(owner.to_owned(), managed_entries);
+    }
+    let remove_empty_root =
+        entries.is_empty() && ownership.owners.is_empty() && !previous_entries.is_empty();
+    let next_mcp = if !remove_empty_root && (has_mcp_root || !ownership.owners.is_empty()) {
+        Some(serde_yaml::Value::Mapping(entries.clone()))
+    } else {
+        None
+    };
+    let mcp_changed = next_mcp != original_mcp;
+    let next_bytes = if !mcp_changed {
+        old_bytes.clone()
+    } else if let Some(next_mcp) = next_mcp.as_ref() {
+        crate::hermes_config::replace_yaml_section(old_text, "mcp_servers", next_mcp)
+            .map_err(|error| error.to_string())?
+            .into_bytes()
+    } else {
+        crate::hermes_config::remove_yaml_section(old_text, "mcp_servers").into_bytes()
+    };
+    if next_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent Hermes MCP destination exceeds 1 MiB after projection".into());
+    }
+    let next_sidecar_exists = !ownership.owners.is_empty();
+    let sidecar_bytes = if next_sidecar_exists {
+        serde_json::to_vec_pretty(&ownership)
+            .map_err(|error| format!("Cannot encode Magpie Agent MCP ownership: {error}"))?
+    } else {
+        Vec::new()
+    };
+    if sidecar_bytes.len() > MAX_CONFIG_BYTES {
+        return Err("Magpie Agent MCP ownership sidecar exceeds 1 MiB".into());
+    }
+    let mut changes = Vec::new();
+    if next_bytes != old_bytes {
+        changes.push(AgentFileChange {
+            target_path: target,
+            old_bytes,
+            next_bytes,
+            existed: target_existed,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
+        });
+    }
+    if sidecar_bytes != sidecar_old_bytes || next_sidecar_exists != sidecar_existed {
+        changes.push(AgentFileChange {
+            target_path: sidecar,
+            old_bytes: sidecar_old_bytes,
+            next_bytes: sidecar_bytes,
+            existed: sidecar_existed,
+            next_exists: next_sidecar_exists,
+            max_bytes: MAX_CONFIG_BYTES as u64,
+        });
+    }
+    Ok((changes, unsupported))
+}
+
 fn build_library_mcp_changes(
     descriptor: &MagpieAgentDescriptor,
     servers: &[MagpieAgentLibraryMcpServerInput],
@@ -2053,16 +2590,22 @@ fn build_library_mcp_changes(
             )],
         ));
     };
-    // This slice uses JSON/JSONC target files. TOML and YAML destinations
-    // stay visible as unsupported until a comment-preserving format patcher is
-    // implemented for each native schema.
-    if format == "codex" || format == "grok" || format == "hermes" {
-        return Ok((
-            Vec::new(),
-            vec![format!(
-                "mcp format {format}: TOML/YAML projection is not available yet"
-            )],
-        ));
+    if matches!(format.as_str(), "codex" | "grok") {
+        return build_library_mcp_toml_changes(
+            descriptor,
+            servers,
+            owner,
+            &format,
+            source_app.as_str(),
+        );
+    }
+    if format == "hermes" {
+        return build_library_mcp_hermes_yaml_changes(
+            descriptor,
+            servers,
+            owner,
+            source_app.as_str(),
+        );
     }
     let target = resolve_home_path(Path::new(raw_target), &crate::config::get_home_dir())?;
     let sidecar = library_mcp_sidecar_path(&target)?;
@@ -4592,6 +5135,21 @@ mod agent_library_projection_tests {
         assert!(second.changes[0].target_path == library_skills_sidecar_path(&target).unwrap());
         apply_test_file_changes(&second.changes);
 
+        std::fs::write(source.join("guide.md"), "# Shared guide\n").unwrap();
+        let second_update =
+            build_library_skills_changes(&descriptor, &input, &selected, "package-b#agent-b")
+                .unwrap();
+        assert!(second_update.warnings.is_empty());
+        assert_eq!(second_update.changes.len(), 2);
+        apply_test_file_changes(&second_update.changes);
+        let ownership: MagpieAgentLibrarySkillsOwnership = serde_json::from_slice(
+            &std::fs::read(library_skills_sidecar_path(&target).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(ownership.owners["package-a#agent-a"][&selected[0]]
+            .files
+            .contains_key("guide.md"));
+
         let remove_first =
             build_library_skills_changes(&descriptor, &[], &[], "package-a#agent-a").unwrap();
         assert!(remove_first.warnings.is_empty());
@@ -4611,9 +5169,10 @@ mod agent_library_projection_tests {
             build_library_skills_changes(&descriptor, &[], &[], "package-b#agent-b").unwrap();
         assert!(remove_second.warnings.is_empty());
         assert!(remove_second.projected_skill_ids.is_empty());
-        assert_eq!(remove_second.changes.len(), 2);
+        assert_eq!(remove_second.changes.len(), 3);
         apply_test_file_changes(&remove_second.changes);
         assert!(!target.join(&directory).join("SKILL.md").exists());
+        assert!(!target.join(&directory).join("guide.md").exists());
         assert!(!library_skills_sidecar_path(&target).unwrap().exists());
         let _ = std::fs::remove_dir_all(source);
     }
@@ -4735,6 +5294,225 @@ mod agent_library_projection_tests {
             Some(crate::app_config::AppType::OpenCode)
         );
         assert_eq!(library_mcp_source_app("cursor"), None);
+    }
+
+    fn library_mcp_descriptor(target: &Path, format: &str) -> MagpieAgentDescriptor {
+        MagpieAgentDescriptor {
+            id: "fixture-agent".into(),
+            name: "Fixture Agent".into(),
+            config: "~/.config/fixture/agent.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: String::new(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: Some(MagpieAgentLibraryDescriptor {
+                instructions: String::new(),
+                mcp: target.to_string_lossy().into_owned(),
+                mcp_format: format.into(),
+                skills: String::new(),
+            }),
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+        }
+    }
+
+    #[test]
+    fn library_mcp_codex_toml_projection_preserves_other_tables_and_removes_owned_entry() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-codex-toml-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("config.toml");
+        let original = "# Keep the user note.\n[model]\ndefault = \"gpt-test\"\n\n[mcp_servers.manual]\ncommand = \"mine\"\n";
+        std::fs::write(&target, original).unwrap();
+        let descriptor = library_mcp_descriptor(&target, "codex");
+        let owner = "fixture-package#fixture-agent";
+        let server_input = MagpieAgentLibraryMcpServerInput {
+            id: "library-fs".into(),
+            server: serde_json::json!({
+                "type":"stdio",
+                "command":"node",
+                "args":["server.js"],
+                "env":{"TOKEN":"secret"},
+                "toolCallTimeoutMs":2500
+            }),
+            enabled_apps: vec!["codex".into()],
+        };
+        let (changes, warnings) =
+            build_library_mcp_changes(&descriptor, std::slice::from_ref(&server_input), owner)
+                .unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(changes.len(), 2);
+        let target_change = changes
+            .iter()
+            .find(|change| change.target_path == target)
+            .unwrap();
+        let output = std::str::from_utf8(&target_change.next_bytes).unwrap();
+        assert!(output.contains("# Keep the user note."));
+        assert!(output.contains("default = \"gpt-test\""));
+        let parsed = output.parse::<toml_edit::DocumentMut>().unwrap();
+        let server = parsed["mcp_servers"]["library-fs"].as_table_like().unwrap();
+        assert_eq!(server.get("command").unwrap().as_str(), Some("node"));
+        assert_eq!(
+            server.get("tool_timeout_sec").unwrap().as_float(),
+            Some(2.5)
+        );
+        assert!(server.get("type").is_none());
+        let changed_server = MagpieAgentLibraryMcpServerInput {
+            id: server_input.id.clone(),
+            server: serde_json::json!({
+                "type":"stdio",
+                "command":"node",
+                "args":["server.js"],
+                "env":{"TOKEN":"changed"},
+                "toolCallTimeoutMs":2500
+            }),
+            enabled_apps: server_input.enabled_apps.clone(),
+        };
+        let old_item =
+            toml_edit::Item::Table(mcp_toml_table("codex", &server_input.server).unwrap());
+        let changed_item =
+            toml_edit::Item::Table(mcp_toml_table("codex", &changed_server.server).unwrap());
+        assert_ne!(
+            toml_item_hash("library-fs", &old_item),
+            toml_item_hash("library-fs", &changed_item)
+        );
+        apply_test_file_changes(&changes);
+        let (again, warnings) =
+            build_library_mcp_changes(&descriptor, std::slice::from_ref(&server_input), owner)
+                .unwrap();
+        assert!(warnings.is_empty());
+        assert!(again.is_empty());
+
+        let (remove, warnings) = build_library_mcp_changes(&descriptor, &[], owner).unwrap();
+        assert!(warnings.is_empty());
+        apply_test_file_changes(&remove);
+        let result = std::fs::read_to_string(&target).unwrap();
+        assert!(result.contains("# Keep the user note."));
+        assert!(result.contains("default = \"gpt-test\""));
+        assert!(result.contains("command = \"mine\""));
+        assert!(!result.contains("library-fs"));
+        assert!(!library_mcp_sidecar_path(&target).unwrap().exists());
+    }
+
+    #[test]
+    fn library_mcp_grok_toml_projection_uses_grok_native_http_headers() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-grok-toml-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("config.toml");
+        std::fs::write(&target, "[models]\ndefault = \"grok-4\"\n").unwrap();
+        let descriptor = library_mcp_descriptor(&target, "grok");
+        let server = MagpieAgentLibraryMcpServerInput {
+            id: "library-web".into(),
+            server: serde_json::json!({
+                "type":"http",
+                "url":"https://mcp.example.test",
+                "headers":{"Authorization":"Bearer secret"}
+            }),
+            enabled_apps: vec!["grokbuild".into()],
+        };
+        let (changes, warnings) =
+            build_library_mcp_changes(&descriptor, &[server], "fixture-package#fixture-agent")
+                .unwrap();
+        assert!(warnings.is_empty());
+        let target_change = changes
+            .iter()
+            .find(|change| change.target_path == target)
+            .unwrap();
+        let output = std::str::from_utf8(&target_change.next_bytes).unwrap();
+        let parsed = output.parse::<toml_edit::DocumentMut>().unwrap();
+        let server = parsed["mcp_servers"]["library-web"]
+            .as_table_like()
+            .unwrap();
+        assert_eq!(
+            server.get("url").unwrap().as_str(),
+            Some("https://mcp.example.test")
+        );
+        let headers = server.get("headers").unwrap().as_table_like().unwrap();
+        assert_eq!(
+            headers.get("Authorization").unwrap().as_str(),
+            Some("Bearer secret")
+        );
+        assert!(server.get("http_headers").is_none());
+        assert!(server.get("enabled").is_none());
+    }
+
+    #[test]
+    fn library_mcp_hermes_yaml_projection_preserves_other_sections_and_sse_transport() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-mcp-hermes-yaml-")
+            .tempdir_in(&home)
+            .unwrap();
+        let target = directory.path().join("config.yaml");
+        let original = "# Keep Hermes settings.\nmodel:\n  default: test-model # Keep model note.\nmcp_servers:\n  manual:\n    command: mine\n    timeout: 30\ntoolsets:\n  - hermes-cli\n";
+        std::fs::write(&target, original).unwrap();
+        let descriptor = library_mcp_descriptor(&target, "hermes");
+        let servers = vec![
+            MagpieAgentLibraryMcpServerInput {
+                id: "library-fs".into(),
+                server: serde_json::json!({"type":"stdio","command":"node","args":["server.js"]}),
+                enabled_apps: vec!["hermes".into()],
+            },
+            MagpieAgentLibraryMcpServerInput {
+                id: "library-sse".into(),
+                server: serde_json::json!({"type":"sse","url":"https://mcp.example.test/sse"}),
+                enabled_apps: vec!["hermes".into()],
+            },
+        ];
+        let (changes, warnings) =
+            build_library_mcp_changes(&descriptor, &servers, "fixture-package#fixture-agent")
+                .unwrap();
+        assert!(warnings.is_empty());
+        let target_change = changes
+            .iter()
+            .find(|change| change.target_path == target)
+            .unwrap();
+        let output = std::str::from_utf8(&target_change.next_bytes).unwrap();
+        assert!(output.contains("# Keep Hermes settings."));
+        assert!(output.contains("# Keep model note."));
+        assert!(output.contains("- hermes-cli"));
+        let parsed = serde_yaml::from_str::<serde_yaml::Value>(output).unwrap();
+        assert_eq!(
+            parsed["mcp_servers"]["manual"]["timeout"].as_i64(),
+            Some(30)
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["library-fs"]["command"].as_str(),
+            Some("node")
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["library-sse"]["transport"].as_str(),
+            Some("sse")
+        );
+        apply_test_file_changes(&changes);
+        let (again, warnings) =
+            build_library_mcp_changes(&descriptor, &servers, "fixture-package#fixture-agent")
+                .unwrap();
+        assert!(warnings.is_empty());
+        assert!(again.is_empty());
+
+        let (remove, warnings) =
+            build_library_mcp_changes(&descriptor, &[], "fixture-package#fixture-agent").unwrap();
+        assert!(warnings.is_empty());
+        apply_test_file_changes(&remove);
+        let result = std::fs::read_to_string(&target).unwrap();
+        assert!(result.contains("# Keep Hermes settings."));
+        assert!(result.contains("# Keep model note."));
+        assert!(result.contains("- hermes-cli"));
+        assert!(result.contains("manual:"));
+        assert!(!result.contains("library-fs"));
+        assert!(!result.contains("library-sse"));
+        assert!(!library_mcp_sidecar_path(&target).unwrap().exists());
     }
 
     #[test]
