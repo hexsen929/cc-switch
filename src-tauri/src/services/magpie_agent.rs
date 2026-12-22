@@ -827,7 +827,7 @@ fn library_mcp_object(format: &str, spec: &Value) -> Result<Option<Value>, Strin
     let headers = string_map("headers")?;
     let mut output = Map::new();
     macro_rules! insert {
-        ($key:expr, $value:expr) => {{
+        ($key:expr, $value:expr $(,)?) => {{
             output.insert($key.to_owned(), $value);
         }};
     }
