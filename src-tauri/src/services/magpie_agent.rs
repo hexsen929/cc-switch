@@ -931,7 +931,7 @@ fn library_mcp_object(format: &str, spec: &Value) -> Result<Option<Value>, Strin
         "commandcode" => {
             insert!(
                 "transport",
-                Value::String(if remote { "http" } else { "stdio" }.into())
+                Value::String((if remote { "http" } else { "stdio" }).into())
             );
             insert!("enabled", Value::Bool(true));
             if remote {
@@ -952,7 +952,7 @@ fn library_mcp_object(format: &str, spec: &Value) -> Result<Option<Value>, Strin
         "copilot" => {
             insert!(
                 "type",
-                Value::String(if remote { transport } else { "local" }.into())
+                Value::String((if remote { transport } else { "local" }).into())
             );
             if remote {
                 insert!(
