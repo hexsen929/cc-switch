@@ -542,7 +542,7 @@ pub fn launch_plan(input: &MagpieAgentConnectInput) -> Result<MagpieAgentLaunchP
             Path::new(&startup.config),
             &crate::config::get_home_dir(),
         )?;
-        let startup_model = read_startup_model(&startup_path, startup)?;
+        let startup_model = read_wired_startup_model(&startup_path, startup, &descriptor.prefix)?;
         if startup_model.is_empty() {
             String::new()
         } else {
@@ -1315,8 +1315,35 @@ fn read_startup_model(
         }
         _ => None,
     };
-    let value = value.unwrap_or_default();
-    Ok(value.strip_prefix("magpie/").unwrap_or(&value).to_owned())
+    Ok(value.unwrap_or_default())
+}
+
+fn read_wired_startup_model(
+    path: &Path,
+    startup: &MagpieAgentStartupDescriptor,
+    prefix: &str,
+) -> Result<String, String> {
+    let marker = startup
+        .keys
+        .iter()
+        .find_map(|(key, value)| value.as_str().map(|value| (key, value)));
+    let (mark_path, expected) = marker.unwrap_or((&startup.model, ""));
+    let mut mark = startup.clone();
+    mark.model = mark_path.clone();
+    let mark_value = read_startup_model(path, &mark)?;
+    let wired = if expected.is_empty() {
+        !prefix.is_empty() && mark_value.starts_with(prefix)
+    } else {
+        mark_value == expected
+    };
+    if !wired {
+        return Ok(String::new());
+    }
+    let model = read_startup_model(path, startup)?;
+    if prefix.is_empty() {
+        return Ok(model);
+    }
+    Ok(model.strip_prefix(prefix).unwrap_or(&model).to_owned())
 }
 
 fn project_library_instruction_change(
@@ -3689,7 +3716,7 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
                 Path::new(&startup.config),
                 &crate::config::get_home_dir(),
             )
-            .and_then(|path| read_startup_model(&path, startup));
+            .and_then(|path| read_wired_startup_model(&path, startup, &descriptor.prefix));
             match result {
                 Ok(value) => (value, None),
                 Err(error) => (String::new(), Some(error)),
@@ -3697,10 +3724,6 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
         }
         None => (String::new(), None),
     };
-    let startup_model = startup_model
-        .strip_prefix(&descriptor.prefix)
-        .unwrap_or(&startup_model)
-        .to_owned();
     Ok(DiscoveredAgent {
         info: MagpieAgentPackageInfo {
             package_name,
@@ -5924,6 +5947,13 @@ mod agent_library_projection_tests {
                 build_library_startup_change(&descriptor, "deepseek/pro").unwrap();
             assert!(warnings.is_empty());
             let change = change.expect("startup model was changed");
+            assert!(read_wired_startup_model(
+                &target,
+                descriptor.startup.as_ref().unwrap(),
+                "magpie/"
+            )
+            .unwrap()
+            .is_empty());
             let output = std::str::from_utf8(&change.next_bytes).unwrap();
             match format {
                 "jsonc" => {
@@ -5953,6 +5983,12 @@ mod agent_library_projection_tests {
                 }
                 _ => unreachable!(),
             }
+            std::fs::write(&target, &change.next_bytes).unwrap();
+            assert_eq!(
+                read_wired_startup_model(&target, descriptor.startup.as_ref().unwrap(), "magpie/")
+                    .unwrap(),
+                "deepseek/pro"
+            );
         }
     }
 
