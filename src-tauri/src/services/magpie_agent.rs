@@ -926,6 +926,13 @@ fn startup_config_format(path: &Path, declared: &str) -> Option<&'static str> {
         "yaml" | "yml" => Some("yaml"),
         "toml" => Some("toml"),
         "env" => Some("env"),
+        "" if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with(".env")) =>
+        {
+            Some("env")
+        }
         "" => match path.extension().and_then(|extension| extension.to_str()) {
             Some(extension) if extension.eq_ignore_ascii_case("json") => Some("json"),
             Some(extension) if extension.eq_ignore_ascii_case("jsonc") => Some("jsonc"),
