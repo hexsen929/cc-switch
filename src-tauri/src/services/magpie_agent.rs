@@ -4531,7 +4531,10 @@ fn sync_toml_table(
                         .ok_or_else(|| format!("Agent TOML key {key} is not a table"))?;
                     sync_toml_table(nested, old_object, new_object)?;
                 } else {
-                    table.insert(&key, json_value_to_toml_item(new)?);
+                    table.insert(
+                        &key,
+                        json_value_to_toml_item(&Value::Object(new_object.clone()))?,
+                    );
                 }
             }
             (_, Some(new)) => {
