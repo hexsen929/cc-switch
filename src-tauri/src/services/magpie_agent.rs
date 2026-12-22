@@ -1274,7 +1274,7 @@ fn build_library_mcp_changes(
             after_root.remove(id);
         } else if current_hash.is_some() && current_hash.as_ref() != Some(previous_hash) {
             unsupported.push(format!(
-                "mcp {id}: the prior managed entry was manually changed and is preserved"
+                "mcp {id}: a manual edit to the prior managed entry was detected and is preserved"
             ));
         }
     }
