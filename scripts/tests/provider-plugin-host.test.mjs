@@ -515,6 +515,59 @@ async function piOAuthFixture(t) {
   return { launch };
 }
 
+async function reportedCallsFixture(t) {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "cc-switch-reported-calls-"),
+  );
+  const target = path.join(root, "package");
+  const storageDir = path.join(root, "private");
+  const callTime = Date.now() - 60 * 60 * 1000;
+  await mkdir(target);
+  await writeFile(
+    path.join(target, "package.json"),
+    JSON.stringify({ type: "module", main: "index.mjs" }),
+  );
+  await writeFile(
+    path.join(target, "index.mjs"),
+    `export function server() {
+      return { auth: {
+        provider: "reported",
+        methods: [{ type: "api", label: "API key" }],
+        calls: async (getAuth, _provider, { since }) => {
+          if (!(await getAuth())) throw new Error("account is missing");
+          if (since > ${callTime}) return { calls: [] };
+          return { calls: [
+            { rid: "vendor-1", t: ${callTime}, model: "reported-model", in: 4, out: 2, cache_read: 1, cache_write: 0, cost: 0.02, session: "session-1" },
+            { rid: "vendor-2", t: ${callTime + 1}, model: "reported-model", in: 6, out: 3, cache_read: 0, cache_write: 2, cost: null, session: "session-2" },
+          ] };
+        },
+      }};
+    }`,
+  );
+  const clients = new Set();
+  const launch = async () => {
+    const client = new RpcClient(
+      spawn(process.execPath, [hostPath], {
+        cwd: root,
+        stdio: ["pipe", "pipe", "pipe"],
+      }),
+    );
+    clients.add(client);
+    const initialized = await client.call("provider.init", {
+      target,
+      storageDir,
+      providerId: "reported",
+      pluginId: "reported-fixture",
+    });
+    return { client, initialized };
+  };
+  t.after(async () => {
+    await Promise.all([...clients].map((client) => client.stop()));
+    await rm(root, { recursive: true, force: true });
+  });
+  return { launch, storageDir };
+}
+
 function modelIds(result) {
   const models = result.models ?? result;
   assert.ok(Array.isArray(models), "models result contains an array");
@@ -1487,4 +1540,51 @@ test("resumes Pi OAuth select/text prompts and refreshes its private credential"
     JSON.parse(Buffer.concat(request.chunks).toString()).content[0].text,
     "renewed-access-blue-team",
   );
+});
+
+test("deduplicates plugin-reported auth.calls across host restarts", async (t) => {
+  const { launch, storageDir } = await reportedCallsFixture(t);
+  let { client, initialized } = await launch();
+  assert.ok(initialized.providers[0].capabilities.includes("calls"));
+  await client.call("provider.apiKey", {
+    provider: "reported",
+    account: "card-1",
+    method: 0,
+    key: "fixture-key",
+  });
+  const since = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const first = await client.call("provider.calls", {
+    provider: "reported",
+    account: "card-1",
+    since,
+  });
+  assert.equal(first.source, "plugin-reported");
+  assert.deepEqual(
+    first.calls.map((row) => row.rid),
+    ["vendor-1", "vendor-2"],
+  );
+  assert.equal(first.calls[0].cache_read, 1);
+
+  await client.stop();
+  ({ client, initialized } = await launch());
+  const afterRestart = await client.call("provider.calls", {
+    provider: "reported",
+    account: "card-1",
+    since,
+  });
+  assert.equal(afterRestart.calls.length, 2);
+  assert.deepEqual(
+    afterRestart.calls.map((row) => row.rid),
+    ["vendor-1", "vendor-2"],
+  );
+  const stored = JSON.parse(
+    await readFile(path.join(storageDir, "reported-calls.json"), "utf8"),
+  );
+  assert.equal(stored.records.length, 2);
+  if (process.platform !== "win32") {
+    assert.equal(
+      (await stat(path.join(storageDir, "reported-calls.json"))).mode & 0o777,
+      0o600,
+    );
+  }
 });

@@ -29,6 +29,7 @@ import {
   normalizeMagpieSignInEvent,
 } from "./magpie_gateway_contract.mjs";
 import { MagpieSignInAlertStore } from "./magpie_signin_alerts.mjs";
+import { MagpieReportedCallsStore } from "./magpie_reported_calls.mjs";
 
 const rawWrite = process.stdout.write.bind(process.stdout);
 const rawError = process.stderr.write.bind(process.stderr);
@@ -48,6 +49,8 @@ const MAX_PENDING_WRITES = 8 * 1024 * 1024;
 const MAX_CREDIT = 1024 * 1024;
 const CHUNK_BYTES = 32 * 1024;
 const MAX_CALLS = 64;
+const REPORTED_CALLS_OVERLAP_MS = 30 * 60 * 1000;
+const REPORTED_CALLS_SCAN_INTERVAL_MS = 10 * 60 * 1000;
 const scope = new AsyncLocalStorage();
 const requests = new Map();
 const uploads = new Map();
@@ -297,6 +300,7 @@ function removeAuth(provider, account) {
     throw error;
   }
   loaders.delete(key);
+  host.reportedCalls?.clearAccount(provider, account);
   void event("auth", provider, account);
 }
 
@@ -503,6 +507,9 @@ async function initialize(params, signal) {
       storageDir: params.storageDir,
       signInAlerts: new MagpieSignInAlertStore(
         path.join(params.storageDir, "signin-alerts.json"),
+      ),
+      reportedCalls: new MagpieReportedCallsStore(
+        path.join(params.storageDir, "reported-calls.json"),
       ),
       pluginId: text(params.pluginId, 64),
       accounts,
@@ -772,6 +779,7 @@ async function initialize(params, signal) {
         "The configured provider id is not exported by this plugin",
       );
     initialized = true;
+    startReportedCallsScan();
     return info();
   })();
   try {
@@ -2427,30 +2435,11 @@ async function checkin(params, signal) {
   };
 }
 
-async function calls(params, signal) {
-  const context = contextFor(params);
-  if (!authFor(context.provider, context.account))
-    throw new Error("Provider plugin account is not signed in");
-  await refresh(context, signal);
-  const hook = context.registration.auth.calls;
-  if (typeof hook !== "function")
-    throw new Error("Provider plugin has no calls hook");
-  const rawSince = Number(params.since);
-  const since = Number.isFinite(rawSince)
-    ? Math.max(0, Math.floor(rawSince))
-    : 0;
-  const result = await inAccount(context, signal, () =>
-    hook(
-      async () => authFor(context.provider, context.account),
-      providerData(context.provider),
-      { since, signal },
-    ),
-  );
-  const rawCalls = Array.isArray(result?.calls) ? result.calls : [];
+function normalizeOutsideCallRows(rawCalls) {
   const callText = (value, max) =>
     typeof value === "string" ? value.slice(0, max) : "";
   const normalized = [];
-  for (const item of rawCalls.slice(0, 2000)) {
+  for (const item of (Array.isArray(rawCalls) ? rawCalls : []).slice(0, 2000)) {
     if (!object(item)) continue;
     const rid = callText(item.rid, 200);
     const timestamp =
@@ -2477,7 +2466,114 @@ async function calls(params, signal) {
       session: callText(item.session, 500),
     });
   }
-  return { calls: normalized };
+  return normalized;
+}
+
+async function fetchAccountCalls(context, since, signal) {
+  const hook = context.registration.auth.calls;
+  if (typeof hook !== "function") return [];
+  assertActive(signal);
+  const result = await inAccount(context, signal, () =>
+    hook(
+      async () => authFor(context.provider, context.account),
+      providerData(context.provider),
+      { since, signal },
+    ),
+  );
+  return normalizeOutsideCallRows(result?.calls);
+}
+
+async function scanReportedCalls() {
+  if (!host || closing || !host.reportedCalls?.healthy) return 0;
+  let added = 0;
+  for (const [provider, registration] of host.providers) {
+    if (typeof registration.auth.calls !== "function") continue;
+    const accounts = Object.values(host.accounts).filter(
+      (entry) => entry.provider === provider,
+    );
+    for (const entry of accounts) {
+      if (!host || closing || !authFor(provider, entry.account)) return added;
+      const now = Date.now();
+      const since = host.reportedCalls.since(provider, entry.account, now);
+      const context = contextFor({ provider, account: entry.account });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5 * 60 * 1000);
+      timer.unref?.();
+      try {
+        const rows = await fetchAccountCalls(context, since, controller.signal);
+        added += host.reportedCalls.merge(
+          provider,
+          entry.account,
+          rows,
+          Date.now(),
+        );
+        host.reportedCalls.advance(
+          provider,
+          entry.account,
+          Math.max(since, Date.now() - REPORTED_CALLS_OVERLAP_MS),
+        );
+      } catch (error) {
+        await send({
+          event: "log",
+          level: "debug",
+          message: `Provider plugin call-history scan failed for ${provider}`,
+        }).catch(() => {});
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+  return added;
+}
+
+function startReportedCallsScan() {
+  if (!host?.reportedCalls?.healthy) return;
+  if (
+    ![...host.providers.values()].some(
+      (entry) => typeof entry.auth.calls === "function",
+    )
+  ) {
+    return;
+  }
+  const scan = () => {
+    void scanReportedCalls().finally(() => {
+      if (host && !closing) {
+        host.reportedCallsTimer = setTimeout(
+          scan,
+          REPORTED_CALLS_SCAN_INTERVAL_MS,
+        );
+        host.reportedCallsTimer.unref();
+      }
+    });
+  };
+  host.reportedCallsTimer = setTimeout(scan, 60 * 1000);
+  host.reportedCallsTimer.unref();
+}
+
+async function calls(params, signal) {
+  const context = contextFor(params);
+  if (!authFor(context.provider, context.account))
+    throw new Error("Provider plugin account is not signed in");
+  await refresh(context, signal);
+  if (typeof context.registration.auth.calls !== "function")
+    throw new Error("Provider plugin has no calls hook");
+  const rawSince = Number(params.since);
+  const since = Number.isFinite(rawSince)
+    ? Math.max(0, Math.floor(rawSince))
+    : 0;
+  const rows = await fetchAccountCalls(context, since, signal);
+  host.reportedCalls?.merge(context.provider, context.account, rows);
+  host.reportedCalls?.advance(
+    context.provider,
+    context.account,
+    Math.max(since, Date.now() - REPORTED_CALLS_OVERLAP_MS),
+  );
+  return {
+    source: "plugin-reported",
+    calls: host.reportedCalls?.healthy
+      ? host.reportedCalls.list(context.provider, context.account, since)
+      : rows,
+  };
 }
 
 function createUpload(id) {
@@ -2657,6 +2753,11 @@ async function fetchProvider(id, params, record) {
     );
     if (!response || typeof response.status !== "number" || !response.headers)
       throw new Error("Provider plugin fetch returned no Response");
+    host.reportedCalls?.markGatewayCall(
+      context.provider,
+      context.account,
+      Date.now(),
+    );
     record.body = response.body;
     const responseHeaders = {};
     let headerBytes = 0;
@@ -2877,6 +2978,7 @@ function handle(message) {
 
 function close() {
   closing = true;
+  if (host?.reportedCallsTimer) clearTimeout(host.reportedCallsTimer);
   for (const [id] of requests) abortRequest(id);
   for (const session of sessions.values()) session.controller.abort();
   sessions.clear();
