@@ -1283,7 +1283,7 @@ fn build_library_mcp_changes(
     for (id, projected) in projected_by_id {
         let projected_hash =
             sha256(&serde_json::to_vec(&projected).map_err(|error| error.to_string())?);
-        let current = after_root.get(id).cloned();
+        let current = after_root.get(&id).cloned();
         let current_hash = current
             .as_ref()
             .map(|value| serde_json::to_vec(value).map(|bytes| sha256(&bytes)))
@@ -1330,7 +1330,7 @@ fn build_library_mcp_changes(
         }
     }
     if !managed_entries.is_empty() {
-        ownership.owners.insert(owner, managed_entries);
+        ownership.owners.insert(owner.to_owned(), managed_entries);
     }
     let root_before = json_object_path_mut(&mut before, root_key)?.clone();
     let next_target_bytes = if root_before == after_root {
@@ -3623,7 +3623,7 @@ mod agent_library_projection_tests {
             .any(|warning| warning.contains("manual edit")));
 
         let state: MagpieAgentLibraryMcpOwnership =
-            serde_json::from_slice(&std::fs::read(sidecar).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert!(state.owners.contains_key(old_owner));
         let _ = std::fs::remove_file(sidecar);
     }
