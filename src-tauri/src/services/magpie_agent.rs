@@ -4588,7 +4588,9 @@ mod agent_library_projection_tests {
                 .unwrap();
         assert!(second.warnings.is_empty());
         assert_eq!(second.projected_skill_ids, selected);
-        assert!(second.changes.is_empty());
+        assert_eq!(second.changes.len(), 1);
+        assert!(second.changes[0].target_path == library_skills_sidecar_path(&target).unwrap());
+        apply_test_file_changes(&second.changes);
 
         let remove_first =
             build_library_skills_changes(&descriptor, &[], &[], "package-a#agent-a").unwrap();
@@ -4609,6 +4611,7 @@ mod agent_library_projection_tests {
             build_library_skills_changes(&descriptor, &[], &[], "package-b#agent-b").unwrap();
         assert!(remove_second.warnings.is_empty());
         assert!(remove_second.projected_skill_ids.is_empty());
+        assert_eq!(remove_second.changes.len(), 2);
         apply_test_file_changes(&remove_second.changes);
         assert!(!target.join(&directory).join("SKILL.md").exists());
         assert!(!library_skills_sidecar_path(&target).unwrap().exists());
