@@ -890,7 +890,6 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
             let mut rollback_errors = Vec::new();
             for restored_index in restored.into_iter().rev() {
                 let target = &targets[restored_index];
-                let current = read_config_bytes(target).unwrap_or_default();
                 if current_states[restored_index].is_empty()
                     && file_receipts[restored_index].created_target
                 {
