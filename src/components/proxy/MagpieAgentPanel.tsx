@@ -28,6 +28,9 @@ export function MagpieAgentPanel() {
   const [rollbackLibrarySkillIds, setRollbackLibrarySkillIds] = useState<
     string[] | null
   >(null);
+  const [rollbackStartupModel, setRollbackStartupModel] = useState<
+    string | null
+  >(null);
   const [notices, setNotices] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState("");
   const [gatewayUrl, setGatewayUrl] = useState("");
@@ -66,6 +69,7 @@ export function MagpieAgentPanel() {
         ) ?? found[0];
       setSelectedKey(next ? `${next.packageName}:${next.agent.id}` : "");
       setSelectedLibrarySkillIds(next?.librarySkillIds ?? []);
+      setModel(next?.startupModel ?? "");
     } catch (cause) {
       setError(String(cause));
       setPackages([]);
@@ -94,6 +98,7 @@ export function MagpieAgentPanel() {
         ) ?? found.agents[0];
       setSelectedKey(next ? `${next.packageName}:${next.agent.id}` : "");
       setSelectedLibrarySkillIds(next?.librarySkillIds ?? []);
+      setModel(next?.startupModel ?? "");
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -214,14 +219,24 @@ export function MagpieAgentPanel() {
     try {
       const input = buildInput();
       const previousSkillIds = selected?.librarySkillIds ?? [];
+      const previousStartupModel = selected?.startupModel ?? "";
+      const appliedStartupModel = selected?.agent.startup
+        ? input.model
+        : previousStartupModel;
       const next = await magpieAgentApi.apply(input, preview.planToken);
       setReceipt(next);
       setSelectedLibrarySkillIds(next.librarySkillIds);
+      setModel(input.model);
       setRollbackLibrarySkillIds(previousSkillIds);
+      setRollbackStartupModel(previousStartupModel);
       setPackages((current) =>
         current.map((item) =>
           `${item.packageName}:${item.agent.id}` === selectedKey
-            ? { ...item, librarySkillIds: next.librarySkillIds }
+            ? {
+                ...item,
+                librarySkillIds: next.librarySkillIds,
+                startupModel: appliedStartupModel,
+              }
             : item,
         ),
       );
@@ -241,15 +256,24 @@ export function MagpieAgentPanel() {
       await magpieAgentApi.rollback(receipt);
       const restoredSkillIds = rollbackLibrarySkillIds ?? [];
       setSelectedLibrarySkillIds(restoredSkillIds);
+      const restoredStartupModel = rollbackStartupModel ?? "";
+      setModel(restoredStartupModel);
       setPackages((current) =>
         current.map((item) =>
           `${item.packageName}:${item.agent.id}` === selectedKey
-            ? { ...item, librarySkillIds: restoredSkillIds }
+            ? {
+                ...item,
+                librarySkillIds: restoredSkillIds,
+                startupModel: item.agent.startup
+                  ? restoredStartupModel
+                  : item.startupModel,
+              }
             : item,
         ),
       );
       setReceipt(null);
       setRollbackLibrarySkillIds(null);
+      setRollbackStartupModel(null);
       setError(t("proxy.magpieAgent.rollbackDone"));
     } catch (cause) {
       setError(String(cause));
@@ -327,6 +351,8 @@ export function MagpieAgentPanel() {
             setSelectedKey(nextKey);
             setSelectedLibrarySkillIds(nextPackage?.librarySkillIds ?? []);
             setRollbackLibrarySkillIds(null);
+            setRollbackStartupModel(null);
+            setModel(nextPackage?.startupModel ?? "");
             setLaunchPlain("");
             setPreview(null);
             setReceipt(null);
@@ -390,11 +416,17 @@ export function MagpieAgentPanel() {
           value={model}
           onChange={(event) => setModel(event.target.value)}
           placeholder={
-            selected?.agent.model
-              ? t("proxy.magpieAgent.startupModelOptional", {
-                  field: selected.agent.model,
+            selected?.agent.startup?.model
+              ? t("proxy.magpieAgent.startupModelTarget", {
+                  path: selected.agent.startup.config,
+                  field: selected.agent.startup.model,
+                  defaultValue: "Startup model in {{path}} ({{field}})",
                 })
-              : t("proxy.magpieAgent.agentSelectsModel")
+              : selected?.agent.model
+                ? t("proxy.magpieAgent.startupModelOptional", {
+                    field: selected.agent.model,
+                  })
+                : t("proxy.magpieAgent.agentSelectsModel")
           }
           aria-label={t("proxy.magpieAgent.startupModel")}
         />
@@ -437,6 +469,42 @@ export function MagpieAgentPanel() {
         )}
       {selected?.agent.notice && (
         <p className="text-xs text-fg-2">{selected.agent.notice}</p>
+      )}
+      {selected?.agent.startup && (
+        <p className="break-all text-[11px] text-fg-3">
+          {t("proxy.magpieAgent.startupTarget", {
+            path: selected.agent.startup.config,
+            field: selected.agent.startup.model,
+            defaultValue:
+              "The selected model is also written to {{field}} in {{path}}",
+          })}
+        </p>
+      )}
+      {selected?.startupSelectionError && (
+        <p role="status" className="break-words text-xs text-warning">
+          {t("proxy.magpieAgent.startupUnavailable", {
+            error: selected.startupSelectionError,
+            defaultValue: "The startup model file could not be read: {{error}}",
+          })}
+        </p>
+      )}
+      {(selected?.agent.effort || selected?.agent.wsl) && (
+        <p role="status" className="text-xs text-warning">
+          {[
+            selected.agent.effort &&
+              t("proxy.magpieAgent.effortUnavailable", {
+                defaultValue:
+                  "This Agent declares effort control. Per-Agent effort selection is not available in CC Switch yet.",
+              }),
+            selected.agent.wsl &&
+              t("proxy.magpieAgent.wslUnavailable", {
+                defaultValue:
+                  "This Agent declares WSL integration. WSL-specific Agent wiring is not available in CC Switch yet.",
+              }),
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        </p>
       )}
       {selected?.agent.library?.instructions && (
         <p className="break-all text-[11px] text-fg-3">

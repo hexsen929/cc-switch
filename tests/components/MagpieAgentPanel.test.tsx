@@ -42,6 +42,9 @@ const agentPackage = {
     merge: [],
     base: "",
     launch: null,
+    effort: false,
+    wsl: false,
+    startup: null,
   },
   packageRoot: "/fixture-agent",
   descriptorPath: "/fixture-agent/fixture.agent.js",
@@ -49,6 +52,8 @@ const agentPackage = {
   providerPluginId: null,
   librarySkillIds: [],
   librarySelectionError: null,
+  startupModel: "",
+  startupSelectionError: null,
 };
 
 describe("MagpieAgentPanel Library Skills", () => {

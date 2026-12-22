@@ -84,6 +84,29 @@ pub struct MagpieAgentDescriptor {
     pub base: String,
     #[serde(default)]
     pub launch: Option<MagpieAgentLaunchDescriptor>,
+    /// Magpie's `effort` descriptor adds an effort selector for the
+    /// currently selected Magpie model.
+    #[serde(default)]
+    pub effort: bool,
+    /// Magpie's `wsl` descriptor opts into its WSL shell and workspace wiring.
+    #[serde(default)]
+    pub wsl: bool,
+    /// Magpie can store the model for new sessions in a second config file.
+    #[serde(default)]
+    pub startup: Option<MagpieAgentStartupDescriptor>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentStartupDescriptor {
+    #[serde(default)]
+    pub config: String,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub keys: BTreeMap<String, Value>,
 }
 
 /// Magpie Agent Library destinations. Instructions use a shared managed
@@ -139,6 +162,8 @@ pub struct MagpieAgentPackageInfo {
     pub library_skill_ids: Vec<String>,
     /// A damaged ownership record is shown to the user and pauses Skill projection.
     pub library_selection_error: Option<String>,
+    pub startup_model: String,
+    pub startup_selection_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -444,6 +469,8 @@ pub fn merge_discovered_packages(
                 existing.provider_plugin_id = package.provider_plugin_id.take();
                 existing.library_skill_ids = package.library_skill_ids;
                 existing.library_selection_error = package.library_selection_error;
+                existing.startup_model = package.startup_model;
+                existing.startup_selection_error = package.startup_selection_error;
             }
             continue;
         }
@@ -510,6 +537,12 @@ pub fn launch_plan(input: &MagpieAgentConnectInput) -> Result<MagpieAgentLaunchP
     )?;
     let selected_model = if !input.model.trim().is_empty() {
         format!("{}{}", descriptor.prefix, input.model.trim())
+    } else if let Some(startup) = descriptor.startup.as_ref() {
+        let startup_path = resolve_home_path_without_symlinks(
+            Path::new(&startup.config),
+            &crate::config::get_home_dir(),
+        )?;
+        read_startup_model(&startup_path, startup)?
     } else if !descriptor.model.trim().is_empty() {
         get_dotted(&applied_config, descriptor.model.trim())
             .and_then(Value::as_str)
@@ -591,6 +624,8 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     if after_bytes.len() > MAX_CONFIG_BYTES {
         return Err("Magpie Agent config would exceed 1 MiB".into());
     }
+    let (startup_change, startup_unsupported) =
+        build_library_startup_change(descriptor, &input.model)?;
     let library_instruction_change = build_library_instruction_change(descriptor)?;
     let owner = format!("{}#{}", agent.info.package_name, descriptor.id);
     let (library_mcp_changes, library_mcp_unsupported) =
@@ -639,6 +674,12 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     {
         return Err("Magpie Agent config and Library instructions cannot share one file".into());
     }
+    if startup_change
+        .as_ref()
+        .is_some_and(|startup| startup.target_path == target_path)
+    {
+        return Err("Magpie Agent startup and connection config cannot share one file".into());
+    }
     if library_mcp_changes
         .iter()
         .any(|library| library.target_path == target_path)
@@ -655,6 +696,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     let mut transaction_paths = BTreeSet::from([target_path.clone()]);
     for change in library_instruction_change
         .iter()
+        .chain(startup_change.iter())
         .chain(library_mcp_changes.iter())
         .chain(library_skill_plan.changes.iter())
     {
@@ -699,6 +741,9 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     let before_sha256 = sha256(&old_bytes);
     let after_sha256 = sha256(&after_bytes);
     let mut library_changes = Vec::new();
+    if let Some(change) = startup_change.as_ref() {
+        library_changes.push(change.clone());
+    }
     if let Some(change) = library_instruction_change.as_ref() {
         library_changes.push(change.clone());
     }
@@ -724,6 +769,14 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
             .map_err(|error| format!("Cannot fingerprint Magpie Agent plan: {error}"))?,
     );
     let mut changes = diff_values(&old_config, &next);
+    if let Some(startup) = &startup_change {
+        changes.push(MagpieAgentChange {
+            path: format!("startup.model ({})", startup.target_path.display()),
+            before: Some("Startup model file is previewed and backed up".into()),
+            after: Some("Selected Magpie model and declared startup keys".into()),
+            redacted: true,
+        });
+    }
     if let Some(library) = &library_instruction_change {
         changes.push(MagpieAgentChange {
             path: format!("library.instructions ({})", library.target_path.display()),
@@ -774,6 +827,15 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
     }
     let mut unsupported_library_destinations =
         unsupported_library_destinations(descriptor.library.as_ref());
+    unsupported_library_destinations.extend(startup_unsupported);
+    if descriptor.effort {
+        unsupported_library_destinations
+            .push("effort: per-Agent effort selection is not available in this adapter".into());
+    }
+    if descriptor.wsl {
+        unsupported_library_destinations
+            .push("wsl: WSL-specific Agent wiring is not available in this adapter".into());
+    }
     unsupported_library_destinations.extend(library_mcp_unsupported);
     unsupported_library_destinations.extend(library_skill_plan.warnings);
     let config_note = if existed {
@@ -785,7 +847,7 @@ fn build_plan(input: &MagpieAgentConnectInput) -> Result<AgentPlan, String> {
         config_note.to_owned()
     } else {
         format!(
-            "{config_note} Some MCP transports, fields, or Skill files are preserved as unsupported."
+            "{config_note} Some declared plugin fields or file entries are preserved as unsupported."
         )
     };
     let preview = MagpieAgentPreview {
@@ -854,6 +916,392 @@ fn build_library_instruction_change(
     let shared = crate::shared_instructions::magpie_agent_library_source(&target_path)
         .map_err(|error| format!("Could not read shared Library instructions: {error}"))?;
     project_library_instruction_change(target_path, old_bytes.clone(), existed, existing, &shared)
+}
+
+fn startup_config_format(path: &Path, declared: &str) -> Option<&'static str> {
+    let declared = declared.trim().to_ascii_lowercase();
+    match declared.as_str() {
+        "json" => Some("json"),
+        "jsonc" => Some("jsonc"),
+        "yaml" | "yml" => Some("yaml"),
+        "toml" => Some("toml"),
+        "env" => Some("env"),
+        "" => match path.extension().and_then(|extension| extension.to_str()) {
+            Some(extension) if extension.eq_ignore_ascii_case("json") => Some("json"),
+            Some(extension) if extension.eq_ignore_ascii_case("jsonc") => Some("jsonc"),
+            Some(extension)
+                if extension.eq_ignore_ascii_case("yaml")
+                    || extension.eq_ignore_ascii_case("yml") =>
+            {
+                Some("yaml")
+            }
+            Some(extension) if extension.eq_ignore_ascii_case("toml") => Some("toml"),
+            Some(extension) if extension.eq_ignore_ascii_case("env") => Some("env"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn json_value_to_toml_value(value: &Value) -> Result<toml_edit::Value, String> {
+    match value {
+        Value::Null => Err("TOML startup values cannot be null".into()),
+        Value::Bool(value) => Ok(toml_edit::Value::from(*value)),
+        Value::String(value) => Ok(toml_edit::Value::from(value.clone())),
+        Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(toml_edit::Value::from(value))
+            } else if let Some(value) = value.as_u64() {
+                i64::try_from(value)
+                    .map(toml_edit::Value::from)
+                    .map_err(|_| "TOML startup integer exceeds the supported range".to_owned())
+            } else if let Some(value) = value.as_f64() {
+                Ok(toml_edit::Value::from(value))
+            } else {
+                Err("TOML startup number is invalid".into())
+            }
+        }
+        Value::Array(values) => {
+            let mut output = toml_edit::Array::new();
+            for value in values {
+                output.push(json_value_to_toml_value(value)?);
+            }
+            Ok(toml_edit::Value::Array(output))
+        }
+        Value::Object(values) => {
+            let mut output = toml_edit::InlineTable::new();
+            for (key, value) in values {
+                output.insert(key, json_value_to_toml_value(value)?);
+            }
+            Ok(toml_edit::Value::InlineTable(output))
+        }
+    }
+}
+
+fn set_toml_dotted(
+    document: &mut toml_edit::DocumentMut,
+    path: &str,
+    value: &Value,
+) -> Result<(), String> {
+    if !valid_dotted_path(path) {
+        return Err("Magpie Agent startup key is not a valid TOML path".into());
+    }
+    fn descend(
+        table: &mut dyn toml_edit::TableLike,
+        parts: &[&str],
+        value: &Value,
+    ) -> Result<(), String> {
+        let Some((key, rest)) = parts.split_first() else {
+            return Err("Magpie Agent startup key is empty".into());
+        };
+        if rest.is_empty() {
+            table.insert(
+                key,
+                toml_edit::Item::Value(json_value_to_toml_value(value)?),
+            );
+            return Ok(());
+        }
+        if table.get(key).is_none_or(toml_edit::Item::is_none) {
+            table.insert(key, toml_edit::Item::Table(toml_edit::Table::new()));
+        }
+        let child = table
+            .get_mut(key)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| format!("Magpie Agent startup TOML path {key} is not a table"))?;
+        descend(child, rest, value)
+    }
+    descend(
+        document.as_table_mut(),
+        &path.split('.').collect::<Vec<_>>(),
+        value,
+    )
+}
+
+fn set_yaml_dotted(root: &mut serde_yaml::Value, path: &str, value: &Value) -> Result<(), String> {
+    if !valid_dotted_path(path) {
+        return Err("Magpie Agent startup key is not a valid YAML path".into());
+    }
+    let value = serde_yaml::to_value(value)
+        .map_err(|error| format!("Cannot encode Magpie Agent startup YAML value: {error}"))?;
+    let mut cursor = root;
+    let parts = path.split('.').collect::<Vec<_>>();
+    for (index, part) in parts.iter().enumerate() {
+        if !cursor.is_mapping() {
+            *cursor = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+        }
+        let mapping = cursor
+            .as_mapping_mut()
+            .ok_or_else(|| "Magpie Agent startup YAML path is not a mapping".to_owned())?;
+        let key = serde_yaml::Value::String((*part).to_owned());
+        if index + 1 == parts.len() {
+            mapping.insert(key, value);
+            return Ok(());
+        }
+        if !mapping.contains_key(&key) {
+            mapping.insert(
+                key.clone(),
+                serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+            );
+        }
+        cursor = mapping
+            .get_mut(&key)
+            .ok_or_else(|| "Magpie Agent startup YAML path is missing".to_owned())?;
+    }
+    Err("Magpie Agent startup YAML path is empty".into())
+}
+
+fn env_value(value: &Value) -> Result<String, String> {
+    let raw = match value {
+        Value::Null => return Err("Environment startup values cannot be null".into()),
+        Value::String(value) => value.clone(),
+        _ => serde_json::to_string(value)
+            .map_err(|error| format!("Cannot encode environment startup value: {error}"))?,
+    };
+    if raw.contains(['\r', '\n']) || raw.contains('\0') {
+        return Err("Environment startup values cannot contain line breaks or NUL".into());
+    }
+    if raw.contains([' ', '#', '"', '\'', '$']) {
+        if !raw.contains('\'') {
+            Ok(format!("'{raw}'"))
+        } else {
+            Ok(format!(
+                "\"{}\"",
+                raw.replace('\\', "\\\\").replace('"', "\\\"")
+            ))
+        }
+    } else {
+        Ok(raw)
+    }
+}
+
+fn startup_env_key(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 128
+        && path.bytes().enumerate().all(|(index, byte)| {
+            byte == b'_' || byte.is_ascii_alphanumeric() && (index > 0 || !byte.is_ascii_digit())
+        })
+}
+
+fn set_env_dotted(lines: &mut Vec<String>, path: &str, value: &Value) -> Result<(), String> {
+    if !startup_env_key(path) {
+        return Err("Magpie Agent startup environment key is invalid".into());
+    }
+    let value = env_value(value)?;
+    let matches = |line: &str| {
+        let line = line.trim_start();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, _)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim() == path
+    };
+    if let Some(index) = lines.iter().rposition(|line| matches(line)) {
+        let line = &lines[index];
+        let leading = line.len() - line.trim_start().len();
+        let prefix = &line[..leading];
+        let rest = line[leading..]
+            .strip_prefix("export ")
+            .unwrap_or(&line[leading..]);
+        let export = if rest != &line[leading..] {
+            "export "
+        } else {
+            ""
+        };
+        lines[index] = format!("{prefix}{export}{path}={value}");
+    } else {
+        lines.push(format!("{path}={value}"));
+    }
+    Ok(())
+}
+
+fn build_library_startup_change(
+    descriptor: &MagpieAgentDescriptor,
+    selected_model: &str,
+) -> Result<(Option<AgentFileChange>, Vec<String>), String> {
+    let Some(startup) = descriptor.startup.as_ref() else {
+        return Ok((None, Vec::new()));
+    };
+    if selected_model.trim().is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let target = resolve_home_path_without_symlinks(
+        Path::new(&startup.config),
+        &crate::config::get_home_dir(),
+    )?;
+    let Some(format) = startup_config_format(&target, &startup.format) else {
+        return Ok((
+            None,
+            vec![format!(
+                "startup config format is unsupported for {}",
+                target.display()
+            )],
+        ));
+    };
+    let raw = read_regular_file_bounded(
+        &target,
+        MAX_CONFIG_BYTES as u64,
+        "Magpie Agent startup config",
+    )?;
+    let existed = raw.is_some();
+    let old_bytes = raw.unwrap_or_default();
+    let mut values = BTreeMap::new();
+    values.insert(
+        startup.model.clone(),
+        Value::String(format!("{}{}", descriptor.prefix, selected_model.trim())),
+    );
+    for (path, value) in &startup.keys {
+        if path == &startup.model {
+            return Err("Magpie Agent startup.model duplicates one of startup.keys".into());
+        }
+        values.insert(path.clone(), value.clone());
+    }
+    let next_bytes = match format {
+        "json" | "jsonc" => {
+            let before = if old_bytes.is_empty() {
+                Value::Object(Map::new())
+            } else {
+                parse_config_bytes(&old_bytes, format == "jsonc")?
+            };
+            if !before.is_object() {
+                return Err("Magpie Agent startup config must contain an object".into());
+            }
+            let mut after = before.clone();
+            for (path, value) in &values {
+                set_dotted(&mut after, path, value.clone())?;
+            }
+            encode_config(&old_bytes, &before, &after, format == "jsonc")?
+        }
+        "toml" => {
+            let mut document = if old_bytes.is_empty() {
+                toml_edit::DocumentMut::new()
+            } else {
+                std::str::from_utf8(&old_bytes)
+                    .map_err(|_| "Magpie Agent startup TOML is not UTF-8".to_owned())?
+                    .parse::<toml_edit::DocumentMut>()
+                    .map_err(|error| format!("Magpie Agent startup TOML is invalid: {error}"))?
+            };
+            for (path, value) in &values {
+                set_toml_dotted(&mut document, path, value)?;
+            }
+            document.to_string().into_bytes()
+        }
+        "yaml" => {
+            let text = std::str::from_utf8(&old_bytes)
+                .map_err(|_| "Magpie Agent startup YAML is not UTF-8".to_owned())?;
+            let mut root = if text.trim().is_empty() {
+                serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+            } else {
+                serde_yaml::from_str::<serde_yaml::Value>(text)
+                    .map_err(|error| format!("Magpie Agent startup YAML is invalid: {error}"))?
+            };
+            if !root.is_mapping() {
+                return Err("Magpie Agent startup YAML must contain a mapping root".into());
+            }
+            let mut top_level = BTreeSet::new();
+            for (path, value) in &values {
+                top_level.insert(path.split('.').next().unwrap_or_default().to_owned());
+                set_yaml_dotted(&mut root, path, value)?;
+            }
+            let mut patched = text.to_owned();
+            for key in top_level {
+                let section = root
+                    .get(&serde_yaml::Value::String(key.clone()))
+                    .cloned()
+                    .ok_or_else(|| "Magpie Agent startup YAML section disappeared".to_owned())?;
+                patched = crate::hermes_config::replace_yaml_section(&patched, &key, &section)
+                    .map_err(|error| error.to_string())?;
+            }
+            patched.into_bytes()
+        }
+        "env" => {
+            let text = std::str::from_utf8(&old_bytes)
+                .map_err(|_| "Magpie Agent startup environment file is not UTF-8".to_owned())?;
+            let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
+            for (path, value) in &values {
+                set_env_dotted(&mut lines, path, value)?;
+            }
+            let mut result = lines.join("\n");
+            if !result.is_empty() && !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.into_bytes()
+        }
+        _ => return Err("Magpie Agent startup config format is unsupported".into()),
+    };
+    if next_bytes.len() as u64 > MAX_CONFIG_BYTES as u64 {
+        return Err("Magpie Agent startup config exceeds 1 MiB".into());
+    }
+    if next_bytes == old_bytes {
+        return Ok((None, Vec::new()));
+    }
+    Ok((
+        Some(AgentFileChange {
+            target_path: target,
+            old_bytes,
+            next_bytes,
+            existed,
+            next_exists: true,
+            max_bytes: MAX_CONFIG_BYTES as u64,
+        }),
+        Vec::new(),
+    ))
+}
+
+fn read_startup_model(
+    path: &Path,
+    startup: &MagpieAgentStartupDescriptor,
+) -> Result<String, String> {
+    let format = startup_config_format(path, &startup.format)
+        .ok_or_else(|| "Magpie Agent startup config format is unsupported".to_owned())?;
+    let bytes =
+        read_regular_file_bounded(path, MAX_CONFIG_BYTES as u64, "Magpie Agent startup config")?
+            .unwrap_or_default();
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    let value = match format {
+        "json" | "jsonc" => {
+            let config = parse_config_bytes(&bytes, format == "jsonc")?;
+            get_dotted(&config, &startup.model)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
+        "toml" => {
+            let document = std::str::from_utf8(&bytes)
+                .map_err(|_| "Magpie Agent startup TOML is not UTF-8".to_owned())?
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|error| format!("Magpie Agent startup TOML is invalid: {error}"))?;
+            let mut current = document.get(startup.model.split('.').next().unwrap_or_default());
+            for part in startup.model.split('.').skip(1) {
+                current = current.and_then(|item| item.get(part));
+            }
+            current.and_then(toml_edit::Item::as_str).map(str::to_owned)
+        }
+        "yaml" => {
+            let root = serde_yaml::from_slice::<serde_yaml::Value>(&bytes)
+                .map_err(|error| format!("Magpie Agent startup YAML is invalid: {error}"))?;
+            let mut current = &root;
+            for part in startup.model.split('.') {
+                current = &current[part];
+            }
+            current.as_str().map(str::to_owned)
+        }
+        "env" => {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "Magpie Agent startup environment file is not UTF-8".to_owned())?;
+            text.lines().rev().find_map(|line| {
+                let line = line
+                    .trim_start()
+                    .strip_prefix("export ")
+                    .unwrap_or(line.trim_start());
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == startup.model)
+                    .then(|| value.trim().trim_matches(['\'', '"']).to_owned())
+            })
+        }
+        _ => None,
+    };
+    Ok(value.unwrap_or_default())
 }
 
 fn project_library_instruction_change(
@@ -3220,6 +3668,24 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
             Ok(ids) => (ids, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+    let (startup_model, startup_selection_error) = match descriptor.startup.as_ref() {
+        Some(startup) => {
+            let result = resolve_home_path_without_symlinks(
+                Path::new(&startup.config),
+                &crate::config::get_home_dir(),
+            )
+            .and_then(|path| read_startup_model(&path, startup));
+            match result {
+                Ok(value) => (value, None),
+                Err(error) => (String::new(), Some(error)),
+            }
+        }
+        None => (String::new(), None),
+    };
+    let startup_model = startup_model
+        .strip_prefix(&descriptor.prefix)
+        .unwrap_or(&startup_model)
+        .to_owned();
     Ok(DiscoveredAgent {
         info: MagpieAgentPackageInfo {
             package_name,
@@ -3231,6 +3697,8 @@ fn read_agent_package(root: &Path, package_dir: &Path) -> Result<DiscoveredAgent
             provider_plugin_id: None,
             library_skill_ids,
             library_selection_error,
+            startup_model,
+            startup_selection_error,
         },
         source_sha256: sha256(source.as_bytes()),
         source,
@@ -3292,6 +3760,7 @@ fn validate_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
         }
     }
     validate_agent_library_descriptor(agent.library.as_ref())?;
+    validate_startup_descriptor(agent)?;
     validate_launch_descriptor(agent)?;
     Ok(())
 }
@@ -3349,6 +3818,61 @@ fn validate_agent_library_descriptor(
         if let Some(path) = nonempty(path) {
             resolve_home_path(Path::new(path), &home)?;
         }
+    }
+    Ok(())
+}
+
+fn validate_startup_descriptor(agent: &MagpieAgentDescriptor) -> Result<(), String> {
+    let Some(startup) = agent.startup.as_ref() else {
+        return Ok(());
+    };
+    if !agent.model.trim().is_empty() {
+        return Err("Magpie Agent cannot declare both agent.model and agent.startup".into());
+    }
+    if startup.config.trim().is_empty()
+        || startup.config.len() > 4096
+        || startup.config.chars().any(char::is_control)
+        || startup.model.trim().is_empty()
+        || !valid_dotted_path(&startup.model)
+        || startup.format.len() > 32
+        || startup.format.chars().any(char::is_control)
+        || startup.keys.len() > 128
+    {
+        return Err("Magpie Agent startup metadata is invalid".into());
+    }
+    let target = resolve_home_path_without_symlinks(
+        Path::new(&startup.config),
+        &crate::config::get_home_dir(),
+    )?;
+    if paths_overlap(
+        &target,
+        &resolve_home_path_without_symlinks(
+            Path::new(&agent.config),
+            &crate::config::get_home_dir(),
+        )?,
+    ) {
+        return Err("Magpie Agent startup and connection config cannot share a file".into());
+    }
+    let format = startup_config_format(&target, &startup.format)
+        .ok_or_else(|| "Magpie Agent startup format is unsupported".to_owned())?;
+    if startup.keys.keys().any(|key| {
+        if format == "env" {
+            !startup_env_key(key) || key == &startup.model
+        } else {
+            !valid_dotted_path(key) || key == &startup.model
+        }
+    }) {
+        return Err("Magpie Agent startup key paths are invalid or duplicated".into());
+    }
+    if format == "env" && !startup_env_key(&startup.model) {
+        return Err("Magpie Agent startup environment model key is invalid".into());
+    }
+    if serde_json::to_vec(&startup.keys)
+        .map_err(|error| format!("Cannot validate Magpie Agent startup keys: {error}"))?
+        .len()
+        > 64 * 1024
+    {
+        return Err("Magpie Agent startup keys exceed 64 KiB".into());
     }
     Ok(())
 }
@@ -3687,7 +4211,9 @@ fn connect_json(
         input_json["base"] = base_config.clone();
         input_json["agent"]["base"] = Value::String(base_path.to_string_lossy().into_owned());
     }
-    if !descriptor.model.trim().is_empty() && !input.model.trim().is_empty() {
+    if (!descriptor.model.trim().is_empty() || descriptor.startup.is_some())
+        && !input.model.trim().is_empty()
+    {
         let selected = input
             .models
             .iter()
@@ -4630,6 +5156,9 @@ mod jsonc_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         assert!(validate_descriptor(&descriptor).is_ok());
         assert_eq!(config_format(Path::new("settings.jsonc"), ""), "jsonc");
@@ -4682,6 +5211,9 @@ mod agent_launch_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         let json = connect_json(&input, &descriptor, Path::new("/tmp/agent.json"), None);
         assert_eq!(json["models"], serde_json::json!([]));
@@ -4808,8 +5340,90 @@ mod agent_launch_tests {
                 args: BTreeMap::from([("--settings; touch /tmp/bad".into(), "{config}".into())]),
                 plain: Vec::new(),
             }),
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         assert!(validate_descriptor(&descriptor).is_err());
+    }
+
+    #[test]
+    fn startup_model_file_and_agent_config_apply_and_rollback_in_one_transaction() {
+        let package_parent = tempfile::tempdir().unwrap();
+        let package = package_parent.path().join("startup-agent");
+        std::fs::create_dir(&package).unwrap();
+        let home = crate::config::get_home_dir();
+        let config_dir = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-startup-transaction-")
+            .tempdir_in(&home)
+            .unwrap();
+        let relative = config_dir.path().strip_prefix(&home).unwrap();
+        let agent_config = format!("~/{}", relative.join("models.json").display());
+        let startup_config = format!("~/{}", relative.join("settings.yaml").display());
+        let original_agent = br#"{"keep":true}"#.to_vec();
+        let original_startup =
+            b"defaultProvider: ollama\ndefaultModel: qwen3\ntheme: dark\n".to_vec();
+        let agent_path = config_dir.path().join("models.json");
+        let startup_path = config_dir.path().join("settings.yaml");
+        std::fs::write(&agent_path, &original_agent).unwrap();
+        std::fs::write(&startup_path, &original_startup).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"startup-agent","version":"1.0.0","magpie":{"agent":"./startup.agent.js"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("startup.agent.js"),
+            format!(
+                "export const agent = {{ id: 'startup-agent', name: 'Startup Agent', config: {agent_config:?}, format: 'json', startup: {{ config: {startup_config:?}, format: 'yaml', model: 'defaultModel', keys: {{ defaultProvider: 'magpie' }} }} }};\nexport function connect({{ model }}) {{ return {{ selectedModel: model.id }}; }}"
+            ),
+        )
+        .unwrap();
+        let input = MagpieAgentConnectInput {
+            agent_id: "startup-agent".into(),
+            package_name: "startup-agent".into(),
+            plugins_root: package_parent.path().to_string_lossy().into_owned(),
+            package_root: String::new(),
+            provider_plugin_id: String::new(),
+            gateway: MagpieGatewayInput {
+                url: "http://127.0.0.1:3425".into(),
+                v1: String::new(),
+                key: "test-key".into(),
+            },
+            model: "deepseek/pro".into(),
+            models: vec![MagpieModelInput {
+                id: "deepseek/pro".into(),
+                name: "DeepSeek Pro".into(),
+                properties: Map::new(),
+            }],
+            decision_models: Vec::new(),
+            launch_plain: String::new(),
+            library_mcp_servers: Vec::new(),
+            library_skill_ids: Vec::new(),
+            library_skills: Vec::new(),
+        };
+        let preview = preview(&input).unwrap();
+        assert!(preview
+            .changes
+            .iter()
+            .any(|change| change.path.starts_with("startup.model")));
+        let receipt = apply(&input, &preview.plan_token).unwrap();
+        let updated_agent: Value =
+            serde_json::from_slice(&std::fs::read(&agent_path).unwrap()).unwrap();
+        let updated_startup: serde_yaml::Value =
+            serde_yaml::from_slice(&std::fs::read(&startup_path).unwrap()).unwrap();
+        assert_eq!(updated_agent["selectedModel"], "deepseek/pro");
+        assert_eq!(
+            updated_startup["defaultModel"].as_str(),
+            Some("magpie/deepseek/pro")
+        );
+        assert_eq!(updated_startup["defaultProvider"].as_str(), Some("magpie"));
+        assert_eq!(updated_startup["theme"].as_str(), Some("dark"));
+        assert_eq!(receipt.files.len(), 2);
+
+        rollback(&receipt).unwrap();
+        assert_eq!(std::fs::read(&agent_path).unwrap(), original_agent);
+        assert_eq!(std::fs::read(&startup_path).unwrap(), original_startup);
     }
 
     #[test]
@@ -4830,6 +5444,9 @@ mod agent_launch_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         assert!(validate_descriptor(&descriptor).is_ok());
         assert!(agent_identifier_matches(&descriptor, "GEMINI"));
@@ -4921,6 +5538,114 @@ mod agent_library_projection_tests {
         assert!(unsupported_library_destinations(Some(&library)).is_empty());
     }
 
+    fn startup_descriptor(target: &Path, format: &str, model_path: &str) -> MagpieAgentDescriptor {
+        let startup_key = if format == "env" {
+            "DEFAULT_PROVIDER"
+        } else {
+            "defaultProvider"
+        };
+        MagpieAgentDescriptor {
+            id: "fixture-agent".into(),
+            name: "Fixture Agent".into(),
+            config: "~/.config/fixture/models.json".into(),
+            format: "json".into(),
+            model: String::new(),
+            prefix: "magpie/".into(),
+            bin: String::new(),
+            dir: String::new(),
+            ua: Vec::new(),
+            aliases: Vec::new(),
+            library: None,
+            notice: String::new(),
+            merge: Vec::new(),
+            base: String::new(),
+            launch: None,
+            effort: false,
+            wsl: false,
+            startup: Some(MagpieAgentStartupDescriptor {
+                config: target.to_string_lossy().into_owned(),
+                format: format.into(),
+                model: model_path.into(),
+                keys: BTreeMap::from([(startup_key.into(), Value::String("magpie".into()))]),
+            }),
+        }
+    }
+
+    #[test]
+    fn startup_model_projection_supports_jsonc_toml_yaml_and_env() {
+        let home = crate::config::get_home_dir().canonicalize().unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(".ccswitch-magpie-agent-startup-")
+            .tempdir_in(&home)
+            .unwrap();
+        let fixtures = [
+            (
+                "settings.jsonc",
+                "jsonc",
+                "defaultModel",
+                "{\n  // Preserve the user's startup comment.\n  \"defaultProvider\": \"ollama\",\n  \"defaultModel\": \"qwen3\",\n  \"theme\": \"dark\"\n}\n",
+            ),
+            (
+                "settings.toml",
+                "toml",
+                "defaultModel",
+                "# Keep this setting.\ndefaultProvider = \"ollama\"\ndefaultModel = \"qwen3\"\ntheme = \"dark\"\n",
+            ),
+            (
+                "settings.yaml",
+                "yaml",
+                "defaultModel",
+                "# Keep this setting.\ndefaultProvider: ollama\ndefaultModel: qwen3\ntheme: dark\n",
+            ),
+            (
+                ".env",
+                "env",
+                "DEFAULT_MODEL",
+                "# Keep this setting.\nDEFAULT_PROVIDER=ollama\nDEFAULT_MODEL=qwen3\nTHEME=dark\n",
+            ),
+        ];
+        for (filename, format, model_path, original) in fixtures {
+            let target = directory.path().join(filename);
+            std::fs::write(&target, original).unwrap();
+            let descriptor = startup_descriptor(&target, format, model_path);
+            let (change, warnings) =
+                build_library_startup_change(&descriptor, "deepseek/pro").unwrap();
+            assert!(warnings.is_empty());
+            let change = change.expect("startup model was changed");
+            let output = std::str::from_utf8(&change.next_bytes).unwrap();
+            match format {
+                "jsonc" => {
+                    assert!(output.contains("// Preserve the user's startup comment."));
+                    let parsed: Value = json5::from_str(output).unwrap();
+                    assert_eq!(parsed["defaultModel"], "magpie/deepseek/pro");
+                    assert_eq!(parsed["defaultProvider"], "magpie");
+                    assert_eq!(parsed["theme"], "dark");
+                }
+                "toml" => {
+                    let parsed = output.parse::<toml_edit::DocumentMut>().unwrap();
+                    assert_eq!(parsed["defaultModel"].as_str(), Some("magpie/deepseek/pro"));
+                    assert_eq!(parsed["defaultProvider"].as_str(), Some("magpie"));
+                    assert_eq!(parsed["theme"].as_str(), Some("dark"));
+                    assert!(output.contains("# Keep this setting."));
+                }
+                "yaml" => {
+                    let parsed = serde_yaml::from_str::<serde_yaml::Value>(output).unwrap();
+                    assert_eq!(parsed["defaultModel"].as_str(), Some("magpie/deepseek/pro"));
+                    assert_eq!(parsed["defaultProvider"].as_str(), Some("magpie"));
+                    assert_eq!(parsed["theme"].as_str(), Some("dark"));
+                    assert!(output.contains("# Keep this setting."));
+                }
+                "env" => {
+                    assert!(output.contains("DEFAULT_MODEL=magpie/deepseek/pro"));
+                    assert!(output.contains("DEFAULT_PROVIDER=magpie"));
+                    assert!(output.contains("THEME=dark"));
+                    assert!(output.contains("# Keep this setting."));
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
     fn apply_test_file_changes(changes: &[AgentFileChange]) -> Vec<MagpieAgentFileReceipt> {
         publish_file_changes(changes, |change| {
             if change.next_exists {
@@ -4971,6 +5696,9 @@ mod agent_library_projection_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         }
     }
 
@@ -5317,6 +6045,9 @@ mod agent_library_projection_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         }
     }
 
@@ -5552,6 +6283,9 @@ mod agent_library_projection_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         let servers = vec![
             MagpieAgentLibraryMcpServerInput {
@@ -5617,6 +6351,9 @@ mod agent_library_projection_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         let servers = vec![MagpieAgentLibraryMcpServerInput {
             id: "mcp-for-opencode".into(),
@@ -5670,6 +6407,9 @@ mod agent_library_projection_tests {
             merge: Vec::new(),
             base: String::new(),
             launch: None,
+            effort: false,
+            wsl: false,
+            startup: None,
         };
         let old_owner = "package-a#agent-id";
         let added = vec![MagpieAgentLibraryMcpServerInput {

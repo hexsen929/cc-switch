@@ -26,6 +26,14 @@ export interface MagpieAgentDescriptor {
     args: Record<string, string>;
     plain: string[];
   } | null;
+  effort: boolean;
+  wsl: boolean;
+  startup?: {
+    config: string;
+    format: string;
+    model: string;
+    keys: Record<string, unknown>;
+  } | null;
 }
 
 export interface MagpieAgentPackage {
@@ -38,6 +46,8 @@ export interface MagpieAgentPackage {
   providerPluginId: string | null;
   librarySkillIds: string[];
   librarySelectionError: string | null;
+  startupModel: string;
+  startupSelectionError: string | null;
 }
 
 export interface MagpieAgentDiscoveryResult {
