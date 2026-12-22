@@ -667,7 +667,7 @@ fn build_library_instruction_change(
         .map_err(|_| "Magpie Agent Library instructions are not UTF-8".to_owned())?;
     let shared = crate::shared_instructions::magpie_agent_library_source(&target_path)
         .map_err(|error| format!("Could not read shared Library instructions: {error}"))?;
-    project_library_instruction_change(target_path, old_bytes, existed, existing, &shared)
+    project_library_instruction_change(target_path, old_bytes.clone(), existed, existing, &shared)
 }
 
 fn project_library_instruction_change(
@@ -804,7 +804,7 @@ pub fn apply(
         backup_path: primary.backup_path.clone(),
         applied_sha256: primary.applied_sha256.clone(),
         created_target: primary.created_target,
-        files: file_receipts,
+        files: file_receipts.clone(),
     };
     let receipts =
         ROLLBACK_RECEIPTS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
@@ -884,7 +884,7 @@ pub fn rollback(receipt: &MagpieAgentApplyReceipt) -> Result<(), String> {
         targets.push(target);
         current_states.push(current);
     }
-    let mut restored = Vec::new();
+    let mut restored = Vec::<usize>::new();
     for index in (0..file_receipts.len()).rev() {
         if let Err(error) = restore_file(&file_receipts[index], &targets[index], &home) {
             let mut rollback_errors = Vec::new();
