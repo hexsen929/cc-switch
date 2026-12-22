@@ -2600,7 +2600,7 @@ mod agent_library_projection_tests {
         #[cfg(windows)]
         {
             let path = path.to_string_lossy();
-            return PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path));
+            PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
         }
         #[cfg(not(windows))]
         {
