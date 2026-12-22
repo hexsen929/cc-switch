@@ -17,10 +17,10 @@
     },
     {
       "type": "new",
-      "zh": "预设更新；Magpie Provider 选项分账号卡保存",
-      "zh-TW": "預設更新；Magpie Provider 選項依帳號卡保存",
-      "en": "Presets move to GLM-5.4, Step 5 and Qwen4 Max; compatible Magpie Provider options save per card",
-      "ja": "プリセット更新。Magpie Provider の設定はカードごとに保存"
+      "zh": "Provider/Tools/Hooks/Agent/Page 已适配",
+      "zh-TW": "Provider/Tools/Hooks/Agent/Page 已適配",
+      "en": "Presets update; Magpie Provider, tools, hooks, Agents, Pages and privacy extensions are adapted",
+      "ja": "Provider/Tools/Hooks/Agent/Page に対応"
     },
     {
       "type": "fix",

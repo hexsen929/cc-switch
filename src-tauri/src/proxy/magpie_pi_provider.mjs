@@ -9,6 +9,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -132,26 +133,70 @@ function providerList(registrations) {
     );
 }
 
+function piProviderModels(config) {
+  const models = Array.isArray(config?.models)
+    ? config.models
+    : typeof config?.getModels === "function"
+      ? config.getModels()
+      : [];
+  if (!Array.isArray(models))
+    throw new Error("Pi Provider returned an invalid model catalog");
+  return models.filter((model) => !model?.type || model.type === "chat");
+}
+
+function piProviderOAuth(config) {
+  return config?.oauth ?? config?.auth?.oauth;
+}
+
+function piProviderStream(config) {
+  return typeof config?.streamSimple === "function"
+    ? config.streamSimple
+    : typeof config?.stream === "function"
+      ? config.stream
+      : undefined;
+}
+
+function piCredential(stored) {
+  if (!stored || typeof stored !== "object") return undefined;
+  if (stored.type === "oauth") return { ...stored, type: "oauth" };
+  if (stored.type === "api" && typeof stored.key === "string")
+    return {
+      type: "api_key",
+      key: stored.key,
+      ...(stored.metadata?.env ? { env: stored.metadata.env } : {}),
+    };
+  return undefined;
+}
+
+const piAuthContext = {
+  async env(name) {
+    return text(process.env[name]) || undefined;
+  },
+  async fileExists(file) {
+    try {
+      const resolved = file.startsWith("~")
+        ? path.join(os.homedir(), file.slice(1))
+        : file;
+      await fs.promises.access(resolved);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
+
 export function validatePiProviderRegistration(id, config) {
   if (!id || !config || typeof config !== "object")
     throw new Error("Pi provider registration is invalid");
-  if (typeof config.streamSimple !== "function")
-    throw new Error(
-      `Pi Provider ${id} does not export streamSimple; native Pi provider transport is not supported yet`,
-    );
-  const staticModels = Array.isArray(config.models)
-    ? config.models.filter((model) => !model?.type || model.type === "chat")
-    : [];
+  if (!piProviderStream(config))
+    throw new Error(`Pi Provider ${id} does not export streamSimple or stream`);
+  const staticModels = piProviderModels(config);
   if (!staticModels.length && typeof config.refreshModels !== "function")
     throw new Error(
-      `Pi Provider ${id} must register models or provide refreshModels; models added by session_start are not supported yet`,
+      `Pi Provider ${id} must register models or provide refreshModels`,
     );
-  if (
-    config.oauth !== undefined &&
-    (!config.oauth ||
-      typeof config.oauth !== "object" ||
-      typeof config.oauth.login !== "function")
-  )
+  const oauth = piProviderOAuth(config);
+  if (oauth !== undefined && (!oauth || typeof oauth.login !== "function"))
     throw new Error(`Pi Provider ${id} has an invalid OAuth login hook`);
   if (
     staticModels.some(
@@ -393,7 +438,12 @@ export async function refreshPiProviderModels({
     return true;
   };
   const refreshed = await config.refreshModels({
-    credential: apiKey ? { type: "api_key", key: apiKey } : undefined,
+    credential:
+      currentAuth?.type === "oauth"
+        ? { ...currentAuth, type: "oauth" }
+        : apiKey
+          ? { ...currentAuth, type: "api_key", key: apiKey }
+          : undefined,
     stored: {
       models: current.map((model) => ({
         ...model,
@@ -417,6 +467,16 @@ export async function refreshPiProviderModels({
   if (Array.isArray(refreshed)) {
     nextModels = checkedPiModels(providerId, refreshed);
     published = true;
+  }
+  if (!published && typeof config.getModels === "function") {
+    const currentProviderModels = checkedPiModels(
+      providerId,
+      piProviderModels(config),
+    );
+    if (JSON.stringify(currentProviderModels) !== JSON.stringify(current)) {
+      nextModels = currentProviderModels;
+      published = true;
+    }
   }
   if (published) setModels(nextModels);
   return published ? nextModels : current;
@@ -651,7 +711,7 @@ function reasoningLevel(body, model) {
 
 function normalizePiModel(providerId, provider, model, apiKey) {
   const id = text(model?.id);
-  const apiId = text(provider?.api, "anthropic-messages");
+  const apiId = text(model?.api, text(provider?.api, "anthropic-messages"));
   return {
     ...model,
     id,
@@ -660,7 +720,7 @@ function normalizePiModel(providerId, provider, model, apiKey) {
     apiKey,
     api: {
       id: apiId,
-      url: text(provider?.baseUrl ?? provider?.baseURL),
+      url: text(model?.baseUrl ?? provider?.baseUrl ?? provider?.baseURL),
       npm: "@ai-sdk/anthropic",
     },
     status: "active",
@@ -924,13 +984,13 @@ function streamFrame(event, state) {
 }
 
 export async function responseFromPi(
-  streamSimple,
+  streamProvider,
   model,
   body,
   signal,
   providerOptions = {},
 ) {
-  const stream = await streamSimple(model, piContext(body, model), {
+  const stream = await streamProvider(model, piContext(body, model), {
     signal,
     maxTokens:
       Number(body.max_tokens) > 0 ? Number(body.max_tokens) : undefined,
@@ -1026,19 +1086,231 @@ export async function responseFromPi(
   });
 }
 
-function extensionAPI(registrations) {
+function extensionAPI(registrations, root, accountBridge) {
+  const sessionStartHandlers = [];
+  let sessionIdentity;
+  const register = (id, config) => {
+    if (
+      typeof id !== "string" ||
+      !id.trim() ||
+      !config ||
+      typeof config !== "object"
+    )
+      throw new Error("Pi Provider registration is invalid");
+    const existing = registrations.findIndex((entry) => entry.id === id);
+    const entry = { id, config };
+    if (existing >= 0) registrations.splice(existing, 1, entry);
+    else registrations.push(entry);
+  };
+  const registerProvider = (idOrProvider, config) => {
+    if (typeof idOrProvider === "string") register(idOrProvider, config);
+    else if (idOrProvider && typeof idOrProvider === "object")
+      register(idOrProvider.id, idOrProvider);
+  };
+  const unregisterProvider = (id) => {
+    for (let index = registrations.length - 1; index >= 0; index -= 1)
+      if (registrations[index].id === id) registrations.splice(index, 1);
+  };
+  const modelRegistry = {
+    registerProvider,
+    unregisterProvider,
+    getProvider(id) {
+      return registrations.find((entry) => entry.id === id)?.config;
+    },
+    getAll() {
+      return registrations.flatMap(({ id, config }) =>
+        piProviderModels(config).map((model) => ({
+          ...model,
+          provider: model.provider ?? id,
+        })),
+      );
+    },
+    getAvailable() {
+      return this.getAll();
+    },
+    find(provider, modelId) {
+      return this.getAll().find(
+        (model) => model.provider === provider && model.id === modelId,
+      );
+    },
+    async getProviderAuth(provider) {
+      const entry = registrations.find(
+        (candidate) => candidate.id === provider,
+      );
+      if (!entry) return undefined;
+      const stored = accountBridge.read(
+        provider,
+        sessionIdentity?.provider === provider
+          ? sessionIdentity.account
+          : accountBridge.account?.(provider),
+      );
+      const credential = piCredential(stored);
+      const oauth = piProviderOAuth(entry.config);
+      if (stored?.type === "oauth" && typeof oauth?.toAuth === "function")
+        return {
+          auth: await oauth.toAuth(credential),
+          source: "OAuth",
+        };
+      if (stored?.type === "oauth" && typeof oauth?.getApiKey === "function")
+        return {
+          auth: { apiKey: await oauth.getApiKey(credential) },
+          source: "OAuth",
+        };
+      if (stored?.type === "oauth")
+        return { auth: { apiKey: stored.access }, source: "OAuth" };
+      const apiKey = entry.config.auth?.apiKey;
+      if (typeof apiKey?.resolve === "function") {
+        const result = await apiKey.resolve({
+          ctx: piAuthContext,
+          credential,
+          signal: sessionIdentity?.signal ?? new AbortController().signal,
+        });
+        return result;
+      }
+      const key = stored?.key ?? resolvePiConfiguredApiKey(entry.config.apiKey);
+      return key
+        ? { auth: { apiKey: key }, source: stored ? "API key" : "configured" }
+        : undefined;
+    },
+    async getApiKeyForProvider(provider) {
+      return (await this.getProviderAuth(provider))?.auth?.apiKey;
+    },
+    async hasConfiguredAuth(provider) {
+      return !!(await this.getProviderAuth(provider));
+    },
+    async getApiKeyAndHeaders(model) {
+      const resolved = await this.getProviderAuth(model.provider);
+      return resolved
+        ? {
+            ok: true,
+            apiKey: resolved.auth?.apiKey,
+            headers: resolved.auth?.headers,
+            baseUrl: resolved.auth?.baseUrl,
+          }
+        : { ok: false, error: `No API key found for "${model.provider}"` };
+    },
+    isUsingOAuth(provider) {
+      return (
+        accountBridge.read(
+          provider,
+          sessionIdentity?.provider === provider
+            ? sessionIdentity.account
+            : accountBridge.account?.(provider),
+        )?.type === "oauth"
+      );
+    },
+    getProviderAuthStatus(provider) {
+      const stored = accountBridge.read(
+        provider,
+        sessionIdentity?.provider === provider
+          ? sessionIdentity.account
+          : accountBridge.account?.(provider),
+      );
+      return stored
+        ? { configured: true, type: stored.type }
+        : { configured: false };
+    },
+    async streamSimple(model, context, options) {
+      const entry = registrations.find(
+        (candidate) => candidate.id === model.provider,
+      );
+      const stream = piProviderStream(entry?.config);
+      if (!stream)
+        throw new Error(`Pi Provider ${model.provider} has no stream function`);
+      const resolved = await this.getProviderAuth(model.provider);
+      return stream(model, context, {
+        ...options,
+        apiKey: resolved?.auth?.apiKey,
+        baseUrl:
+          resolved?.auth?.baseUrl ??
+          entry.config.baseUrl ??
+          entry.config.baseURL,
+        headers: {
+          ...(entry.config.headers ?? {}),
+          ...(resolved?.auth?.headers ?? {}),
+        },
+      });
+    },
+  };
+  const context = {
+    ui: {
+      async select() {
+        return undefined;
+      },
+      async input() {
+        return undefined;
+      },
+      async confirm() {
+        return false;
+      },
+      notify(message) {
+        accountBridge.log?.(text(message, 1024));
+      },
+    },
+    mode: "rpc",
+    hasUI: false,
+    cwd: root,
+    sessionManager: {
+      getSessionFile: () => undefined,
+      getEntries: () => [],
+      getLeafId: () => undefined,
+      getBranch: () => [],
+      getHeader: () => undefined,
+    },
+    modelRegistry,
+    model: undefined,
+    scopedModels: [],
+    isIdle: () => true,
+    isProjectTrusted: () => false,
+    signal: undefined,
+    abort() {},
+    hasPendingMessages: () => false,
+    shutdown() {},
+    getContextUsage: () => undefined,
+  };
   return {
-    registerProvider(id, config) {
-      registrations.push({ id, config });
+    api: {
+      registerProvider,
+      registerNativeProvider(provider) {
+        if (provider?.id) register(provider.id, provider);
+      },
+      unregisterProvider,
+      on(event, handler) {
+        if (event !== "session_start" || typeof handler !== "function")
+          return () => {};
+        sessionStartHandlers.push(handler);
+        return () => {
+          const index = sessionStartHandlers.indexOf(handler);
+          if (index >= 0) sessionStartHandlers.splice(index, 1);
+        };
+      },
+      registerCommand() {},
+      registerTool() {},
+      registerShortcut() {},
     },
-    registerNativeProvider(provider) {
-      if (provider?.id)
-        registrations.push({ id: provider.id, config: provider });
+    async startSession(reason = "startup", provider, account) {
+      const signal = AbortSignal.timeout(20_000);
+      sessionIdentity = { provider, account, signal };
+      context.signal = signal;
+      const event = {
+        type: "session_start",
+        reason: ["startup", "reload", "new", "resume", "fork"].includes(reason)
+          ? reason
+          : "new",
+      };
+      for (const handler of [...sessionStartHandlers]) {
+        if (signal.aborted) break;
+        try {
+          await handler(event, context);
+        } catch (error) {
+          accountBridge.log?.(
+            `Pi session_start handler failed: ${text(error?.message ?? error, 512)}`,
+          );
+        }
+      }
+      sessionIdentity = undefined;
+      context.signal = undefined;
     },
-    on() {},
-    registerCommand() {},
-    registerTool() {},
-    registerShortcut() {},
   };
 }
 
@@ -1050,7 +1322,7 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
   const manifest = packageJSON(root);
   if (!isPiManifest(manifest)) return [];
   const registrations = [];
-  const api = extensionAPI(registrations);
+  const extension = extensionAPI(registrations, root, accountBridge);
   for (const source of extensionSources(root, manifest).flatMap((entry) =>
     filesIn(entry, root),
   )) {
@@ -1058,178 +1330,229 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
       throw new Error(
         "This Pi package uses TypeScript extensions and requires the Bun runtime",
       );
-    const module = await import(pathToFileURL(source).href);
+    const module = await import(/* @vite-ignore */ pathToFileURL(source).href);
     const entry = module.default ?? module;
-    if (typeof entry === "function") await entry(api);
+    if (typeof entry === "function") await entry(extension.api);
   }
-  const providers = providerList(registrations);
-  if (!providers.length)
+  await extension.startSession("startup");
+  for (const account of accountBridge.accounts?.() ?? []) {
+    if (account?.provider && account?.account)
+      await extension.startSession(
+        "startup",
+        account.provider,
+        account.account,
+      );
+  }
+  const initialProviders = providerList(registrations);
+  if (!initialProviders.length)
     throw new Error(
-      "Pi package did not statically register a Provider; dynamic providers and Pi ModelRuntime are not supported yet",
+      "Pi package did not register a Provider during load or session_start",
     );
-  return providers.map(({ id, config }) => {
-    const initialModels = validatePiProviderRegistration(id, config);
-    const oauth = config.oauth;
-    const methods = [
-      ...(oauth
-        ? [
-            {
-              type: "oauth",
-              label:
-                text(oauth.name, 200) ||
-                `${text(config.name, 160) || id} OAuth`,
-            },
-          ]
-        : []),
-      ...(!oauth || config.apiKey ? [{ type: "api", label: "API key" }] : []),
-    ];
-    const accountModels = new Map();
-    const modelsFor = (account) =>
-      accountModels.get(accountKey(account)) ?? initialModels;
-    const refreshModels = (getAuth, options = {}) => {
-      const key = accountKey(options.account);
-      return refreshPiProviderModels({
-        providerId: id,
-        config,
-        getAuth,
-        options,
-        getModels: () => modelsFor(key),
-        setModels: (value) => {
-          accountModels.set(key, value);
-        },
-      });
-    };
-    const auth = {
-      provider: id,
-      methods,
-      keepAlive: typeof oauth?.refreshToken === "function",
-      async authorize(_inputs, { signal } = {}) {
-        if (typeof oauth?.login !== "function")
-          throw new Error(`Pi Provider ${id} has no OAuth login hook`);
-        const run = startPiOAuthLogin(oauth, signal);
-        while (!run.url && !run.prompt && !run.done)
-          await new Promise((resolve) => run.waiters.push(resolve));
-        if (run.done && run.result?.type === "failed")
-          throw new Error(run.result.error);
-        const url = run.url;
-        if (url) run.authReported = true;
-        const method =
-          run.prompt ||
-          (run.url && run.methodHint !== "auto" && !loopbackRedirect(run.url))
-            ? "code"
-            : "auto";
-        return {
-          url,
-          instructions: run.instructions,
-          method,
-          opened: false,
-          ...(run.prompt ? { prompt: run.prompt } : {}),
-          callback: (answer, options = {}) => {
-            if (options.signal?.aborted)
-              throw options.signal.reason ?? new Error("Pi sign-in cancelled");
-            return resumePiOAuthLogin(run, answer);
-          },
-        };
-      },
-      async refresh(stored) {
-        if (
-          stored?.type !== "oauth" ||
-          typeof oauth?.refreshToken !== "function"
-        )
-          return undefined;
-        const refreshed = await oauth.refreshToken({
-          ...stored,
-          type: "oauth",
-        });
-        if (!refreshed || typeof refreshed !== "object")
-          throw new Error(
-            `Pi Provider ${id} returned an invalid OAuth refresh result`,
-          );
-        return { ...refreshed, type: "oauth" };
-      },
-      async loader() {
-        const stored = accountBridge.read(id);
-        let key;
-        if (stored?.type === "oauth") {
-          key =
-            typeof oauth?.getApiKey === "function"
-              ? await oauth.getApiKey({ ...stored, type: "oauth" })
-              : stored.access;
-        } else {
-          key = stored?.key ?? resolvePiConfiguredApiKey(config.apiKey);
-        }
-        if (key !== undefined && typeof key !== "string")
-          throw new Error(`Pi Provider ${id} returned an invalid API key`);
-        const baseUrl = text(config.baseUrl ?? config.baseURL);
-        return {
-          apiKey: key,
-          baseURL: "http://cc-switch-pi.invalid/v1",
-          fetch: (_url, init) => {
-            const body = JSON.parse(init.body);
-            const account = accountBridge.account?.(id) ?? id;
-            const sourceModel = modelsFor(account).find(
-              (entry) => entry.id === body.model,
-            ) ?? {
-              id: body.model,
-              provider: id,
-            };
-            if (typeof config.streamSimple !== "function")
-              throw new Error(`Pi Provider ${id} has no streamSimple function`);
-            const piModel = {
-              ...sourceModel,
-              id: text(sourceModel.id, body.model),
-              provider: id,
-              api: text(
-                sourceModel.api,
-                text(config.api, "anthropic-messages"),
-              ),
-              ...(text(sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL)
-                ? {
-                    baseUrl: text(
-                      sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL,
-                    ),
-                  }
-                : {}),
-            };
-            return responseFromPi(
-              config.streamSimple,
-              piModel,
-              body,
-              init.signal,
+  const makeProviderHooks = (entries = providerList(registrations)) =>
+    entries.map(({ id, config }) => {
+      const initialModels = validatePiProviderRegistration(id, config);
+      const oauth = piProviderOAuth(config);
+      const apiKeyAuth = config.auth?.apiKey;
+      const methods = [
+        ...(oauth
+          ? [
               {
-                apiKey: key,
-                baseUrl,
-                headers: {
-                  ...(config.headers ?? {}),
-                  ...(sourceModel.headers ?? {}),
-                },
-                fetch: config.fetch,
+                type: "oauth",
+                label:
+                  text(oauth.name, 200) ||
+                  `${text(config.name, 160) || id} OAuth`,
               },
-            );
+            ]
+          : []),
+        ...(apiKeyAuth || config.apiKey !== undefined || !oauth
+          ? [{ type: "api", label: text(apiKeyAuth?.name, 200) || "API key" }]
+          : []),
+      ];
+      const accountModels = new Map();
+      const modelsFor = (account) =>
+        accountModels.get(accountKey(account)) ?? initialModels;
+      const refreshModels = (getAuth, options = {}) => {
+        const key = accountKey(options.account);
+        return refreshPiProviderModels({
+          providerId: id,
+          config,
+          getAuth,
+          options,
+          getModels: () => modelsFor(key),
+          setModels: (value) => {
+            accountModels.set(key, value);
           },
-        };
-      },
-      async models(getAuth, _providerData, options = {}) {
-        return refreshModels(getAuth, options);
-      },
-    };
-    return {
-      config(c) {
-        c.provider ??= {};
-        c.provider[id] ??= {};
-        c.provider[id].name ??= config.name ?? id;
-        c.provider[id].models ??= initialModels.map((model) =>
-          normalizePiModel(id, config, model),
-        );
-        if (config.baseUrl || config.baseURL)
-          c.provider[id].baseURL ??= config.baseUrl ?? config.baseURL;
-      },
-      auth,
-      provider: {
-        id,
-        models: async (_providerData, options = {}) =>
-          refreshModels(async () => options.auth, options),
-      },
-    };
+        });
+      };
+      const auth = {
+        provider: id,
+        methods,
+        keepAlive:
+          typeof oauth?.refreshToken === "function" ||
+          typeof oauth?.refresh === "function",
+        async authorize(_inputs, { signal } = {}) {
+          if (typeof oauth?.login !== "function")
+            throw new Error(`Pi Provider ${id} has no OAuth login hook`);
+          const run = startPiOAuthLogin(oauth, signal);
+          while (!run.url && !run.prompt && !run.done)
+            await new Promise((resolve) => run.waiters.push(resolve));
+          if (run.done && run.result?.type === "failed")
+            throw new Error(run.result.error);
+          const url = run.url;
+          if (url) run.authReported = true;
+          const method =
+            run.prompt ||
+            (run.url && run.methodHint !== "auto" && !loopbackRedirect(run.url))
+              ? "code"
+              : "auto";
+          return {
+            url,
+            instructions: run.instructions,
+            method,
+            opened: false,
+            ...(run.prompt ? { prompt: run.prompt } : {}),
+            callback: (answer, options = {}) => {
+              if (options.signal?.aborted)
+                throw (
+                  options.signal.reason ?? new Error("Pi sign-in cancelled")
+                );
+              return resumePiOAuthLogin(run, answer);
+            },
+          };
+        },
+        async refresh(stored, _providerData, { signal } = {}) {
+          if (stored?.type !== "oauth") return undefined;
+          const credential = piCredential(stored);
+          const refreshed =
+            typeof oauth?.refreshToken === "function"
+              ? await oauth.refreshToken(credential, signal)
+              : typeof oauth?.refresh === "function"
+                ? await oauth.refresh(credential, signal)
+                : undefined;
+          if (refreshed === undefined) return undefined;
+          if (!refreshed || typeof refreshed !== "object")
+            throw new Error(
+              `Pi Provider ${id} returned an invalid OAuth refresh result`,
+            );
+          return { ...refreshed, type: "oauth" };
+        },
+        async loader(getAuth, _providerData, { signal } = {}) {
+          const stored = (await getAuth?.()) ?? accountBridge.read(id);
+          const credential = piCredential(stored);
+          let resolvedAuth = {};
+          if (stored?.type === "oauth") {
+            if (typeof oauth?.toAuth === "function") {
+              resolvedAuth = (await oauth.toAuth(credential)) ?? {};
+            } else if (typeof oauth?.getApiKey === "function") {
+              resolvedAuth = {
+                apiKey: await oauth.getApiKey(credential),
+              };
+            } else {
+              resolvedAuth = { apiKey: stored.access };
+            }
+          } else if (typeof apiKeyAuth?.resolve === "function") {
+            const resolved = await apiKeyAuth.resolve({
+              ctx: piAuthContext,
+              credential,
+              signal: signal ?? new AbortController().signal,
+            });
+            resolvedAuth = resolved?.auth ?? {};
+          } else {
+            resolvedAuth = {
+              apiKey: stored?.key ?? resolvePiConfiguredApiKey(config.apiKey),
+            };
+          }
+          const key = resolvedAuth.apiKey;
+          if (key !== undefined && typeof key !== "string")
+            throw new Error(`Pi Provider ${id} returned an invalid API key`);
+          const baseUrl = text(
+            resolvedAuth.baseUrl ?? config.baseUrl ?? config.baseURL,
+          );
+          return {
+            apiKey: key,
+            baseURL: "http://cc-switch-pi.invalid/v1",
+            fetch: (_url, init) => {
+              const body = JSON.parse(init.body);
+              const account = accountBridge.account?.(id) ?? id;
+              const sourceModel = modelsFor(account).find(
+                (entry) => entry.id === body.model,
+              ) ?? {
+                id: body.model,
+                provider: id,
+              };
+              const streamProvider = piProviderStream(config);
+              if (typeof streamProvider !== "function")
+                throw new Error(
+                  `Pi Provider ${id} has no stream or streamSimple function`,
+                );
+              const piModel = {
+                ...sourceModel,
+                id: text(sourceModel.id, body.model),
+                provider: id,
+                api: text(
+                  sourceModel.api,
+                  text(config.api, "anthropic-messages"),
+                ),
+                ...(text(
+                  sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL,
+                )
+                  ? {
+                      baseUrl: text(
+                        sourceModel.baseUrl ?? config.baseUrl ?? config.baseURL,
+                      ),
+                    }
+                  : {}),
+              };
+              return responseFromPi(
+                streamProvider,
+                piModel,
+                body,
+                init.signal,
+                {
+                  apiKey: key,
+                  baseUrl:
+                    text(sourceModel.baseUrl) ||
+                    text(resolvedAuth.baseUrl) ||
+                    baseUrl,
+                  headers: {
+                    ...(config.headers ?? {}),
+                    ...(resolvedAuth.headers ?? {}),
+                    ...(sourceModel.headers ?? {}),
+                  },
+                  fetch: config.fetch,
+                },
+              );
+            },
+          };
+        },
+        async models(getAuth, _providerData, options = {}) {
+          return refreshModels(getAuth, options);
+        },
+      };
+      return {
+        piPackageProvider: true,
+        config(c) {
+          c.provider ??= {};
+          c.provider[id] ??= {};
+          c.provider[id].name ??= config.name ?? id;
+          c.provider[id].models ??= initialModels.map((model) =>
+            normalizePiModel(id, config, model),
+          );
+          if (config.baseUrl || config.baseURL)
+            c.provider[id].baseURL ??= config.baseUrl ?? config.baseURL;
+        },
+        auth,
+        provider: {
+          id,
+          models: async (_providerData, options = {}) =>
+            refreshModels(async () => options.auth, options),
+        },
+      };
+    });
+  const providers = makeProviderHooks(initialProviders);
+  accountBridge.setSessionStart?.(async (reason, provider, account) => {
+    await extension.startSession(reason, provider, account);
+    accountBridge.syncProviders?.(makeProviderHooks());
   });
+  return providers;
 }

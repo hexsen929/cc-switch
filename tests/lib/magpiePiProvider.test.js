@@ -106,7 +106,7 @@ describe("Magpie Pi Provider adapter", () => {
     expect(context.tools[0].name).toBe("lookup");
   });
 
-  it("accepts Pi OAuth hooks while rejecting native transport and dynamic models without a refresh hook", () => {
+  it("accepts native Pi Provider objects and stream/streamSimple transports", () => {
     const streamSimple = async function* () {};
     expect(() =>
       validatePiProviderRegistration("oauth-only", {
@@ -119,7 +119,21 @@ describe("Magpie Pi Provider adapter", () => {
       validatePiProviderRegistration("native", {
         models: [{ id: "model" }],
       }),
-    ).toThrow(/native Pi provider transport is not supported/);
+    ).toThrow(/does not export streamSimple or stream/);
+    expect(() =>
+      validatePiProviderRegistration("native-stream", {
+        models: [{ id: "model" }],
+        stream: async function* () {},
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validatePiProviderRegistration("native-provider-object", {
+        id: "native-provider-object",
+        auth: { apiKey: {} },
+        getModels: () => [{ id: "model" }],
+        streamSimple,
+      }),
+    ).not.toThrow();
     expect(() =>
       validatePiProviderRegistration("dynamic", { streamSimple, models: [] }),
     ).toThrow(/register models or provide refreshModels/);

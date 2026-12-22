@@ -3,7 +3,7 @@
  * CC Switch's OpenCode v1 and supported Magpie Pi Provider host for Node.js 20+ or Bun.
  *
  * Loads an already installed OpenCode v1 package or the supported API-key
- * Magpie Pi Provider subset with streamSimple and static/refreshModels catalogs. This implements the Provider/auth surface
+ * Magpie Pi Provider adapter with stream/streamSimple and static/refreshModels catalogs. This implements the Provider/auth surface
  * and Magpie's optional refresh/usage extensions. It
  * does not implement OpenCode's session, tool, TUI, or workspace server, nor the
  * complete Magpie plugin API. Plugins which call Bun.* must run under Bun.
@@ -284,7 +284,20 @@ function keepAuth(provider, account, value, options = {}) {
   }
   loaders.delete(key);
   host.signInAlerts?.markUsable(provider, account);
-  void event("auth", provider, account);
+  const authChanged = JSON.stringify(previous?.auth) !== JSON.stringify(auth);
+  const sent = event("auth", provider, account);
+  if (authChanged && typeof host.piSessionStart === "function") {
+    const session = sent.then(() =>
+      host.piSessionStart("new", provider, account),
+    );
+    host.piSessionRefresh = session.catch((error) =>
+      send({
+        event: "log",
+        level: "warn",
+        message: `Pi session_start after sign-in failed: ${publicError(error)}`,
+      }).catch(() => {}),
+    );
+  }
   return clone(auth);
 }
 
@@ -514,6 +527,9 @@ async function initialize(params, signal) {
       accounts,
       providers: new Map(),
       hooks: [],
+      piProviderIds: new Set(),
+      piSessionStart: undefined,
+      piSessionRefresh: Promise.resolve(),
       config: { provider: {} },
       defaultProvider: text(params.providerId),
       gatewayModules: [],
@@ -600,13 +616,58 @@ async function initialize(params, signal) {
             const current = scope.getStore();
             return current?.provider === provider ? current.account : undefined;
           },
+          setSessionStart(callback) {
+            host.piSessionStart = callback;
+          },
+          syncProviders(nextProviders) {
+            const next = new Map(
+              nextProviders
+                .filter((hooks) => hooks?.piPackageProvider)
+                .map((hooks) => [hooks.provider.id, hooks]),
+            );
+            for (const id of host.piProviderIds) {
+              if (next.has(id)) continue;
+              host.providers.delete(id);
+              if (object(host.config.provider)) delete host.config.provider[id];
+            }
+            host.hooks = host.hooks.filter((hooks) => !hooks.piPackageProvider);
+            host.piProviderIds = new Set(next.keys());
+            for (const [id, hooks] of next) {
+              host.hooks.push(hooks);
+              if (typeof hooks.config === "function") hooks.config(host.config);
+              if (object(hooks.auth))
+                host.providers.set(id, { auth: hooks.auth, hooks });
+              if (object(hooks.provider)) {
+                const registration = host.providers.get(id) ?? {
+                  auth: {},
+                  hooks,
+                };
+                registration.providerHook = hooks.provider;
+                host.providers.set(id, registration);
+              }
+            }
+          },
+          accounts() {
+            return Object.values(host.accounts)
+              .filter(
+                (entry) =>
+                  entry.auth?.type === "api" || entry.auth?.type === "oauth",
+              )
+              .map((entry) => ({
+                provider: entry.provider,
+                account: entry.account,
+              }));
+          },
         },
       });
       if (!piHooks.length)
         throw new Error(
-          "This Pi package registered no statically available Provider; dynamic Pi ModelRuntime providers are not supported yet",
+          "This Pi package registered no Provider during load or the initial session_start",
         );
-      for (const hooks of piHooks) host.hooks.push(hooks);
+      for (const hooks of piHooks) {
+        host.piProviderIds.add(hooks.provider.id);
+        host.hooks.push(hooks);
+      }
     }
     const hasMagpiePackageExtensions = Boolean(
       (typeof magpie.agent === "string" && magpie.agent.trim()) ||
@@ -2072,7 +2133,9 @@ async function refresh(context, signal, force = false) {
   if (refreshes.has(context.key))
     return bounded(refreshes.get(context.key), signal);
   const renewal = inAccount(context, signal, async () => {
-    const result = await hook(clone(auth), providerData(context.provider));
+    const result = await hook(clone(auth), providerData(context.provider), {
+      signal,
+    });
     assertActive(signal);
     const next = hasAuthCredentials(result)
       ? normalizeAuth(result, auth)
@@ -2151,6 +2214,7 @@ async function optionsFor(context, signal) {
           loader(
             async () => authFor(context.provider, context.account),
             providerData(context.provider),
+            { signal },
           ),
         )) ?? {})
       : {};
@@ -2830,7 +2894,10 @@ async function fetchProvider(id, params, record) {
 
 const handlers = {
   "provider.init": initialize,
-  "provider.providers": async () => info(),
+  "provider.providers": async () => {
+    await host.piSessionRefresh;
+    return info();
+  },
   "plugin.search.list": async () => ({ searches: pluginSearchList() }),
   "plugin.search.execute": pluginSearchExecute,
   "plugin.search.read": pluginSearchRead,

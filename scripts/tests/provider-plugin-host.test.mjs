@@ -15,6 +15,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { loadPiProviderPackage } from "../../src-tauri/src/proxy/magpie_pi_provider.mjs";
 
 // These fixtures execute only when CI invokes node --test. They install no
 // packages and contact no network service. Each test loads an actual temporary
@@ -1043,6 +1044,81 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
   assert.match(streamText, /event: message_stop/);
 });
 
+test("publishes Pi Providers registered after account authorization", async (t) => {
+  const root = await mkdtemp(
+    path.join(os.tmpdir(), "cc-switch-pi-dynamic-host-"),
+  );
+  const target = path.join(root, "package");
+  const storageDir = path.join(root, "private");
+  await mkdir(target);
+  await writeFile(
+    path.join(target, "package.json"),
+    JSON.stringify({ type: "module", pi: { extensions: "./extension.mjs" } }),
+  );
+  await writeFile(
+    path.join(target, "extension.mjs"),
+    `export default (pi) => {
+      pi.registerProvider("pi-static", {
+        name: "Static Provider",
+        apiKey: "CONFIGURED",
+        models: [{ id: "static-model", api: "anthropic-messages" }],
+        streamSimple: async function* () {},
+      });
+      pi.on("session_start", async (event, ctx) => {
+        if (event.reason !== "new") return;
+        const key = await ctx.modelRegistry.getApiKeyForProvider("pi-static");
+        if (!key) throw new Error("session_start did not receive the private account");
+        ctx.modelRegistry.registerProvider("pi-plan-" + key, {
+          name: "Plan Provider",
+          apiKey: key,
+          models: [{ id: "account-plan", api: "anthropic-messages" }],
+          streamSimple: async function* () {},
+        });
+      });
+    };`,
+  );
+  const client = new RpcClient(
+    spawn(process.execPath, [hostPath], {
+      cwd: root,
+      stdio: ["pipe", "pipe", "pipe"],
+    }),
+  );
+  t.after(async () => {
+    await client.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const initialized = await client.call("provider.init", {
+    target,
+    storageDir,
+    pluginId: "pi-dynamic-fixture",
+  });
+  assert.deepEqual(
+    initialized.providers.map((provider) => provider.id),
+    ["pi-static"],
+  );
+  await client.call("provider.apiKey", {
+    provider: "pi-static",
+    account: "pi-card",
+    method: 0,
+    key: "account-key",
+  });
+  const afterSignIn = await client.call("provider.providers");
+  assert.deepEqual(
+    afterSignIn.providers.map((provider) => provider.id),
+    ["pi-static", "pi-plan-account-key"],
+    client.stderr,
+  );
+  assert.deepEqual(
+    modelIds(
+      await client.call("provider.models", {
+        provider: "pi-plan-account-key",
+        account: "pi-card",
+      }),
+    ),
+    ["account-plan"],
+  );
+});
+
 test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
   const { launch } = await fixture(t);
   const { client } = await launch();
@@ -1587,4 +1663,133 @@ test("deduplicates plugin-reported auth.calls across host restarts", async (t) =
       0o600,
     );
   }
+});
+
+test("runs initial and post-sign-in Pi session_start provider registration", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cc-switch-pi-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let sessionStart;
+  let syncedProviders = [];
+  await writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "pi-session-start-fixture",
+      pi: { extensions: "./extension.mjs" },
+    }),
+  );
+  await writeFile(
+    path.join(root, "extension.mjs"),
+    `export default (pi) => {
+      pi.registerProvider("static-provider", {
+        name: "Static Provider",
+        apiKey: "configured-key",
+        models: [{ id: "static-model", api: "anthropic-messages" }],
+        streamSimple: async function* () {},
+      });
+      pi.on("session_start", async (event, ctx) => {
+        if (ctx.mode !== "rpc") throw new Error("bad session context");
+        if (event.reason === "new") {
+          if (await ctx.modelRegistry.getApiKeyForProvider("static-provider") !== "account-key") throw new Error("account credential was not scoped");
+          ctx.modelRegistry.registerProvider("dynamic-provider", {
+            name: "Dynamic Provider",
+            models: [{ id: "after-session-start", api: "anthropic-messages" }],
+            streamSimple: async function* () {},
+          });
+        }
+      });
+    };`,
+  );
+  const providers = await loadPiProviderPackage({
+    target: root,
+    accountBridge: {
+      read: (provider, account) =>
+        provider === "static-provider" && account === "account-1"
+          ? { type: "api", key: "account-key" }
+          : undefined,
+      setSessionStart: (callback) => {
+        sessionStart = callback;
+      },
+      syncProviders: (next) => {
+        syncedProviders = next;
+      },
+    },
+  });
+  assert.deepEqual(
+    providers.map((entry) => entry.provider.id),
+    ["static-provider"],
+  );
+  assert.equal(typeof sessionStart, "function");
+  await sessionStart("new", "static-provider", "account-1");
+  assert.deepEqual(
+    syncedProviders.map((entry) => entry.provider.id),
+    ["static-provider", "dynamic-provider"],
+  );
+  const config = {};
+  syncedProviders[1].config(config);
+  assert.equal(
+    config.provider["dynamic-provider"].models[0].id,
+    "after-session-start",
+  );
+});
+
+test("adapts Pi native Provider auth and request stream", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cc-switch-pi-native-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      name: "pi-native-provider-fixture",
+      pi: { extensions: "./extension.mjs" },
+    }),
+  );
+  await writeFile(
+    path.join(root, "extension.mjs"),
+    `export default (pi) => pi.registerNativeProvider({
+      id: "native-provider",
+      name: "Native Provider",
+      auth: {
+        apiKey: {
+          name: "Native key",
+          resolve: async () => ({ auth: { apiKey: "resolved-key", headers: { "x-native": "yes" } } }),
+        },
+      },
+      getModels: () => [{ id: "native-model", api: "anthropic-messages", input: ["text"] }],
+      streamSimple: async function* () {
+        yield {
+          type: "done",
+          reason: "stop",
+          message: {
+            content: [{ type: "text", text: "native response" }],
+            usage: { input: 1, output: 1 },
+          },
+        };
+      },
+    });`,
+  );
+  const providers = await loadPiProviderPackage({
+    target: root,
+    accountBridge: { read: () => undefined },
+  });
+  const provider = providers[0];
+  assert.equal(provider.provider.id, "native-provider");
+  assert.ok(
+    provider.auth.methods.some(
+      (method) => method.type === "api" && method.label === "Native key",
+    ),
+  );
+  const options = await provider.auth.loader(
+    async () => undefined,
+    {},
+    { signal: new AbortController().signal },
+  );
+  assert.equal(options.apiKey, "resolved-key");
+  const response = await options.fetch("http://unused", {
+    body: JSON.stringify({
+      model: "native-model",
+      messages: [{ role: "user", content: "hi" }],
+      stream: false,
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).content[0].text, "native response");
 });
