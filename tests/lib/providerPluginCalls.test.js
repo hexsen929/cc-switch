@@ -123,6 +123,7 @@ describe("Magpie auth.calls provider hook", () => {
         since: 42,
       }),
     ).resolves.toEqual({
+      source: "plugin-reported",
       calls: [
         {
           rid: "valid",
