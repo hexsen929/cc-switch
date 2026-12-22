@@ -122,11 +122,6 @@ export function MagpieAgentPanel() {
     };
   }, []);
 
-  useEffect(() => {
-    setSelectedLibrarySkillIds(selected?.librarySkillIds ?? []);
-    setRollbackLibrarySkillIds(null);
-  }, [selectedKey]);
-
   const buildInput = (): MagpieAgentConnectInput => {
     if (!selected) throw new Error(t("proxy.magpieAgent.notSelected"));
     const parseModelList = (
@@ -325,7 +320,13 @@ export function MagpieAgentPanel() {
           className={fieldClassName}
           value={selectedKey}
           onChange={(event) => {
-            setSelectedKey(event.target.value);
+            const nextKey = event.target.value;
+            const nextPackage = packages.find(
+              (item) => `${item.packageName}:${item.agent.id}` === nextKey,
+            );
+            setSelectedKey(nextKey);
+            setSelectedLibrarySkillIds(nextPackage?.librarySkillIds ?? []);
+            setRollbackLibrarySkillIds(null);
             setLaunchPlain("");
             setPreview(null);
             setReceipt(null);

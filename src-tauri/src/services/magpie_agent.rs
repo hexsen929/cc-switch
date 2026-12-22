@@ -1221,12 +1221,11 @@ fn unsupported_library_mcp_fields_for_format(format: &str, spec: &Value) -> Vec<
                     .as_object()
                     .is_some_and(|object| object.keys().any(|key| key == "timeout"))
         });
-        if let Some(object) = spec.as_object() {
-            if object.contains_key("toolCallTimeoutMs") || object.contains_key("cwd") {
-                if !object.contains_key("timeout") {
-                    fields.retain(|field| *field != "per-server runtime options");
-                }
-            }
+        if spec.as_object().is_some_and(|object| {
+            (object.contains_key("toolCallTimeoutMs") || object.contains_key("cwd"))
+                && !object.contains_key("timeout")
+        }) {
+            fields.retain(|field| *field != "per-server runtime options");
         }
     }
     fields
