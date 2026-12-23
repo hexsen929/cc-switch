@@ -52,6 +52,35 @@ fn is_http_search_url(raw: &str) -> bool {
         && url::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
 }
 
+fn citation_url_position(line: &str, raw_url: &str) -> Option<usize> {
+    let url = raw_url.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return None;
+    }
+    let mut from = 0;
+    loop {
+        let relative = line.get(from..)?.find(url)?;
+        let start = from + relative;
+        let raw_tail = &line[start + url.len()..];
+        let tail = raw_tail.strip_prefix('/').unwrap_or(raw_tail);
+        let tail = tail.trim_start_matches(|character| {
+            matches!(character, '.' | ',' | ';' | ':' | '!' | '?' | '*' | '_')
+        });
+        let at_end = tail.is_empty()
+            || tail.chars().next().is_some_and(|character| {
+                !character.is_ascii()
+                    || matches!(
+                        character,
+                        ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}' | '>' | '"' | '\'' | '`' | '|'
+                    )
+            });
+        if at_end {
+            return Some(start);
+        }
+        from = start + line[start..].chars().next()?.len_utf8();
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct StreamChoice {
     delta: Delta,
@@ -321,22 +350,13 @@ fn search_citations_for_line(line: &str, hits: &[MagpieSearchHit]) -> Vec<Value>
             continue;
         }
         let base = url.trim_end_matches('/');
-        if base.is_empty() || !seen.insert(base.to_owned()) {
+        if base.is_empty() || seen.contains(base) {
             continue;
         }
-        let Some(start) = line.find(base) else {
+        let Some(start) = citation_url_position(line, url) else {
             continue;
         };
-        let tail = line[start + base.len()..].trim_start_matches('/');
-        let at_end = tail.is_empty()
-            || tail.chars().next().is_some_and(|character| {
-                character.is_whitespace()
-                    || character.is_ascii_punctuation()
-                    || !character.is_ascii()
-            });
-        if !at_end {
-            continue;
-        }
+        seen.insert(base.to_owned());
         matches.push((
             start,
             json!({
@@ -1601,6 +1621,33 @@ mod tests {
             .find(|event| event_type(event) == Some("message_delta"))
             .expect("message delta");
         assert_eq!(delta["usage"]["server_tool_use"]["web_search_requests"], 2);
+    }
+
+    #[test]
+    fn magpie_citations_require_the_complete_result_url() {
+        let hits = [MagpieSearchHit {
+            title: "Example".into(),
+            url: "https://example.test/path".into(),
+            page_age: String::new(),
+            cited_text: "Snippet".into(),
+        }];
+        assert_eq!(
+            search_citations_for_line("https://example.test/path.", &hits).len(),
+            1
+        );
+        assert!(search_citations_for_line("https://example.test/path.evil", &hits).is_empty());
+        assert_eq!(
+            search_citations_for_line(
+                "bad https://example.test/path.evil then https://example.test/path.",
+                &hits
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            search_citations_for_line("说明：https://example.test/path。", &hits).len(),
+            1
+        );
     }
 
     fn event_type(event: &Value) -> Option<&str> {
