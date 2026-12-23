@@ -441,7 +441,7 @@ function reportPluginTag(provider, tags) {
   for (const [model, value] of Object.entries(tags).slice(0, 1000)) {
     if (!model || model.length > 200 || /[\u0000-\u001f\u007f]/u.test(model))
       continue;
-    const key = JSON.stringify([id, model]);
+    const key = JSON.stringify([id, model.toLowerCase()]);
     if (value === null) {
       host.magpieModelTags.delete(key);
       taken += 1;
