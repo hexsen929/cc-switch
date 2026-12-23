@@ -2521,6 +2521,7 @@ async function models(params, signal) {
         : given.models;
   return {
     models: normalizeModels(result, context.provider, context.account, true),
+    searches: providerData(context.provider).searches === true,
   };
 }
 

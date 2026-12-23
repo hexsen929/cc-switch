@@ -26,6 +26,34 @@ fn chat_response_phases_distinguish_tool_progress_and_normal_answer() {
     assert!(refusal["output"][0].get("phase").is_none());
 }
 
+#[test]
+fn responses_native_web_search_is_forwarded_only_for_a_searching_chat_provider() {
+    let request = json!({
+        "model":"cursor/model",
+        "input":"Search the current Rust release.",
+        "tools":[{"type":"web_search","external_web_access":true}]
+    });
+    let normal = responses_to_chat_completions_with_reasoning(request.clone(), None, true).unwrap();
+    assert!(normal.get("web_search_options").is_none());
+
+    let native =
+        responses_to_chat_completions_with_search_capability(request.clone(), None, true, true)
+            .unwrap();
+    assert_eq!(native["web_search_options"], json!({}));
+    assert!(native.get("tools").is_none());
+
+    let disabled_request = json!({
+        "model":"cursor/model",
+        "input":"Search the current Rust release.",
+        "tools":[{"type":"web_search"}],
+        "tool_choice":"none"
+    });
+    let disabled =
+        responses_to_chat_completions_with_search_capability(disabled_request, None, true, true)
+            .unwrap();
+    assert!(disabled.get("web_search_options").is_none());
+}
+
 fn large_test_image_data_url() -> String {
     let bytes = b"CC_SWITCH_TOOL_MEDIA_SENTINEL".repeat(400);
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))

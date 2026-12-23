@@ -1531,6 +1531,11 @@ pub async fn refresh_provider_plugin_models(
     let mut updated = provider;
     updated.settings_config["pluginModels"] =
         serde_json::Value::Array(persisted_plugin_models(models));
+    if let Some(searches) = provider_plugin_searches(&output) {
+        updated.settings_config["pluginSearches"] = serde_json::Value::Bool(searches);
+    } else if let Some(config) = updated.settings_config.as_object_mut() {
+        config.remove("pluginSearches");
+    }
     state
         .db
         .save_provider(&app_type, &updated)
@@ -1563,6 +1568,10 @@ fn persisted_plugin_models(models: &[serde_json::Value]) -> Vec<serde_json::Valu
             persisted
         })
         .collect()
+}
+
+fn provider_plugin_searches(output: &serde_json::Value) -> Option<bool> {
+    output.get("searches").and_then(serde_json::Value::as_bool)
 }
 
 #[tauri::command]
@@ -1767,7 +1776,7 @@ mod provider_plugin_quota_tests {
 
 #[cfg(test)]
 mod provider_plugin_model_catalog_tests {
-    use super::persisted_plugin_models;
+    use super::{persisted_plugin_models, provider_plugin_searches};
     use serde_json::json;
 
     #[test]
@@ -1795,6 +1804,19 @@ mod provider_plugin_model_catalog_tests {
             })]),
             [json!({"id":"model"})]
         );
+    }
+
+    #[test]
+    fn preserves_only_the_plugins_declared_native_search_flag() {
+        assert_eq!(
+            provider_plugin_searches(&json!({"models": [], "searches": true})),
+            Some(true)
+        );
+        assert_eq!(
+            provider_plugin_searches(&json!({"models": [], "searches": false})),
+            Some(false)
+        );
+        assert_eq!(provider_plugin_searches(&json!({"models": []})), None);
     }
 }
 
