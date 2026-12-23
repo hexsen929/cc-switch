@@ -89,6 +89,9 @@ export default async function fixture(input, options) {
             if (!auth) throw new Error("fixture account is missing");
             if (!init?.signal) throw new Error("fetch must receive an abort signal");
             const location = new URL(typeof url === "string" ? url : url.url);
+            if (location.pathname.endsWith("/effort")) {
+              return new Response(input.magpie.effort("fixture"), { status: 200 });
+            }
             if (location.pathname.endsWith("/upload")) {
               const uploaded = Buffer.from(init.body ?? "");
               return new Response(\`\${uploaded.length}:\${uploaded.subarray(0, 8).toString("utf8")}\`, { status: 200 });
@@ -934,14 +937,14 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
           yield {
             type: "text_delta",
             contentIndex: 0,
-            delta: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, user: context.messages[0].content[0].text }),
+            delta: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, effort: options.headers?.["x-magpie-effort"] ?? "", user: context.messages[0].content[0].text }),
           };
           yield { type: "text_end", contentIndex: 0 };
           yield {
             type: "done",
             reason: "stop",
             message: {
-              content: [{ type: "text", text: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, user: context.messages[0].content[0].text }) }],
+              content: [{ type: "text", text: JSON.stringify({ model: model.id, api: model.api, provider: model.provider, apiKey: options.apiKey, effort: options.headers?.["x-magpie-effort"] ?? "", user: context.messages[0].content[0].text }) }],
               usage: { input: 2, output: 3 },
             },
           };
@@ -992,6 +995,7 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
   const request = client.request("provider.fetch", {
     provider: "pi-fixture",
     account: "pi-card",
+    magpieEffort: "high",
     model: "pi-pi-secret-key",
     npm: "@ai-sdk/anthropic",
     url: "http://cc-switch-pi.invalid/v1/messages",
@@ -1016,6 +1020,7 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
         api: "anthropic-messages",
         provider: "pi-fixture",
         apiKey: "pi-secret-key",
+        effort: "high",
         user: "hi from Claude",
       }),
     },
@@ -1282,6 +1287,53 @@ test("runs explicitly granted Magpie gateway onRequest hooks", async (t) => {
     }),
     { results: [{ delivered: true }] },
   );
+});
+
+test("exposes the account-scoped Magpie Agent effort hint to OpenCode hooks", async (t) => {
+  const { root, launch } = await fixture(t);
+  const { client } = await launch();
+  await client.call("provider.apiKey", {
+    provider: "fixture",
+    account: "effort-card",
+    method: 1,
+    key: "effort-key",
+  });
+  const response = await client.request("provider.fetch", {
+    provider: "fixture",
+    account: "effort-card",
+    magpieEffort: "xhigh",
+    url: "https://example.invalid/v1/effort",
+    method: "POST",
+    body: JSON.stringify({ model: "model", stream: false }),
+  });
+  const head = await response.headers;
+  client.credit(response.id, 1024);
+  await response.result;
+  assert.equal(head.status, 200);
+  assert.equal(Buffer.concat(response.chunks).toString(), "xhigh");
+});
+
+test("exposes scoped Agent effort without forwarding the private hint", async (t) => {
+  const { launch } = await fixture(t);
+  const { client } = await launch();
+  await client.call("provider.apiKey", {
+    provider: "fixture",
+    account: "effort-card",
+    method: 1,
+    key: "effort-key",
+  });
+  const response = client.request("provider.fetch", {
+    provider: "fixture",
+    account: "effort-card",
+    magpieEffort: "xhigh",
+    url: "https://example.invalid/v1/effort",
+    method: "GET",
+  });
+  const head = await response.headers;
+  client.credit(response.id, 1024);
+  await response.result;
+  assert.equal(head.status, 200);
+  assert.equal(Buffer.concat(response.chunks).toString(), "xhigh");
 });
 
 test("supports code and automatic OAuth callbacks and cancels late credentials", async (t) => {
@@ -1754,12 +1806,19 @@ test("adapts Pi native Provider auth and request stream", async (t) => {
         },
       },
       getModels: () => [{ id: "native-model", api: "anthropic-messages", input: ["text"] }],
-      streamSimple: async function* () {
+      fetch: async (_url, init) => {
+        const leaked = new Headers(init.headers).get("x-magpie-effort") ?? "";
+        return new Response(leaked || "clean");
+      },
+      streamSimple: async function* (_model, _context, options) {
+        const pluginEffort = options.headers["x-magpie-effort"] ?? "";
+        const response = await options.fetch("https://provider.invalid", { headers: options.headers });
+        const vendorEffort = await response.text();
         yield {
           type: "done",
           reason: "stop",
           message: {
-            content: [{ type: "text", text: "native response" }],
+            content: [{ type: "text", text: "native response:" + pluginEffort + ":" + vendorEffort }],
             usage: { input: 1, output: 1 },
           },
         };
@@ -1768,7 +1827,7 @@ test("adapts Pi native Provider auth and request stream", async (t) => {
   );
   const providers = await loadPiProviderPackage({
     target: root,
-    accountBridge: { read: () => undefined },
+    accountBridge: { read: () => undefined, effort: () => "high" },
   });
   const provider = providers[0];
   assert.equal(provider.provider.id, "native-provider");
@@ -1791,5 +1850,8 @@ test("adapts Pi native Provider auth and request stream", async (t) => {
     }),
   });
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).content[0].text, "native response");
+  assert.equal(
+    (await response.json()).content[0].text,
+    "native response:high:clean",
+  );
 });

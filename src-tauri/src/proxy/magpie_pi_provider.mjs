@@ -1003,7 +1003,15 @@ export async function responseFromPi(
     ...(providerOptions.apiKey ? { apiKey: providerOptions.apiKey } : {}),
     ...(providerOptions.baseUrl ? { baseUrl: providerOptions.baseUrl } : {}),
     ...(providerOptions.headers ? { headers: providerOptions.headers } : {}),
-    ...(providerOptions.fetch ? { fetch: providerOptions.fetch } : {}),
+    ...(providerOptions.fetch
+      ? {
+          fetch: (url, init = {}) => {
+            const headers = new Headers(init.headers ?? {});
+            headers.delete("x-magpie-effort");
+            return providerOptions.fetch(url, { ...init, headers });
+          },
+        }
+      : {}),
     ...(body.tools?.length
       ? { toolChoice: body.tool_choice?.type === "none" ? "none" : "auto" }
       : {}),
@@ -1503,6 +1511,7 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
                     }
                   : {}),
               };
+              const effort = accountBridge.effort?.(id);
               return responseFromPi(
                 streamProvider,
                 piModel,
@@ -1518,8 +1527,9 @@ export async function loadPiProviderPackage({ target, accountBridge }) {
                     ...(config.headers ?? {}),
                     ...(resolvedAuth.headers ?? {}),
                     ...(sourceModel.headers ?? {}),
+                    ...(effort ? { "x-magpie-effort": effort } : {}),
                   },
-                  fetch: config.fetch,
+                  fetch: config.fetch ?? globalThis.fetch,
                 },
               );
             },

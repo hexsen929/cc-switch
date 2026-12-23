@@ -8,6 +8,21 @@ use serde::Serialize;
 use std::path::PathBuf;
 use tauri::State;
 
+#[tauri::command]
+pub fn get_magpie_agent_effort_preferences(
+    _state: State<'_, crate::store::AppState>,
+) -> Result<Vec<crate::proxy::magpie_agent_effort::MagpieAgentEffortPreference>, String> {
+    Ok(crate::proxy::magpie_agent_effort::all())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_magpie_agent_effort_preference(
+    _state: State<'_, crate::store::AppState>,
+    preference: crate::proxy::magpie_agent_effort::MagpieAgentEffortPreference,
+) -> Result<Vec<crate::proxy::magpie_agent_effort::MagpieAgentEffortPreference>, String> {
+    crate::proxy::magpie_agent_effort::set(preference)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MagpieAgentDiscoveryResult {

@@ -6,6 +6,8 @@ import {
   magpieAgentApi,
   type MagpieAgentApplyReceipt,
   type MagpieAgentConnectInput,
+  type MagpieAgentEffortPreference,
+  type MagpieEffortModel,
   type MagpieAgentDiscoveryResult,
   type MagpieAgentPackage,
   type MagpieAgentPreview,
@@ -15,6 +17,50 @@ const fieldClassName =
   "h-control w-full rounded-control border border-border bg-surface px-3 text-body text-fg-1";
 const textAreaClassName =
   "w-full rounded-control border border-border bg-surface px-3 py-2 font-mono text-xs text-fg-1";
+
+function effortModelsFromText(source: string): MagpieEffortModel[] {
+  const parsed: unknown = JSON.parse(source);
+  if (!Array.isArray(parsed) || parsed.length > 512)
+    throw new Error(
+      "Magpie Agent model list must be an array with at most 512 entries",
+    );
+  return parsed.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string")
+      return [];
+    const declaredEfforts = Array.isArray(entry.efforts)
+      ? entry.efforts
+      : Array.isArray(entry.reasoning_options)
+        ? entry.reasoning_options.flatMap((option: unknown) =>
+            option &&
+            typeof option === "object" &&
+            "type" in option &&
+            option.type === "effort" &&
+            "values" in option &&
+            Array.isArray(option.values)
+              ? option.values
+              : [],
+          )
+        : [];
+    return [
+      {
+        id: entry.id.trim(),
+        reasoning: entry.reasoning === true,
+        efforts: declaredEfforts.filter(
+          (level: unknown): level is string => typeof level === "string",
+        ),
+      },
+    ];
+  });
+}
+
+function effortLevels(models: MagpieEffortModel[]): string[] {
+  const rank = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const available = new Set(models.flatMap((model) => model.efforts));
+  if (!available.size && models.some((model) => model.reasoning)) {
+    for (const level of ["low", "medium", "high"]) available.add(level);
+  }
+  return rank.filter((level) => available.has(level));
+}
 
 export function MagpieAgentPanel() {
   const { t } = useTranslation();
@@ -38,6 +84,10 @@ export function MagpieAgentPanel() {
   const [gatewayKey, setGatewayKey] = useState("");
   const [model, setModel] = useState("");
   const [modelsText, setModelsText] = useState("[]");
+  const [effortPreferences, setEffortPreferences] = useState<
+    MagpieAgentEffortPreference[]
+  >([]);
+  const [effortDraft, setEffortDraft] = useState("");
   const [decisionModelsText, setDecisionModelsText] = useState("[]");
   const [launchPlain, setLaunchPlain] = useState("");
   const [preview, setPreview] = useState<MagpieAgentPreview | null>(null);
@@ -54,6 +104,29 @@ export function MagpieAgentPanel() {
       ) ?? null,
     [packages, selectedKey],
   );
+  const selectedEffortLevels = useMemo(() => {
+    try {
+      return effortLevels(effortModelsFromText(modelsText));
+    } catch {
+      return [];
+    }
+  }, [modelsText]);
+
+  useEffect(() => {
+    void magpieAgentApi
+      .getEffortPreferences()
+      .then(setEffortPreferences)
+      .catch(() => setEffortPreferences([]));
+  }, []);
+
+  useEffect(() => {
+    setEffortDraft(
+      (selected?.agent.ua.length
+        ? effortPreferences.find((entry) => entry.agentId === selected.agent.id)
+        : undefined
+      )?.effort ?? "",
+    );
+  }, [effortPreferences, selected?.agent.id]);
 
   const discover = async () => {
     setBusy(true);
@@ -241,6 +314,35 @@ export function MagpieAgentPanel() {
         ),
       );
       setPreview(null);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveAgentEffort = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      const models = effortModelsFromText(modelsText);
+      if (effortDraft && !effortLevels(models).includes(effortDraft)) {
+        throw new Error(
+          t("proxy.magpieAgent.effortModelRequired", {
+            defaultValue:
+              "Add reasoning models and their effort levels to the model list first.",
+          }),
+        );
+      }
+      const next = await magpieAgentApi.setEffortPreference({
+        agentId: selected.agent.id,
+        modelPrefix: selected.agent.prefix,
+        userAgentPrefixes: selected.agent.ua,
+        models,
+        effort: effortDraft,
+      });
+      setEffortPreferences(next);
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -480,6 +582,76 @@ export function MagpieAgentPanel() {
           })}
         </p>
       )}
+      {selected?.agent.effort && (
+        <section className="space-y-2 rounded-control border border-border bg-subtle p-3">
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium text-fg-1">
+              {t("proxy.magpieAgent.effortTitle", {
+                defaultValue: "Per-Agent reasoning effort",
+              })}
+            </h3>
+            <p className="text-xs text-fg-2">
+              {t("proxy.magpieAgent.effortDescription", {
+                defaultValue:
+                  "When this Agent sends no explicit effort, CC Switch applies this choice to declared reasoning models. An effort sent by the Agent takes precedence.",
+              })}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className={fieldClassName}
+              value={effortDraft}
+              disabled={busy || !selected.agent.ua.length}
+              onChange={(event) => setEffortDraft(event.target.value)}
+              aria-label={t("proxy.magpieAgent.effortTitle", {
+                defaultValue: "Per-Agent reasoning effort",
+              })}
+            >
+              <option value="">
+                {t("proxy.magpieAgent.effortDefault", {
+                  defaultValue: "Follow the Agent request",
+                })}
+              </option>
+              {selectedEffortLevels.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+              {effortDraft && !selectedEffortLevels.includes(effortDraft) && (
+                <option value={effortDraft}>{effortDraft}</option>
+              )}
+            </select>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void saveAgentEffort()}
+            >
+              {t("proxy.magpieAgent.effortSave", {
+                defaultValue: "Save effort",
+              })}
+            </Button>
+          </div>
+          {!selected.agent.ua.length && (
+            <p role="status" className="text-xs text-warning">
+              {t("proxy.magpieAgent.effortUserAgentUnavailable", {
+                defaultValue:
+                  "This Agent does not declare User-Agent prefixes, so CC Switch cannot match its requests safely.",
+              })}
+            </p>
+          )}
+          {selected.agent.ua.length > 0 &&
+            effortDraft === "" &&
+            selectedEffortLevels.length === 0 && (
+              <p role="status" className="text-xs text-fg-3">
+                {t("proxy.magpieAgent.effortModelRequired", {
+                  defaultValue:
+                    "Add reasoning models and their effort levels to the model list first.",
+                })}
+              </p>
+            )}
+        </section>
+      )}
       {selected?.startupSelectionError && (
         <p role="status" className="break-words text-xs text-warning">
           {t("proxy.magpieAgent.startupUnavailable", {
@@ -491,11 +663,6 @@ export function MagpieAgentPanel() {
       {(selected?.agent.effort || selected?.agent.wsl) && (
         <p role="status" className="text-xs text-warning">
           {[
-            selected.agent.effort &&
-              t("proxy.magpieAgent.effortUnavailable", {
-                defaultValue:
-                  "This Agent declares effort control. Per-Agent effort selection is not available in CC Switch yet.",
-              }),
             selected.agent.wsl &&
               t("proxy.magpieAgent.wslUnavailable", {
                 defaultValue:

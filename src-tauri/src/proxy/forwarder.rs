@@ -271,6 +271,7 @@ pub struct RequestForwarder {
     /// Session-scoped reversible placeholder map. Opt-in only and never persisted.
     reversible_mask: Option<super::privacy_filter::ReversibleMask>,
     provider_plugin_registry: super::provider_plugins::ProviderPluginRegistry,
+    magpie_agent_effort_preferences: Vec<super::magpie_agent_effort::MagpieAgentEffortPreference>,
     /// Magpie gateway-hook request runs retained across provider failover attempts.
     magpie_gateway_runs: Vec<super::handler_context::MagpieGatewayRun>,
     #[cfg(test)]
@@ -694,6 +695,7 @@ impl RequestForwarder {
             privacy_filter: PrivacyFilterConfig::default(),
             reversible_mask: None,
             provider_plugin_registry: Default::default(),
+            magpie_agent_effort_preferences: Vec::new(),
             magpie_gateway_runs: Vec::new(),
             #[cfg(test)]
             test_copilot_auth: None,
@@ -743,6 +745,14 @@ impl RequestForwarder {
         registry: super::provider_plugins::ProviderPluginRegistry,
     ) -> Self {
         self.provider_plugin_registry = registry;
+        self
+    }
+
+    pub(crate) fn magpie_agent_effort_preferences(
+        mut self,
+        preferences: Vec<super::magpie_agent_effort::MagpieAgentEffortPreference>,
+    ) -> Self {
+        self.magpie_agent_effort_preferences = preferences;
         self
     }
 
@@ -906,6 +916,7 @@ impl RequestForwarder {
         method: &http::Method,
         headers: &http::HeaderMap,
         body: &[u8],
+        magpie_effort: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
         use super::provider_plugins::{
             ProviderPluginCapability, ProviderPluginSecretScope, MAX_PLUGIN_HTTP_RESPONSE_BYTES,
@@ -993,6 +1004,9 @@ impl RequestForwarder {
             "headers": request_headers,
             "body": if plugin.bundle.manifest.runtime.as_ref().is_some_and(|runtime| runtime.package.is_some()) { Value::Null } else { Value::String(request_body.clone()) },
         });
+        if let Some(effort) = magpie_effort {
+            input["magpieEffort"] = Value::String(effort.to_owned());
+        }
         if package_runtime {
             let default_base = plugin.bundle.manifest.base_url.as_deref().ok_or_else(|| {
                 ProxyError::ConfigError(format!("Provider plugin {plugin_id} has no base URL"))
@@ -2925,6 +2939,53 @@ impl RequestForwarder {
                 obj.insert("model".to_string(), Value::String(model.clone()));
             }
         }
+        let smart_has_effort = smart
+            .and_then(|target| target.effort.as_deref())
+            .is_some_and(|effort| !effort.is_empty());
+        let magpie_agent_effort = (!smart_has_effort)
+            .then(|| headers.get(http::header::USER_AGENT))
+            .flatten()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|user_agent| {
+                let model_id = gemini_url_model
+                    .as_deref()
+                    .or_else(|| mapped_body.get("model").and_then(Value::as_str))
+                    .unwrap_or_default();
+                super::magpie_agent_effort::requested_override(
+                    &self.magpie_agent_effort_preferences,
+                    user_agent,
+                    model_id,
+                    app_type,
+                    endpoint,
+                    &mapped_body,
+                )
+            });
+        let magpie_agent_effort_model = gemini_url_model
+            .as_deref()
+            .or_else(|| mapped_body.get("model").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned();
+        let magpie_effort_model_levels = headers
+            .get(http::header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .map(|user_agent| {
+                super::magpie_agent_effort::declared_model_efforts(
+                    &self.magpie_agent_effort_preferences,
+                    user_agent,
+                    &magpie_agent_effort_model,
+                )
+            })
+            .unwrap_or_default();
+        if let Some(effort) = magpie_agent_effort.as_deref() {
+            super::magpie_agent_effort::apply_override(
+                app_type,
+                endpoint,
+                &mut mapped_body,
+                &magpie_agent_effort_model,
+                effort,
+                &magpie_effort_model_levels,
+            );
+        }
         let explicit_model = card_review_model.is_some()
             || smart.is_some()
             || self.intent_model.is_some()
@@ -4159,6 +4220,7 @@ impl RequestForwarder {
                 method,
                 &ordered_headers,
                 &body_bytes,
+                magpie_agent_effort.as_deref(),
             )
             .await?
         } else {

@@ -96,6 +96,7 @@ pub(crate) async fn classify(
     )
     .stack_request(true)
     .privacy_filter(ctx.privacy_filter_config.clone())
+    .magpie_agent_effort_preferences(crate::proxy::magpie_agent_effort::all())
     .intent_model(Some(model.clone()));
     let mut headers = http::HeaderMap::new();
     headers.insert(MARKER, http::HeaderValue::from_static("1"));

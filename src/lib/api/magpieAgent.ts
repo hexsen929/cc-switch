@@ -55,6 +55,20 @@ export interface MagpieAgentDiscoveryResult {
   notices: string[];
 }
 
+export interface MagpieEffortModel {
+  id: string;
+  reasoning: boolean;
+  efforts: string[];
+}
+
+export interface MagpieAgentEffortPreference {
+  agentId: string;
+  modelPrefix: string;
+  userAgentPrefixes: string[];
+  models: MagpieEffortModel[];
+  effort: string;
+}
+
 export interface MagpieAgentConnectInput {
   agentId: string;
   packageName: string;
@@ -133,4 +147,13 @@ export const magpieAgentApi = {
     invoke<void>("launch_magpie_agent", { input }),
   rollback: (receipt: MagpieAgentApplyReceipt) =>
     invoke<void>("rollback_magpie_agent_config", { receipt }),
+  getEffortPreferences: () =>
+    invoke<MagpieAgentEffortPreference[]>(
+      "get_magpie_agent_effort_preferences",
+    ),
+  setEffortPreference: (preference: MagpieAgentEffortPreference) =>
+    invoke<MagpieAgentEffortPreference[]>(
+      "set_magpie_agent_effort_preference",
+      { preference },
+    ),
 };

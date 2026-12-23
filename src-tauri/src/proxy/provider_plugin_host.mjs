@@ -284,12 +284,16 @@ function keepAuth(provider, account, value, options = {}) {
   }
   loaders.delete(key);
   host.signInAlerts?.markUsable(provider, account);
-  const authChanged = JSON.stringify(previous?.auth) !== JSON.stringify(auth);
   const sent = event("auth", provider, account);
-  if (authChanged && typeof host.piSessionStart === "function") {
-    const session = sent.then(() =>
-      host.piSessionStart("new", provider, account),
-    );
+  if (
+    !validAuth(previous?.auth) &&
+    validAuth(auth) &&
+    typeof host.piSessionStart === "function"
+  ) {
+    const session = host.piSessionRefresh
+      .catch(() => {})
+      .then(() => sent)
+      .then(() => host.piSessionStart("new", provider, account));
     host.piSessionRefresh = session.catch((error) =>
       send({
         event: "log",
@@ -333,6 +337,7 @@ function contextFor(params = {}) {
     providerOptions: object(params.providerOptions)
       ? clone(params.providerOptions)
       : {},
+    magpieEffort: text(params.magpieEffort, 32),
     key: storeKey(provider, account),
   };
 }
@@ -556,6 +561,10 @@ async function initialize(params, signal) {
           const c = scope.getStore();
           return c?.provider === provider ? c.account : provider;
         },
+        effort: (provider) => {
+          const c = scope.getStore();
+          return c?.provider === provider ? (c.magpieEffort ?? "") : "";
+        },
         cardActions: true,
         checkinActionRequired: true,
       },
@@ -615,6 +624,12 @@ async function initialize(params, signal) {
           account(provider) {
             const current = scope.getStore();
             return current?.provider === provider ? current.account : undefined;
+          },
+          effort(provider) {
+            const current = scope.getStore();
+            return current?.provider === provider
+              ? text(current.magpieEffort, 32)
+              : "";
           },
           setSessionStart(callback) {
             host.piSessionStart = callback;

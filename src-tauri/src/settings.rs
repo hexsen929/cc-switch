@@ -20,6 +20,32 @@ pub struct CustomEndpoint {
     pub last_used: Option<i64>,
 }
 
+/// Device-local routing preference for a Magpie Agent plugin that cannot
+/// persist reasoning effort in its native configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieEffortModel {
+    pub id: String,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieAgentEffortPreference {
+    pub agent_id: String,
+    #[serde(default)]
+    pub model_prefix: String,
+    #[serde(default)]
+    pub user_agent_prefixes: Vec<String>,
+    #[serde(default)]
+    pub models: Vec<MagpieEffortModel>,
+    #[serde(default)]
+    pub effort: String,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -602,6 +628,10 @@ pub struct AppSettings {
     pub search_mcp: crate::search_mcp::SearchMcpConfig,
     #[serde(default)]
     pub mailbox: crate::mailbox::MailboxConfig,
+    /// Device-local Magpie Agent effort choices. They follow the current
+    /// Agent's request and never alter requests that already name an effort.
+    #[serde(default)]
+    pub magpie_agent_effort_preferences: BTreeMap<String, MagpieAgentEffortPreference>,
     /// 自动下载 CC Switch 新版本，下好后问用户要不要安装（默认关）。设备级，不随云同步。
     #[serde(default)]
     pub auto_update_enabled: bool,
@@ -891,6 +921,7 @@ impl Default for AppSettings {
             shared_instruction_file: None,
             search_mcp: crate::search_mcp::SearchMcpConfig::default(),
             mailbox: Default::default(),
+            magpie_agent_effort_preferences: Default::default(),
             auto_update_enabled: false,
             native_tray_menu: false,
             preserve_codex_official_auth_on_switch: false,
@@ -1326,6 +1357,9 @@ pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     new_settings.normalize_paths();
     // 写文件也在写锁内，并发保存时文件和内存的先后顺序一致。
     let mut guard = write_settings();
+    // Magpie Agent effort has a dedicated settings command. A general full
+    // settings snapshot must not replay a stale device-local copy over it.
+    new_settings.magpie_agent_effort_preferences = guard.magpie_agent_effort_preferences.clone();
     new_settings.preferred_cli_paths = guard.preferred_cli_paths.clone();
     new_settings.disabled_cli_paths = guard.disabled_cli_paths.clone();
     save_settings_file(&new_settings)?;
@@ -1340,22 +1374,36 @@ fn replace_general_settings(current: &mut AppSettings, mut incoming: AppSettings
     incoming.webdav_sync = current.webdav_sync.clone();
     incoming.s3_sync = current.s3_sync.clone();
     incoming.mailbox = current.mailbox.clone();
+    incoming.magpie_agent_effort_preferences = current.magpie_agent_effort_preferences.clone();
     *current = incoming;
 }
 
-/// Publish ordinary UI settings without replaying stale WebDAV/S3 configurations.
-/// Dedicated sync commands and snapshot/import paths keep their own semantics.
+/// Publish ordinary UI settings without replaying stale WebDAV/S3/mailbox or
+/// Magpie effort preferences. Dedicated commands retain their own semantics.
 pub fn update_general_settings(new_settings: AppSettings) -> Result<(), AppError> {
     mutate_settings(|current| replace_general_settings(current, new_settings))
 }
 
-fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
+pub(crate) fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
     let mut guard = write_settings();
     let mut next = guard.clone();
     mutator(&mut next);
+    next.normalize_paths();
+    save_settings_file(&next)?;
+    *guard = next;
+    Ok(())
+}
+
+pub(crate) fn mutate_settings_checked<F>(mutator: F) -> Result<(), AppError>
+where
+    F: FnOnce(&mut AppSettings) -> Result<(), AppError>,
+{
+    let mut guard = write_settings();
+    let mut next = guard.clone();
+    mutator(&mut next)?;
     next.normalize_paths();
     save_settings_file(&next)?;
     *guard = next;
@@ -1921,6 +1969,17 @@ mod tests {
             password: "old-secret".to_string(),
             ..WebDavSyncSettings::default()
         };
+        let effort_preference = MagpieAgentEffortPreference {
+            agent_id: "agent-x".into(),
+            model_prefix: "magpie/".into(),
+            user_agent_prefixes: vec!["agent-x/".into()],
+            models: vec![MagpieEffortModel {
+                id: "model-x".into(),
+                reasoning: true,
+                efforts: vec!["low".into(), "high".into()],
+            }],
+            effort: "high".into(),
+        };
         let replacement_webdav = WebDavSyncSettings {
             base_url: "https://new.example.test/dav/".to_string(),
             password: "new-secret".to_string(),
@@ -1967,6 +2026,10 @@ mod tests {
                 let mut settings = current.write().unwrap();
                 settings.webdav_sync = latest_webdav.clone();
                 settings.s3_sync = latest_s3.clone();
+                settings.magpie_agent_effort_preferences.insert(
+                    effort_preference.agent_id.clone(),
+                    effort_preference.clone(),
+                );
             }
             commit_tx.send(()).unwrap();
             queued_save.join().unwrap();
@@ -1978,6 +2041,10 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(&saved.s3_sync).unwrap(),
                 serde_json::to_value(&latest_s3).unwrap()
+            );
+            assert_eq!(
+                saved.magpie_agent_effort_preferences.get("agent-x"),
+                Some(&effort_preference)
             );
             assert_eq!(saved.language.as_deref(), Some("ja"));
         }

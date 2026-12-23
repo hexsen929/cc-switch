@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   launch: vi.fn(),
   rollback: vi.fn(),
   getInstalledSkills: vi.fn(),
+  getEffortPreferences: vi.fn(),
+  setEffortPreference: vi.fn(),
 }));
 
 vi.mock("@/lib/api/magpieAgent", () => ({ magpieAgentApi: api }));
@@ -99,6 +101,10 @@ describe("MagpieAgentPanel Library Skills", () => {
       files: [],
     });
     api.rollback.mockResolvedValue(undefined);
+    api.getEffortPreferences.mockResolvedValue([]);
+    api.setEffortPreference.mockImplementation(async (preference) => [
+      preference,
+    ]);
   });
 
   it("previews a selected managed Skill, applies it, and restores the selection on rollback", async () => {
@@ -137,5 +143,55 @@ describe("MagpieAgentPanel Library Skills", () => {
       ),
     );
     expect(skill).not.toBeChecked();
+  });
+
+  it("saves a declared per-Agent reasoning effort with model and User-Agent scope", async () => {
+    api.discover.mockResolvedValue([
+      {
+        ...agentPackage,
+        agent: {
+          ...agentPackage.agent,
+          effort: true,
+          prefix: "magpie/",
+          ua: ["claude-code/"],
+        },
+      },
+    ]);
+    render(<MagpieAgentPanel />);
+    await screen.findByText("Skills for this Agent");
+    fireEvent.change(
+      screen.getByLabelText("proxy.magpieAgent.modelListLabel"),
+      {
+        target: {
+          value: JSON.stringify([
+            {
+              id: "reasoning-model",
+              reasoning: true,
+              efforts: ["low", "high"],
+            },
+          ]),
+        },
+      },
+    );
+    const effort = screen.getByRole("combobox", {
+      name: "Per-Agent reasoning effort",
+    });
+    fireEvent.change(effort, { target: { value: "high" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save effort" }));
+    await waitFor(() =>
+      expect(api.setEffortPreference).toHaveBeenCalledWith({
+        agentId: "fixture",
+        modelPrefix: "magpie/",
+        userAgentPrefixes: ["claude-code/"],
+        models: [
+          {
+            id: "reasoning-model",
+            reasoning: true,
+            efforts: ["low", "high"],
+          },
+        ],
+        effort: "high",
+      }),
+    );
   });
 });

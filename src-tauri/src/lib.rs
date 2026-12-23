@@ -2014,6 +2014,8 @@ pub fn run() {
             commands::apply_magpie_agent_config,
             commands::launch_magpie_agent,
             commands::rollback_magpie_agent_config,
+            commands::get_magpie_agent_effort_preferences,
+            commands::set_magpie_agent_effort_preference,
             commands::discover_provider_plugin_magpie_extensions,
             commands::load_magpie_plugin_html,
             commands::get_magpie_npm_package_details,

@@ -52,6 +52,7 @@ fn merge_settings_for_save(
     // command. Ordinary settings saves contain only the redacted frontend view.
     incoming.search_mcp = existing.search_mcp.clone();
     incoming.mailbox = existing.mailbox.clone();
+    incoming.magpie_agent_effort_preferences = existing.magpie_agent_effort_preferences.clone();
     // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
     incoming.lightweight_mode = existing.lightweight_mode;
     incoming
@@ -655,6 +656,30 @@ mod tests {
     fn save_settings_preserves_backend_owned_fields_and_omitted_sync_configs() {
         let existing = AppSettings {
             lightweight_mode: true,
+            magpie_agent_effort_preferences: [(
+                "agent-x".into(),
+                crate::settings::MagpieAgentEffortPreference {
+                    agent_id: "agent-x".into(),
+                    model_prefix: "magpie/".into(),
+                    user_agent_prefixes: vec!["agent-x/".into()],
+                    models: Vec::new(),
+                    effort: "high".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+            magpie_agent_effort_preferences: [(
+                "agent-x".to_string(),
+                crate::settings::MagpieAgentEffortPreference {
+                    agent_id: "agent-x".into(),
+                    model_prefix: "magpie/".into(),
+                    user_agent_prefixes: vec!["agent-x/".into()],
+                    models: Vec::new(),
+                    effort: "high".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
             proxy_client_host: Some("172.25.144.1".to_string()),
             webdav_sync: Some(WebDavSyncSettings {
                 base_url: "https://dav.example.com".to_string(),
@@ -673,6 +698,14 @@ mod tests {
 
         let merged = merge_settings_for_save(AppSettings::default(), &existing);
         assert!(merged.lightweight_mode);
+        assert_eq!(
+            merged.magpie_agent_effort_preferences,
+            existing.magpie_agent_effort_preferences
+        );
+        assert_eq!(
+            merged.magpie_agent_effort_preferences,
+            existing.magpie_agent_effort_preferences
+        );
         assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
         assert_eq!(
             merged.webdav_sync.as_ref().map(|v| v.base_url.as_str()),

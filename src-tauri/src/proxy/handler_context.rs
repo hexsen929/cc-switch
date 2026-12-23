@@ -870,6 +870,7 @@ impl RequestContext {
         .privacy_filter(self.privacy_filter_config.clone())
         .reversible_mask(self.reversible_mask.clone())
         .provider_plugin_registry(self.provider_plugin_registry.clone())
+        .magpie_agent_effort_preferences(crate::proxy::magpie_agent_effort::all())
         .magpie_gateway_runs(self.magpie_gateway_runs.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
     }

@@ -29,6 +29,7 @@ pub mod intent_routing;
 pub(crate) mod json_canonical;
 pub mod log_codes;
 pub(crate) mod loopback_probe;
+pub mod magpie_agent_effort;
 pub mod magpie_extensions;
 pub mod magpie_privacy_manager;
 pub mod magpie_privacy_plugins;
