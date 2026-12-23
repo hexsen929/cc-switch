@@ -42,6 +42,8 @@ struct MagpieSearchHit {
     url: String,
     #[serde(default)]
     page_age: String,
+    #[serde(default)]
+    cited_text: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -395,6 +397,7 @@ fn cited_text_line_events(
 fn search_cited_text_events(
     text: &str,
     buffer: &mut String,
+    held_whitespace: &mut String,
     hits: &[MagpieSearchHit],
     next_content_index: &mut u32,
     current_non_tool_block_type: &mut Option<&'static str>,
@@ -410,10 +413,39 @@ fn search_cited_text_events(
             current_non_tool_block_index,
         );
     }
+    if buffer.len().saturating_add(text.len()) > 64 * 1024 {
+        // A provider can stream a very long line without a newline. Preserve
+        // it as ordinary text rather than retaining unbounded citation state.
+        let mut pending = std::mem::take(held_whitespace);
+        pending.push_str(&std::mem::take(buffer));
+        let mut events = non_tool_block_events(
+            "text",
+            &pending,
+            next_content_index,
+            current_non_tool_block_type,
+            current_non_tool_block_index,
+        );
+        events.extend(non_tool_block_events(
+            "text",
+            text,
+            next_content_index,
+            current_non_tool_block_type,
+            current_non_tool_block_index,
+        ));
+        return events;
+    }
     buffer.push_str(text);
     let mut events = Vec::new();
     while let Some(end) = buffer.find('\n') {
-        let line = buffer.drain(..=end).collect::<String>();
+        let raw_line = buffer.drain(..=end).collect::<String>();
+        if raw_line.trim().is_empty() {
+            if held_whitespace.len().saturating_add(raw_line.len()) <= 64 * 1024 {
+                held_whitespace.push_str(&raw_line);
+            }
+            continue;
+        }
+        let mut line = std::mem::take(held_whitespace);
+        line.push_str(&raw_line);
         events.extend(cited_text_line_events(
             &line,
             hits,
@@ -428,16 +460,24 @@ fn search_cited_text_events(
 
 fn flush_search_cited_text(
     buffer: &mut String,
+    held_whitespace: &mut String,
     hits: &[MagpieSearchHit],
     next_content_index: &mut u32,
     current_non_tool_block_type: &mut Option<&'static str>,
     current_non_tool_block_index: &mut Option<u32>,
     open_tool_block_indices: &mut HashSet<u32>,
 ) -> Vec<String> {
-    if buffer.is_empty() || hits.is_empty() {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    if buffer.is_empty() {
+        // Magpie holds trailing whitespace rather than sending a standalone
+        // whitespace-only Anthropic text block, which clients reject.
+        held_whitespace.clear();
         return Vec::new();
     }
     let line = std::mem::take(buffer);
+    let line = std::mem::take(held_whitespace) + &line;
     cited_text_line_events(
         &line,
         hits,
@@ -449,7 +489,7 @@ fn flush_search_cited_text(
 }
 
 fn converted_block_events(
-    block_type: &str,
+    block_type: &'static str,
     text: &str,
     next_content_index: &mut u32,
     current_non_tool_block_type: &mut Option<&'static str>,
@@ -457,11 +497,13 @@ fn converted_block_events(
     open_tool_block_indices: &mut HashSet<u32>,
     search_citation_hits: &[MagpieSearchHit],
     search_citation_buffer: &mut String,
+    search_citation_held_whitespace: &mut String,
 ) -> Vec<String> {
     if block_type == "text" {
         search_cited_text_events(
             text,
             search_citation_buffer,
+            search_citation_held_whitespace,
             search_citation_hits,
             next_content_index,
             current_non_tool_block_type,
@@ -655,6 +697,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
         let mut search_card_count = 0_u32;
         let mut search_citation_hits = Vec::<MagpieSearchHit>::new();
         let mut search_citation_buffer = String::new();
+        let mut search_citation_held_whitespace = String::new();
         let mut current_non_tool_block_type: Option<&'static str> = None;
         let mut current_non_tool_block_index: Option<u32> = None;
         let mut inline_think = InlineThinkSplitter::default();
@@ -702,6 +745,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 &mut open_tool_block_indices,
                                                 &search_citation_hits,
                                                 &mut search_citation_buffer,
+                                                &mut search_citation_held_whitespace,
                                             ) {
                                                 yield Ok(Bytes::from(sse_data));
                                             }
@@ -710,6 +754,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
 
                                     for sse_data in flush_search_cited_text(
                                         &mut search_citation_buffer,
+                                        &mut search_citation_held_whitespace,
                                         &search_citation_hits,
                                         &mut next_content_index,
                                         &mut current_non_tool_block_type,
@@ -793,6 +838,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                             }
                                             for sse_data in flush_search_cited_text(
                                                 &mut search_citation_buffer,
+                                                &mut search_citation_held_whitespace,
                                                 &search_citation_hits,
                                                 &mut next_content_index,
                                                 &mut current_non_tool_block_type,
@@ -907,6 +953,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 &mut open_tool_block_indices,
                                                 &search_citation_hits,
                                                 &mut search_citation_buffer,
+                                                &mut search_citation_held_whitespace,
                                             ) {
                                                 yield Ok(Bytes::from(sse_data));
                                             }
@@ -945,6 +992,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                         &mut open_tool_block_indices,
                                                         &search_citation_hits,
                                                         &mut search_citation_buffer,
+                                                        &mut search_citation_held_whitespace,
                                                     ) {
                                                         yield Ok(Bytes::from(sse_data));
                                                     }
@@ -972,6 +1020,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                             &mut open_tool_block_indices,
                                                             &search_citation_hits,
                                                             &mut search_citation_buffer,
+                                                            &mut search_citation_held_whitespace,
                                                         ) {
                                                             yield Ok(Bytes::from(sse_data));
                                                         }
@@ -979,6 +1028,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 }
                                                 for sse_data in flush_search_cited_text(
                                                     &mut search_citation_buffer,
+                                                    &mut search_citation_held_whitespace,
                                                     &search_citation_hits,
                                                     &mut next_content_index,
                                                     &mut current_non_tool_block_type,
@@ -1178,6 +1228,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                         &mut open_tool_block_indices,
                                                         &search_citation_hits,
                                                         &mut search_citation_buffer,
+                                                        &mut search_citation_held_whitespace,
                                                     ) {
                                                         yield Ok(Bytes::from(sse_data));
                                                     }
@@ -1186,6 +1237,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
 
                                             for sse_data in flush_search_cited_text(
                                                 &mut search_citation_buffer,
+                                                &mut search_citation_held_whitespace,
                                                 &search_citation_hits,
                                                 &mut next_content_index,
                                                 &mut current_non_tool_block_type,
@@ -1310,6 +1362,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                 &mut open_tool_block_indices,
                                 &search_citation_hits,
                                 &mut search_citation_buffer,
+                                &mut search_citation_held_whitespace,
                             ) {
                                 yield Ok(Bytes::from(sse_data));
                             }
@@ -1317,6 +1370,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                     }
                     for sse_data in flush_search_cited_text(
                         &mut search_citation_buffer,
+                        &mut search_citation_held_whitespace,
                         &search_citation_hits,
                         &mut next_content_index,
                         &mut current_non_tool_block_type,
@@ -1354,6 +1408,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                     &mut open_tool_block_indices,
                     &search_citation_hits,
                     &mut search_citation_buffer,
+                    &mut search_citation_held_whitespace,
                 ) {
                     yield Ok(Bytes::from(sse_data));
                 }
@@ -1362,6 +1417,7 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
 
         for sse_data in flush_search_cited_text(
             &mut search_citation_buffer,
+            &mut search_citation_held_whitespace,
             &search_citation_hits,
             &mut next_content_index,
             &mut current_non_tool_block_type,

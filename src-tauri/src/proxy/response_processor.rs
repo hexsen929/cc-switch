@@ -2456,7 +2456,7 @@ mod tests {
         );
         let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(input))]);
         let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
-            .collect()
+            .collect::<Vec<_>>()
             .await
             .into_iter()
             .map(Result::unwrap)
@@ -2470,7 +2470,7 @@ mod tests {
         let no_cards = "event: message\r\ndata: {\"text\":\"unchanged\"}\r\n\r\n";
         let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(no_cards))]);
         let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
-            .collect()
+            .collect::<Vec<_>>()
             .await
             .into_iter()
             .map(Result::unwrap)
