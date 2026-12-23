@@ -712,6 +712,11 @@ async function initialize(params, signal) {
         tag: reportPluginTag,
         usage: reportPluginUsage,
         askedOnlySearches: true,
+        // Direct /chat/completions requests retain their client tools, so a
+        // chat-only Provider can opt into passing a native web-search tool
+        // to its own upstream. This flag does not advertise CC Switch search
+        // MCP or add a tool to translated Responses requests.
+        chatSearches: true,
         searchCards: true,
         cardActions: true,
         checkinActionRequired: true,
@@ -1029,6 +1034,7 @@ function providerData(provider) {
     source: "custom",
     npm: config.npm ?? "@ai-sdk/openai-compatible",
     api: config.api ?? config.baseURL ?? "",
+    searches: config.searches === true,
     options: clone(config.options ?? {}),
     models: clone(config.models ?? {}),
   };

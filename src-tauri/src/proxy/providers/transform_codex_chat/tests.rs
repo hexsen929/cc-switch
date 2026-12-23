@@ -2349,8 +2349,17 @@ fn chat_completion_to_response_emits_magpie_search_usage_items_before_the_answer
     assert_eq!(output[0]["type"], "web_search_call");
     assert_eq!(output[1]["type"], "web_search_call");
     assert_eq!(output[2]["type"], "message");
-    assert_eq!(output[0]["id"], "ws_ccswitch_0");
-    assert_eq!(output[1]["id"], "ws_ccswitch_1");
+    assert!(output[0]["id"].as_str().unwrap().starts_with("ws_"));
+    assert!(output[1]["id"].as_str().unwrap().starts_with("ws_"));
+    assert_ne!(output[0]["id"], output[1]["id"]);
+    for item in &output[..2] {
+        let id = item["id"].as_str().unwrap();
+        let suffix = id.strip_prefix("ws_").unwrap();
+        assert_eq!(suffix.len(), 24);
+        assert!(suffix
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
+    }
 }
 
 #[test]

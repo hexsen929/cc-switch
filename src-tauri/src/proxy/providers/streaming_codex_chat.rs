@@ -331,7 +331,15 @@ impl ChatToResponsesState {
         self.text = TextItemState::default();
 
         let output_index = self.next_output_index();
-        let item_id = format!("ws_ccswitch_{output_index}");
+        let item_id = format!(
+            "ws_{}",
+            uuid::Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .take(24)
+                .collect::<String>()
+        );
         let item = json!({
             "id": item_id.clone(),
             "type": "web_search_call",
@@ -364,7 +372,15 @@ impl ChatToResponsesState {
         for _ in 0..missing.min(100) {
             let output_index = self.next_output_index();
             let item = json!({
-                "id": format!("ws_ccswitch_{output_index}"),
+                "id": format!(
+                    "ws_{}",
+                    uuid::Uuid::new_v4()
+                        .simple()
+                        .to_string()
+                        .chars()
+                        .take(24)
+                        .collect::<String>()
+                ),
                 "type": "web_search_call",
                 "status": "completed"
             });

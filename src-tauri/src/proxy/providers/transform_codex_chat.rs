@@ -2471,9 +2471,17 @@ pub(crate) fn chat_completion_to_response_with_context(
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(100);
-    for index in 0..reported_searches {
+    for _ in 0..reported_searches {
         output.push(json!({
-            "id": format!("ws_ccswitch_{index}"),
+            "id": format!(
+                "ws_{}",
+                uuid::Uuid::new_v4()
+                    .simple()
+                    .to_string()
+                    .chars()
+                    .take(24)
+                    .collect::<String>()
+            ),
             "type": "web_search_call",
             "status": "completed"
         }));

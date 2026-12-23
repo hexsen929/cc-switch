@@ -302,7 +302,15 @@ fn magpie_search_card_events(card: MagpieSearchCard, next_content_index: &mut u3
         return Vec::new();
     }
 
-    let id = format!("srvtoolu_ccswitch_{next_content_index}");
+    let id = format!(
+        "srvtoolu_{}",
+        uuid::Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .take(24)
+            .collect::<String>()
+    );
     let mut events = vec![sse_event_string(json!({
         "type":"content_block_start",
         "index":*next_content_index,
@@ -1595,7 +1603,27 @@ mod tests {
             .expect("search block");
         let search = &blocks[search_index]["content_block"];
         assert_eq!(search["name"], "web_search");
-        assert_eq!(search["input"]["query"], "Rust SSE");
+        let search_input_delta = events
+            .iter()
+            .find(|event| {
+                event_type(event) == Some("content_block_delta")
+                    && event["index"] == blocks[search_index]["index"]
+                    && event["delta"]["type"] == "input_json_delta"
+            })
+            .expect("search query input delta");
+        let search_input: Value = serde_json::from_str(
+            search_input_delta["delta"]["partial_json"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(search_input["query"], "Rust SSE");
+        let search_id = search["id"].as_str().unwrap();
+        let search_suffix = search_id.strip_prefix("srvtoolu_").unwrap();
+        assert_eq!(search_suffix.len(), 24);
+        assert!(search_suffix
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
         let result = blocks.get(search_index + 1).expect("paired search result");
         assert_eq!(result["content_block"]["type"], "web_search_tool_result");
         assert_eq!(

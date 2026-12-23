@@ -150,9 +150,15 @@ export default async function fixture(input, options) {
         return { message: "Action " + id, url: "https://example.invalid/action" };
       },
     },
+    config: (config) => {
+      config.provider.fixture = {
+        ...(config.provider.fixture ?? {}),
+        searches: input.magpie.chatSearches === true,
+      };
+    },
     provider: {
       id: "fixture",
-      models: async (_provider, { auth }) => {
+      models: async (provider, { auth }) => {
         if (!auth) throw new Error("fixture account is missing");
         const modelId = "model-" + (auth.key ?? auth.access);
         input.magpie.load(
@@ -182,6 +188,7 @@ export default async function fixture(input, options) {
             name: "Fixture model",
             tag: "listed",
             magpieSearchCards: input.magpie.searchCards === true,
+            magpieChatSearches: provider.searches === true,
           },
           [modelId + "@128k"]: {
             id: modelId + "@128k",
@@ -1561,6 +1568,7 @@ test("exposes Magpie load and tag metadata scoped to the selected account", asyn
   });
   const firstModel = first.models.find((model) => model.id === "model-key-a");
   assert.equal(firstModel?.magpieSearchCards, true);
+  assert.equal(firstModel?.magpieChatSearches, true);
   assert.equal(firstModel?.tag, "load test");
   assert.equal(firstModel?.load, 25);
   const sizedModel = first.models.find(
