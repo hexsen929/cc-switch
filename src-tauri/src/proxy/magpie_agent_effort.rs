@@ -388,7 +388,8 @@ pub fn apply_override(
                 thinking.insert("includeThoughts".into(), include);
             }
             let level = match effort {
-                "none" | "minimal" => "minimal",
+                "none" => "low",
+                "minimal" => "minimal",
                 "low" | "medium" | "high" => effort,
                 "xhigh" | "max" if efforts.iter().any(|level| level == effort) => effort,
                 "xhigh" | "max" => "high",
@@ -529,6 +530,45 @@ mod tests {
     }
 
     #[test]
+    fn distinguishes_antigravity_default_budget_from_an_explicit_model_effort() {
+        let preference = MagpieAgentEffortPreference {
+            agent_id: "agy-plugin".into(),
+            model_prefix: "magpie/".into(),
+            user_agent_prefixes: vec!["agy/".into()],
+            models: vec![MagpieEffortModel {
+                id: "gemini-4-hydrogen".into(),
+                reasoning: true,
+                efforts: vec!["low".into(), "high".into(), "xhigh".into()],
+            }],
+            effort: "xhigh".into(),
+        };
+        let prefs = [preference];
+        assert_eq!(
+            requested_override(
+                &prefs,
+                "agy/1.0",
+                "magpie/gemini-4-hydrogen",
+                &AppType::Agy,
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+                &json!({"generationConfig":{"thinkingConfig":{"thinkingBudget":-1}}}),
+            )
+            .as_deref(),
+            Some("xhigh"),
+        );
+        assert_eq!(
+            requested_override(
+                &prefs,
+                "agy/1.0",
+                "magpie/gemini-4-hydrogen",
+                &AppType::Agy,
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+                &json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}}),
+            ),
+            None,
+        );
+    }
+
+    #[test]
     fn applies_effort_in_each_supported_client_protocol() {
         let mut claude = json!({"model":"claude-model", "max_tokens":12000});
         apply_override(
@@ -586,6 +626,19 @@ mod tests {
         );
         assert_eq!(
             gemini["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
+        let mut gemini_minimal = json!({"model":"gemini-4-model"});
+        apply_override(
+            &AppType::Gemini,
+            "/v1beta/models/gemini-4-model:generateContent",
+            &mut gemini_minimal,
+            "gemini-4-model",
+            "minimal",
+            &[],
+        );
+        assert_eq!(
+            gemini_minimal["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "MINIMAL"
         );
 

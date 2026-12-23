@@ -154,8 +154,15 @@ export default async function fixture(input, options) {
       id: "fixture",
       models: async (_provider, { auth }) => {
         if (!auth) throw new Error("fixture account is missing");
+        const modelId = "model-" + (auth.key ?? auth.access);
+        input.magpie.load(
+          "fixture",
+          { [modelId]: 25 },
+          { account: input.magpie.account("fixture") },
+        );
+        input.magpie.tag("fixture", { [modelId]: "load test" });
         return {
-          ["model-" + (auth.key ?? auth.access)]: { id: "model-" + (auth.key ?? auth.access), name: "Fixture model" },
+          [modelId]: { id: modelId, name: "Fixture model" },
           ...(input.magpie.option("fixture", "freeOnly")
             ? { "model-free-only": { id: "model-free-only", name: "Free model" } }
             : {}),
@@ -1464,6 +1471,41 @@ test("persists private accounts across restarts and refreshes an account once", 
     modelIds(
       await client.call("provider.models", { account: "expiring-account" }),
     ).includes("model-refreshed-2"),
+  );
+});
+
+test("exposes Magpie load and tag metadata scoped to the selected account", async (t) => {
+  const { launch } = await fixture(t);
+  const { client } = await launch();
+  await client.call("provider.apiKey", {
+    provider: "fixture",
+    account: "card-a",
+    method: 1,
+    key: "key-a",
+  });
+  const first = await client.call("provider.models", {
+    provider: "fixture",
+    account: "card-a",
+  });
+  const firstModel = first.models.find((model) => model.id === "model-key-a");
+  assert.equal(firstModel?.tag, "load test");
+  assert.equal(firstModel?.load, 25);
+  await client.call("provider.apiKey", {
+    provider: "fixture",
+    account: "card-b",
+    method: 1,
+    key: "key-b",
+  });
+  const second = await client.call("provider.models", {
+    provider: "fixture",
+    account: "card-b",
+  });
+  const secondModel = second.models.find((model) => model.id === "model-key-b");
+  assert.equal(secondModel?.tag, "load test");
+  assert.equal(secondModel?.load, 25);
+  assert.equal(
+    second.models.some((model) => model.id === "model-key-a"),
+    false,
   );
 });
 

@@ -366,6 +366,71 @@ function providerOptionsFor(provider) {
   return values;
 }
 
+function reportPluginLoad(provider, loads, options) {
+  const id = text(provider, 200);
+  if (!id || !host.providers.has(id))
+    throw new TypeError(
+      "magpie.load: provider must be one of this package's providers",
+    );
+  if (!object(loads))
+    throw new TypeError(
+      "magpie.load: loads must map model ids to numbers or null",
+    );
+  if (options != null && !object(options))
+    throw new TypeError("magpie.load: options must be an object");
+  const account = text(options?.account, 260);
+  if (account && !host.accounts[storeKey(id, account)])
+    throw new TypeError(
+      "magpie.load: account must be one of this provider's accounts",
+    );
+  let taken = 0;
+  for (const [model, value] of Object.entries(loads).slice(0, 1000)) {
+    if (!model || model.length > 200 || /[\u0000-\u001f\u007f]/u.test(model))
+      continue;
+    const key = modelAnnotationKey(id, account, model);
+    if (value === null) {
+      host.magpieModelLoads.delete(key);
+      taken += 1;
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      host.magpieModelLoads.set(key, {
+        value: Math.min(10_000, Math.max(0, value)),
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      });
+      taken += 1;
+    }
+  }
+  while (host.magpieModelLoads.size > 4096)
+    host.magpieModelLoads.delete(host.magpieModelLoads.keys().next().value);
+  return taken;
+}
+
+function reportPluginTag(provider, tags) {
+  const id = text(provider, 200);
+  if (!id || !host.providers.has(id))
+    throw new TypeError(
+      "magpie.tag: provider must be one of this package's providers",
+    );
+  if (!object(tags))
+    throw new TypeError("magpie.tag: tags must map model ids to tags or null");
+  let taken = 0;
+  for (const [model, value] of Object.entries(tags).slice(0, 1000)) {
+    if (!model || model.length > 200 || /[\u0000-\u001f\u007f]/u.test(model))
+      continue;
+    const key = JSON.stringify([id, model]);
+    if (value === null) {
+      host.magpieModelTags.set(key, null);
+      taken += 1;
+    } else if (typeof value === "string") {
+      const cleaned = modelTag(value);
+      host.magpieModelTags.set(key, cleaned || null);
+      taken += 1;
+    }
+  }
+  while (host.magpieModelTags.size > 4096)
+    host.magpieModelTags.delete(host.magpieModelTags.keys().next().value);
+  return taken;
+}
+
 function makeClient() {
   const current = (id) => {
     const context = scope.getStore();
@@ -538,6 +603,8 @@ async function initialize(params, signal) {
       config: { provider: {} },
       defaultProvider: text(params.providerId),
       gatewayModules: [],
+      magpieModelLoads: new Map(),
+      magpieModelTags: new Map(),
       pluginReadsSkills: false,
     };
     host.pluginSettings = object(params.pluginSettings)
@@ -565,6 +632,11 @@ async function initialize(params, signal) {
           const c = scope.getStore();
           return c?.provider === provider ? (c.magpieEffort ?? "") : "";
         },
+        load: reportPluginLoad,
+        tag: reportPluginTag,
+        askedOnlySearches: true,
+        chatSearches: true,
+        searchCards: true,
         cardActions: true,
         checkinActionRequired: true,
       },
@@ -2243,7 +2315,47 @@ async function optionsFor(context, signal) {
   return kept;
 }
 
-function normalizeModels(value, provider) {
+function modelTag(value) {
+  if (typeof value !== "string") return "";
+  return Array.from(
+    value
+      .replace(/\s+/g, " ")
+      .replace(/[\p{Cc}\p{Cf}]/gu, "")
+      .trim(),
+  )
+    .slice(0, 16)
+    .join("")
+    .trim();
+}
+
+function modelAnnotationKey(provider, account, model) {
+  return JSON.stringify([provider, account ?? "", model]);
+}
+
+function modelAnnotations(provider, account, model) {
+  const tagKey = JSON.stringify([provider, model]);
+  const tagged = host.magpieModelTags.has(tagKey);
+  let load;
+  const accountKeys = account ? [account, ""] : [""];
+  for (const loadAccount of accountKeys) {
+    const key = modelAnnotationKey(provider, loadAccount, model);
+    const annotation = host.magpieModelLoads.get(key);
+    if (!annotation) continue;
+    if (annotation.expiresAt <= Date.now()) {
+      host.magpieModelLoads.delete(key);
+      continue;
+    }
+    load = annotation.value;
+    break;
+  }
+  return {
+    tag: tagged ? host.magpieModelTags.get(tagKey) : undefined,
+    load,
+    tagged,
+  };
+}
+
+function normalizeModels(value, provider, account) {
   const models = object(value) && object(value.models) ? value.models : value;
   const entries = Array.isArray(models)
     ? models.map((model, index) => [String(index), model])
@@ -2256,10 +2368,13 @@ function normalizeModels(value, provider) {
       typeof value === "string" ? { id: value } : object(value) ? value : {};
     const id = text(model.id ?? key);
     if (!id) continue;
+    const annotations = modelAnnotations(provider, account, id);
     out.push({
       ...clone(model),
       id,
       name: text(model.name, 256) || id,
+      tag: modelTag(annotations.tagged ? annotations.tag : model.tag),
+      ...(annotations.load !== undefined ? { load: annotations.load } : {}),
       ownedBy: provider,
     });
   }
@@ -2297,7 +2412,9 @@ async function models(params, signal) {
             ),
           )
         : given.models;
-  return { models: normalizeModels(result, context.provider) };
+  return {
+    models: normalizeModels(result, context.provider, context.account),
+  };
 }
 
 function timestamp(value) {
