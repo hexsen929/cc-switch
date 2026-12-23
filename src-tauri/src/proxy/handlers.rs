@@ -1795,6 +1795,7 @@ pub async fn handle_chat_completions(
         extensions.get::<crate::proxy::gateway_auth::AuthedKey>(),
     )
     .await?;
+    ctx.strip_magpie_search_cards = true;
     ctx.magpie_gateway_runs = gateway_hooks.runs;
     ctx.capture_magpie_gateway_request(&body);
     ctx.track_route(&extensions, &headers, &body);

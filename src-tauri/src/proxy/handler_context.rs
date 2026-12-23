@@ -169,6 +169,9 @@ pub struct RequestContext {
     /// Gateway package runs opened by the shared Magpie request hook. These
     /// request-local IDs carry hook state through response/event callbacks.
     pub(crate) magpie_gateway_runs: Vec<MagpieGatewayRun>,
+    /// Chat passthrough matches Magpie's contract by removing its private
+    /// `magpie_search` extension field before returning the response.
+    pub(crate) strip_magpie_search_cards: bool,
     /// Bounded request snapshot available to Magpie onResponse callbacks.
     pub(crate) magpie_gateway_request: Option<serde_json::Value>,
     /// 用量记录用这个 ID，不按响应现算。Antigravity 的 genai 请求由 `labels` 拼出
@@ -741,6 +744,7 @@ impl RequestContext {
             is_stack,
             gateway_key_id: authed.map(|ak| ak.id.clone()),
             magpie_gateway_runs: Vec::new(),
+            strip_magpie_search_cards: false,
             magpie_gateway_request: None,
             usage_request_id: None,
         };

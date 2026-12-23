@@ -2466,6 +2466,18 @@ pub(crate) fn chat_completion_to_response_with_context(
     {
         output.push(reasoning_item);
     }
+    let reported_searches = body
+        .pointer("/usage/magpie_searches")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(100);
+    for index in 0..reported_searches {
+        output.push(json!({
+            "id": format!("ws_ccswitch_{index}"),
+            "type": "web_search_call",
+            "status": "completed"
+        }));
+    }
     if let Some(message_item) =
         chat_message_to_response_output_item(message, &response_id, message_phase)
     {

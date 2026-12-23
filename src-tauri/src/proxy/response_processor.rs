@@ -216,7 +216,8 @@ pub async fn handle_streaming(
     } else {
         None
     };
-    if force_response_model.is_some() {
+    let strip_magpie_search = ctx.strip_magpie_search_cards && stream_content_encoding.is_none();
+    if force_response_model.is_some() || strip_magpie_search {
         strip_entity_headers_for_rebuilt_body(&mut response_headers);
     }
 
@@ -228,7 +229,7 @@ pub async fn handle_streaming(
     }
 
     // 创建字节流
-    let stream = response.bytes_stream();
+    let stream = strip_magpie_search_sse(response.bytes_stream(), strip_magpie_search);
 
     // 创建使用量收集器；关闭 usage logging 时不要在流式热路径上解析每个 SSE event。
     let usage_collector = create_usage_collector(ctx, state, status.as_u16(), parser_config);
@@ -364,7 +365,7 @@ pub async fn handle_non_streaming(
         } else {
             Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
+    let (mut response_headers, status, mut body_bytes) =
         match read_decoded_body(response, ctx.tag, body_timeout).await {
             Ok(decoded) => decoded,
             Err(error) => {
@@ -373,6 +374,13 @@ pub async fn handle_non_streaming(
                 return Err(error);
             }
         };
+    if ctx.strip_magpie_search_cards {
+        let (cleaned, changed) = strip_magpie_search_json_body(body_bytes);
+        body_bytes = cleaned;
+        if changed {
+            strip_entity_headers_for_rebuilt_body(&mut response_headers);
+        }
+    }
     if terminal_hook.is_some()
         && status.is_success()
         && terminal_json_response_succeeded(&body_bytes)
@@ -585,6 +593,148 @@ pub async fn process_response(
         handle_non_streaming(response, ctx, state, parser_config, connection_guard).await
     }?;
     ctx.restore_response(response)
+}
+
+fn find_sse_frame_boundary_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while at < bytes.len() {
+        let first_end = match bytes[at] {
+            b'\n' => at + 1,
+            b'\r' if bytes.get(at + 1) == Some(&b'\n') => at + 2,
+            b'\r' => at + 1,
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        if first_end == bytes.len() {
+            return None;
+        }
+        let second_end = match bytes[first_end] {
+            b'\n' => first_end + 1,
+            b'\r' if bytes.get(first_end + 1) == Some(&b'\n') => first_end + 2,
+            b'\r' => first_end + 1,
+            _ => {
+                at = first_end;
+                continue;
+            }
+        };
+        return Some((at, second_end));
+    }
+    None
+}
+
+/// Remove Magpie's private Chat stream card extension while preserving all
+/// unrelated SSE bytes, including their original line endings.
+fn strip_magpie_search_sse_frame(frame: &[u8]) -> Option<Vec<u8>> {
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return Some(frame.to_vec());
+    };
+    let data = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .collect::<Vec<_>>();
+    if data.is_empty() {
+        return Some(frame.to_vec());
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&data.join("\n")) else {
+        return Some(frame.to_vec());
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Some(frame.to_vec());
+    };
+    if object.remove("magpie_search").is_none() {
+        return Some(frame.to_vec());
+    }
+    let has_choices = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| !choices.is_empty());
+    let has_usage = value.get("usage").is_some_and(|usage| !usage.is_null());
+    let has_error = value.get("error").is_some_and(|error| !error.is_null());
+    if !has_choices && !has_usage && !has_error {
+        return None;
+    }
+
+    let mut metadata = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with("data:") {
+            metadata.push(line);
+        }
+    }
+    let mut output = metadata.join("\n");
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    output.push_str("data: ");
+    output.push_str(&serde_json::to_string(&value).unwrap_or_default());
+    Some(output.into_bytes())
+}
+
+fn strip_magpie_search_json_body(body: Bytes) -> (Bytes, bool) {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+        return (body, false);
+    };
+    let Some(object) = value.as_object_mut() else {
+        return (body, false);
+    };
+    if object.remove("magpie_search").is_none() {
+        return (body, false);
+    }
+    let cleaned = serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body);
+    (cleaned, true)
+}
+
+fn strip_magpie_search_sse(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    enabled: bool,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    async_stream::stream! {
+        tokio::pin!(stream);
+        let mut pending = Vec::<u8>::new();
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(bytes) => {
+                    if !enabled {
+                        yield Ok(bytes);
+                        continue;
+                    }
+                    pending.extend_from_slice(&bytes);
+                    while let Some((frame_end, delimiter_end)) = find_sse_frame_boundary_bytes(&pending) {
+                        let delimiter = pending[frame_end..delimiter_end].to_vec();
+                        let frame = pending.drain(..frame_end).collect::<Vec<_>>();
+                        let _ = pending.drain(..delimiter_end - frame_end);
+                        if let Some(mut sanitized) = strip_magpie_search_sse_frame(&frame) {
+                            sanitized.extend_from_slice(&delimiter);
+                            yield Ok(Bytes::from(sanitized));
+                        }
+                    }
+                    if pending.len() > MAX_PENDING_SSE_BYTES {
+                        // Preserve oversized/undelimited upstream data and let
+                        // the normal response path enforce its own SSE budget.
+                        yield Ok(Bytes::from(std::mem::take(&mut pending)));
+                    }
+                }
+                Err(error) => {
+                    if !enabled {
+                        yield Err(error);
+                        return;
+                    }
+                    if !pending.is_empty() {
+                        yield Ok(Bytes::from(std::mem::take(&mut pending)));
+                    }
+                    yield Err(error);
+                    return;
+                }
+            }
+        }
+        if enabled && !pending.is_empty() {
+            if let Some(frame) = strip_magpie_search_sse_frame(&pending) {
+                yield Ok(Bytes::from(frame));
+            }
+        }
+    }
 }
 
 fn finish_magpie_runs_after_stream(
@@ -2296,6 +2446,49 @@ mod tests {
     use rust_decimal::Decimal;
     use std::str::FromStr;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn magpie_search_passthrough_filter_drops_only_cards_and_removes_mixed_fields() {
+        let input = concat!(
+            "data: {\"id\":\"c1\",\"choices\":[],\"magpie_search\":{\"query\":\"q\",\"hits\":[]}}\r\n\r\n",
+            "event: chunk\r\ndata: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"answer\"}}],\"magpie_search\":{\"query\":\"q\",\"hits\":[]}}\r\n\r\n",
+            "data: [DONE]\n\n"
+        );
+        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(input))]);
+        let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
+            .collect()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        let output = String::from_utf8(output.concat()).unwrap();
+        assert!(!output.contains("\"magpie_search\""));
+        assert!(!output.contains("\"choices\":[]"));
+        assert!(output.contains("\"content\":\"answer\""));
+        assert!(output.contains("data: [DONE]\n\n"));
+
+        let no_cards = "event: message\r\ndata: {\"text\":\"unchanged\"}\r\n\r\n";
+        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(no_cards))]);
+        let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
+            .collect()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(String::from_utf8(output.concat()).unwrap(), no_cards);
+    }
+
+    #[test]
+    fn magpie_search_whole_chat_response_removes_only_the_private_extension() {
+        let original = Bytes::from_static(
+            br#"{"id":"c1","choices":[{"message":{"content":"ok"}}],"magpie_search":{"query":"q","hits":[]}}"#,
+        );
+        let (cleaned, changed) = strip_magpie_search_json_body(original);
+        assert!(changed);
+        let value: Value = serde_json::from_slice(&cleaned).unwrap();
+        assert!(value.get("magpie_search").is_none());
+        assert_eq!(value["choices"][0]["message"]["content"], "ok");
+    }
 
     #[test]
     fn magpie_stream_reply_uses_response_completed_object() {

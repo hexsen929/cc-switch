@@ -2332,6 +2332,28 @@ fn chat_completion_to_response_reads_mistral_thinking_chunks() {
 }
 
 #[test]
+fn chat_completion_to_response_emits_magpie_search_usage_items_before_the_answer() {
+    let input = json!({
+        "id":"chatcmpl-search-usage",
+        "model":"search-model",
+        "choices":[{
+            "finish_reason":"stop",
+            "message":{"role":"assistant","content":"Search completed."}
+        }],
+        "usage":{"prompt_tokens":4,"completion_tokens":2,"magpie_searches":2}
+    });
+    let result =
+        chat_completion_to_response_with_context(input, &CodexToolContext::default()).unwrap();
+    let output = result["output"].as_array().unwrap();
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0]["type"], "web_search_call");
+    assert_eq!(output[1]["type"], "web_search_call");
+    assert_eq!(output[2]["type"], "message");
+    assert_eq!(output[0]["id"], "ws_ccswitch_0");
+    assert_eq!(output[1]["id"], "ws_ccswitch_1");
+}
+
+#[test]
 fn chat_completion_to_response_unwraps_data_envelope() {
     // #5658：ClinePass 把非流式 Chat 响应包在 data 里
     let input = json!({

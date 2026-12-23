@@ -177,7 +177,12 @@ export default async function fixture(input, options) {
           error: "vendor rejected the usage-key request",
         });
         return {
-          [modelId]: { id: modelId, name: "Fixture model", tag: "listed" },
+          [modelId]: {
+            id: modelId,
+            name: "Fixture model",
+            tag: "listed",
+            magpieSearchCards: input.magpie.searchCards === true,
+          },
           [modelId + "@128k"]: {
             id: modelId + "@128k",
             name: "Fixture sized model",
@@ -1535,6 +1540,7 @@ test("exposes Magpie load and tag metadata scoped to the selected account", asyn
     account: "card-a",
   });
   const firstModel = first.models.find((model) => model.id === "model-key-a");
+  assert.equal(firstModel?.magpieSearchCards, true);
   assert.equal(firstModel?.tag, "load test");
   assert.equal(firstModel?.load, 25);
   const sizedModel = first.models.find(

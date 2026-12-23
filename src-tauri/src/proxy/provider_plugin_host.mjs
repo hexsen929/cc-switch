@@ -710,6 +710,7 @@ async function initialize(params, signal) {
         tag: reportPluginTag,
         usage: reportPluginUsage,
         askedOnlySearches: true,
+        searchCards: true,
         cardActions: true,
         checkinActionRequired: true,
       },
