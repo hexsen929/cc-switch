@@ -372,7 +372,7 @@ fn search_citations_for_line(line: &str, hits: &[MagpieSearchHit]) -> Vec<Value>
                 "url":url,
                 "title":hit.title.chars().take(256).collect::<String>(),
                 "encrypted_index":"",
-                "cited_text":hit.cited_text.chars().take(150).collect::<String>()
+                "cited_text":hit.cited_text.trim().chars().take(150).collect::<String>()
             }),
         ));
     }
@@ -546,13 +546,23 @@ fn converted_block_events(
             open_tool_block_indices,
         )
     } else {
-        non_tool_block_events(
+        let mut events = flush_search_cited_text(
+            search_citation_buffer,
+            search_citation_held_whitespace,
+            search_citation_hits,
+            next_content_index,
+            current_non_tool_block_type,
+            current_non_tool_block_index,
+            open_tool_block_indices,
+        );
+        events.extend(non_tool_block_events(
             block_type,
             text,
             next_content_index,
             current_non_tool_block_type,
             current_non_tool_block_index,
-        )
+        ));
+        events
     }
 }
 
