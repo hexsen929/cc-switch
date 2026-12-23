@@ -211,7 +211,7 @@ pub fn requested_override(
             entry
                 .user_agent_prefixes
                 .iter()
-                .filter(|prefix| user_agent.starts_with(prefix.as_str()))
+                .filter(|prefix| user_agent.starts_with(&prefix.to_ascii_lowercase()))
                 .map(|prefix| (prefix.len(), entry))
                 .max_by_key(|(length, _)| *length)
         })
@@ -260,7 +260,7 @@ pub fn declared_model_efforts(
             entry
                 .user_agent_prefixes
                 .iter()
-                .filter(|prefix| user_agent.starts_with(prefix.as_str()))
+                .filter(|prefix| user_agent.starts_with(&prefix.to_ascii_lowercase()))
                 .map(|prefix| (prefix.len(), entry))
                 .max_by_key(|(length, _)| *length)
         })
