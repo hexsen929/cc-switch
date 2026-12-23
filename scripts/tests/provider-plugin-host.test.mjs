@@ -908,6 +908,26 @@ test("provides Magpie's default account-risk message for a true declaration", as
   );
 });
 
+test("normalizes Magpie Provider risk notes and falls back for unsafe control text", async (t) => {
+  const longNote = "界".repeat(301);
+  const { launch } = await fixture(t, [], longNote);
+  const { initialized } = await launch();
+  const note = initialized.providers.find(
+    (provider) => provider.id === "fixture",
+  )?.risk?.note;
+  assert.equal(Array.from(note ?? "").length, 300);
+  assert.equal(note?.endsWith("…"), true);
+
+  const unsafe = await fixture(t, [], "vendor\u202Emay ban accounts");
+  const unsafeInitialized = await unsafe.launch();
+  assert.deepEqual(
+    unsafeInitialized.initialized.providers.find(
+      (provider) => provider.id === "fixture",
+    )?.risk,
+    { atRisk: true },
+  );
+});
+
 test("gives Library skill metadata and named SKILL.md reads only to opted-in tools", async (t) => {
   const { root, launch } = await fixture(t, ["skills:read"]);
   const { client } = await launch();

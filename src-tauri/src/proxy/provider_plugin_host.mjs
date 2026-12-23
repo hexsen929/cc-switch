@@ -382,13 +382,15 @@ function declaredProviderRisk(manifest, providerId) {
   const risk = provider.risk;
   if (risk === true) return { atRisk: true };
   if (typeof risk !== "string") return undefined;
-  const note = text(risk, 300)
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return note
-    ? { atRisk: true, note: Array.from(note).slice(0, 300).join("") }
-    : undefined;
+  const note = risk.trim().split(/\s+/u).join(" ");
+  if (!note) return undefined;
+  if (/[\p{Cc}\p{Cf}]/u.test(note)) return { atRisk: true };
+  const characters = Array.from(note);
+  const limited =
+    characters.length > 300
+      ? `${characters.slice(0, 299).join("").trimEnd()}…`
+      : note;
+  return { atRisk: true, note: limited };
 }
 
 function reportPluginLoad(provider, loads, options) {
