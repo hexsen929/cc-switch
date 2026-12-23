@@ -283,6 +283,7 @@ describe("Provider plugin lifecycle UI", () => {
         {
           id: "example",
           name: "Example Provider",
+          searches: true,
           risk: { atRisk: true },
           options: [
             {
@@ -332,6 +333,11 @@ describe("Provider plugin lifecycle UI", () => {
     expect(screen.getByTestId("provider-plugin-auth-method")).toHaveTextContent(
       "Browser authorization",
     );
+    expect(
+      screen.getByText(
+        /This Provider says its upstream handles native web-search tools/,
+      ),
+    ).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Start plugin sign-in" }),
     );

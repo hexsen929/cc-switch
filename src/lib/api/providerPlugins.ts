@@ -183,6 +183,7 @@ export interface ProviderPluginRuntimeOption {
 export interface ProviderPluginRuntimeProvider {
   id: string;
   name?: string;
+  searches?: boolean;
   risk?: { atRisk: boolean; note?: string };
   methods?: ProviderPluginAuthMethod[];
   options?: ProviderPluginRuntimeOption[];

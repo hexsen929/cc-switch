@@ -1990,6 +1990,7 @@ function info() {
       return {
         id,
         name: data.name,
+        searches: data.searches === true,
         ...(host.magpieProviderRisks.get(id)
           ? { risk: host.magpieProviderRisks.get(id) }
           : {}),

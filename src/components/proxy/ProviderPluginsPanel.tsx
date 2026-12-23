@@ -1940,6 +1940,14 @@ export function ProviderPluginsPanel({
                 {providerRiskNote}
               </p>
             )}
+            {runtimeProvider?.searches && (
+              <p role="status" className="text-xs text-fg-2">
+                {t("providerPlugins.magpieNativeSearch", {
+                  defaultValue:
+                    "This Provider says its upstream handles native web-search tools. Direct Chat requests preserve the client tool definition.",
+                })}
+              </p>
+            )}
             {(runtimeProvider?.options?.length ?? 0) > 0 && (
               <fieldset className="space-y-2 pt-2">
                 <legend className="text-xs font-medium">

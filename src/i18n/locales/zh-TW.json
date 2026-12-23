@@ -7132,6 +7132,7 @@
     "magpieActionFailed": "Magpie 動作執行失敗。",
     "providerCapabilityPermission": "包含 Provider 登入、模型、額度和轉發介面。僅含 Agent、頁面、工具、搜尋、中介軟體或隱私擴充的套件可關閉。",
     "magpieExtensionsPermission": "探索套件中的 Magpie Agent、頁面、面板/動作和隱私宣告。探索不代表每項宣告都有執行介面。",
-    "magpieProviderRisk": "此插件作者提醒，上游可能會停用或封鎖在其自家應用程式之外使用的帳戶。請使用即使失去也能承受的帳戶。"
+    "magpieProviderRisk": "此插件作者提醒，上游可能會停用或封鎖在其自家應用程式之外使用的帳戶。請使用即使失去也能承受的帳戶。",
+    "magpieNativeSearch": "此 Provider 表示上游服務會處理原生網頁搜尋工具。直接 Chat 請求會保留用戶端的工具定義。"
   }
 }

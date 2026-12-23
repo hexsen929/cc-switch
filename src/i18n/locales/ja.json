@@ -7132,6 +7132,7 @@
     "magpieActionFailed": "Magpie アクションに失敗しました。",
     "providerCapabilityPermission": "Provider のログイン、モデル、利用量、転送フックを含めます。Agent、Page、Tools、Search、middleware、Privacy だけのパッケージでは無効にできます。",
     "magpieExtensionsPermission": "パッケージ内の Magpie Agent、Page、Panel/Action、Privacy 宣言を検出します。検出は実行ブリッジの対応を意味しません。",
-    "magpieProviderRisk": "このプラグインの作者は、ベンダーが自社アプリ以外で使用されたアカウントを停止または禁止する可能性があると警告しています。失っても構わないアカウントを使用してください。"
+    "magpieProviderRisk": "このプラグインの作者は、ベンダーが自社アプリ以外で使用されたアカウントを停止または禁止する可能性があると警告しています。失っても構わないアカウントを使用してください。",
+    "magpieNativeSearch": "この Provider は、上流サービスがネイティブ Web 検索ツールに対応すると申告しています。直接 Chat リクエストではクライアントのツール定義を保持します。"
   }
 }

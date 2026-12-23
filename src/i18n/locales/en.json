@@ -7132,6 +7132,7 @@
     "magpieActionFailed": "The Magpie action failed.",
     "providerCapabilityPermission": "Include Provider login/model/quota hooks. Disable this for packages that only contain Agent, Page, Tools, Search, middleware or privacy extensions.",
     "magpieExtensionsPermission": "Discover Magpie Agent, Page, panel/action and privacy declarations in this package. This does not grant a runtime bridge to every declaration.",
-    "magpieProviderRisk": "This plugin's author warns that its vendor may suspend or ban an account it sees used outside the vendor's own apps. Use an account you can afford to lose."
+    "magpieProviderRisk": "This plugin's author warns that its vendor may suspend or ban an account it sees used outside the vendor's own apps. Use an account you can afford to lose.",
+    "magpieNativeSearch": "This Provider says its upstream handles native web-search tools. Direct Chat requests preserve the client tool definition."
   }
 }
