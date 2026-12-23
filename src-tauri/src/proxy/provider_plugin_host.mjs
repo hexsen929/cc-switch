@@ -497,8 +497,8 @@ function reportPluginUsage(provider, call) {
     cost: null,
     session: "",
     kind,
-    ...(count(call.status, 999) > 0 ? { status: count(call.status, 999) } : {}),
-    ...(count(call.ms) > 0 ? { ms: count(call.ms) } : {}),
+    status: count(call.status, 999),
+    ms: count(call.ms),
     ...(error ? { error } : {}),
   };
   return host.reportedCalls?.merge(id, account, [row]) === 1;

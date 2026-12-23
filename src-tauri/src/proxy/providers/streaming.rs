@@ -46,6 +46,12 @@ struct MagpieSearchHit {
     cited_text: String,
 }
 
+fn is_http_search_url(raw: &str) -> bool {
+    let raw = raw.trim();
+    raw.len() <= 4_096
+        && url::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 #[derive(Debug, Deserialize)]
 struct StreamChoice {
     delta: Delta,
@@ -248,11 +254,7 @@ fn magpie_search_card_events(card: MagpieSearchCard, next_content_index: &mut u3
         .take(100)
         .filter_map(|hit| {
             let url = hit.url.trim();
-            if url.len() > 4_096 {
-                return None;
-            }
-            let parsed = url::Url::parse(url).ok()?;
-            if !matches!(parsed.scheme(), "http" | "https") || !seen.insert(url.to_owned()) {
+            if !is_http_search_url(url) || !seen.insert(url.to_owned()) {
                 return None;
             }
             let mut result = json!({
@@ -315,6 +317,9 @@ fn search_citations_for_line(line: &str, hits: &[MagpieSearchHit]) -> Vec<Value>
     let mut seen = HashSet::new();
     for hit in hits {
         let url = hit.url.trim();
+        if !is_http_search_url(url) {
+            continue;
+        }
         let base = url.trim_end_matches('/');
         if base.is_empty() || !seen.insert(base.to_owned()) {
             continue;
@@ -807,11 +812,8 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
 
                                     if let Some(card) = chunk.magpie_search {
                                         let query = card.query.trim();
-                                        let has_hit = card.hits.iter().any(|hit| {
-                                            url::Url::parse(hit.url.trim()).is_ok_and(|url| {
-                                                matches!(url.scheme(), "http" | "https")
-                                            })
-                                        });
+                                        let has_hit =
+                                            card.hits.iter().any(|hit| is_http_search_url(&hit.url));
                                         if (!query.is_empty() || has_hit) && search_card_count < 100 {
                                             if !has_sent_message_start {
                                                 let event = json!({
@@ -849,7 +851,12 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                             ) {
                                                 yield Ok(Bytes::from(sse_data));
                                             }
-                                            let citation_hits = card.hits.clone();
+                                            let citation_hits = card
+                                                .hits
+                                                .iter()
+                                                .filter(|hit| is_http_search_url(&hit.url))
+                                                .cloned()
+                                                .collect::<Vec<_>>();
                                             let card_events = magpie_search_card_events(
                                                 card,
                                                 &mut next_content_index,
