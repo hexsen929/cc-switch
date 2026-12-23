@@ -886,7 +886,11 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                     yield Ok(Bytes::from(sse_data));
                                                 }
                                                 search_card_count += 1;
-                                                search_citation_hits.extend(citation_hits);
+                                                let remaining_citation_slots =
+                                                    1_000_usize.saturating_sub(search_citation_hits.len());
+                                                search_citation_hits.extend(
+                                                    citation_hits.into_iter().take(remaining_citation_slots),
+                                                );
                                                 if let Some((_, usage_json)) =
                                                     pending_message_delta.as_mut()
                                                 {
