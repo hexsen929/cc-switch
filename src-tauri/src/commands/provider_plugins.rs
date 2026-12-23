@@ -1513,6 +1513,7 @@ pub async fn refresh_provider_plugin_models(
     }
     let input = plugin_hook_input(&plugin, &provider);
     let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Models, input).await?;
+    let searches = provider_plugin_searches(&output);
     let models = output.get("models").cloned().unwrap_or(output);
     let models = models
         .as_array()
@@ -1531,7 +1532,7 @@ pub async fn refresh_provider_plugin_models(
     let mut updated = provider;
     updated.settings_config["pluginModels"] =
         serde_json::Value::Array(persisted_plugin_models(models));
-    if let Some(searches) = provider_plugin_searches(&output) {
+    if let Some(searches) = searches {
         updated.settings_config["pluginSearches"] = serde_json::Value::Bool(searches);
     } else if let Some(config) = updated.settings_config.as_object_mut() {
         config.remove("pluginSearches");
