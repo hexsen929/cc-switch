@@ -50,18 +50,32 @@ describe("saved routing card model discovery", () => {
   it("includes models discovered by a bound Provider plugin in the route picker", () => {
     const p = card({
       pluginModels: [
-        { id: "plugin-model-a", ownedBy: "Example" },
+        {
+          id: "plugin-model-a",
+          ownedBy: "Example",
+          tag: "fast model",
+          load: 125,
+        },
         { id: "plugin-model-b" },
       ],
     });
     expect(configuredRouteModels("claude", p)).toEqual([
-      { id: "plugin-model-a", ownedBy: "Example" },
+      {
+        id: "plugin-model-a",
+        ownedBy: "Example",
+        tag: "fast model",
+      },
       { id: "plugin-model-b", ownedBy: null },
     ]);
   });
   it("refreshes a bound plugin's own catalog instead of querying a generic endpoint", async () => {
     const pluginModels = [
-      { id: "plugin-model-a", owned_by: "Example Provider" },
+      {
+        id: "plugin-model-a",
+        owned_by: "Example Provider",
+        tag: "pro",
+        load: 200,
+      },
       { id: "plugin-model-b" },
     ];
     invoke.mockResolvedValue(pluginModels);
@@ -71,7 +85,12 @@ describe("saved routing card model discovery", () => {
     );
 
     await expect(fetchRoutingModels("claude", provider)).resolves.toEqual([
-      { id: "plugin-model-a", ownedBy: "Example Provider" },
+      {
+        id: "plugin-model-a",
+        ownedBy: "Example Provider",
+        tag: "pro",
+        load: 200,
+      },
       { id: "plugin-model-b", ownedBy: null },
     ]);
     expect(invoke).toHaveBeenCalledTimes(1);

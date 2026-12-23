@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "最大輸出 Token",
       "contextPlaceholder": "例如 128000",
       "outputPlaceholder": "例如 32000"
-    }
+    },
+    "modelLoadPercent": "負載 {{percent}}%"
   },
   "copilot": {
     "automaticFormat": "由路由依模型自動選擇",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "快取讀取／寫入 Token 數",
     "outsideCallsCost": "回報費用",
     "outsideCallsSession": "工作階段",
+    "outsideCallsDetails": "工作階段／錯誤",
+    "outsideCallsKind": "類型 {{kind}}",
+    "outsideCallsStatus": "狀態 {{status}}",
+    "outsideCallsDuration": "耗時 {{ms}} 毫秒",
     "days": "{{count}} 天",
     "scheduledCheckin": "每日自動 Provider 簽到",
     "scheduledCheckinDescription": "每約 30 分鐘檢查一次所選帳戶。外掛可能會連線至 Provider。",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "Magpie 動作已完成。",
     "magpieActionFailed": "Magpie 動作執行失敗。",
     "providerCapabilityPermission": "包含 Provider 登入、模型、額度和轉發介面。僅含 Agent、頁面、工具、搜尋、中介軟體或隱私擴充的套件可關閉。",
-    "magpieExtensionsPermission": "探索套件中的 Magpie Agent、頁面、面板/動作和隱私宣告。探索不代表每項宣告都有執行介面。"
+    "magpieExtensionsPermission": "探索套件中的 Magpie Agent、頁面、面板/動作和隱私宣告。探索不代表每項宣告都有執行介面。",
+    "magpieProviderRisk": "此插件作者提醒，上游可能會停用或封鎖在其自家應用程式之外使用的帳戶。請使用即使失去也能承受的帳戶。"
   }
 }

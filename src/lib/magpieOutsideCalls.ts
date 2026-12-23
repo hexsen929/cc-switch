@@ -8,6 +8,10 @@ export interface MagpieOutsideCall {
   cacheWriteTokens: number;
   cost: number | null;
   session: string;
+  kind?: string;
+  status?: number;
+  durationMs?: number;
+  error?: string;
 }
 
 const MAX_CALLS = 2_000;
@@ -58,6 +62,23 @@ export function parseMagpieOutsideCalls(value: unknown): MagpieOutsideCall[] {
       cacheWriteTokens: boundedCount(call.cache_write),
       cost,
       session: boundedText(call.session, 500),
+      ...(typeof call.kind === "string" && /^[a-z0-9_-]{1,40}$/.test(call.kind)
+        ? { kind: call.kind }
+        : {}),
+      ...(typeof call.status === "number" &&
+      Number.isInteger(call.status) &&
+      call.status >= 0 &&
+      call.status <= 999
+        ? { status: call.status }
+        : {}),
+      ...(typeof call.ms === "number" &&
+      Number.isFinite(call.ms) &&
+      call.ms >= 0
+        ? { durationMs: Math.min(MAX_COUNTER, Math.round(call.ms)) }
+        : {}),
+      ...(typeof call.error === "string"
+        ? { error: boundedText(call.error, 500) }
+        : {}),
     });
   }
   return output.sort((left, right) => right.timestamp - left.timestamp);

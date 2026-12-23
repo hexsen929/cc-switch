@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "Max output tokens",
       "contextPlaceholder": "e.g. 128000",
       "outputPlaceholder": "e.g. 32000"
-    }
+    },
+    "modelLoadPercent": "load {{percent}}%"
   },
   "copilot": {
     "automaticFormat": "Selected automatically by routing",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "Cache read / cache write tokens",
     "outsideCallsCost": "Reported cost",
     "outsideCallsSession": "Session",
+    "outsideCallsDetails": "Session / error",
+    "outsideCallsKind": "Kind {{kind}}",
+    "outsideCallsStatus": "Status {{status}}",
+    "outsideCallsDuration": "Duration {{ms}} ms",
     "days": "{{count}} days",
     "scheduledCheckin": "Automatic daily provider check-ins",
     "scheduledCheckinDescription": "Selected accounts are checked about every 30 minutes. The plugin may contact its provider.",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "The Magpie action completed.",
     "magpieActionFailed": "The Magpie action failed.",
     "providerCapabilityPermission": "Include Provider login/model/quota hooks. Disable this for packages that only contain Agent, Page, Tools, Search, middleware or privacy extensions.",
-    "magpieExtensionsPermission": "Discover Magpie Agent, Page, panel/action and privacy declarations in this package. This does not grant a runtime bridge to every declaration."
+    "magpieExtensionsPermission": "Discover Magpie Agent, Page, panel/action and privacy declarations in this package. This does not grant a runtime bridge to every declaration.",
+    "magpieProviderRisk": "This plugin's author warns that its vendor may suspend or ban an account it sees used outside the vendor's own apps. Use an account you can afford to lose."
   }
 }

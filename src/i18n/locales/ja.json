@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "最大出力トークン",
       "contextPlaceholder": "例: 128000",
       "outputPlaceholder": "例: 32000"
-    }
+    },
+    "modelLoadPercent": "負荷 {{percent}}%"
   },
   "copilot": {
     "automaticFormat": "モデルに応じてルーティングが自動選択",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "キャッシュ読み込み／書き込みトークン",
     "outsideCallsCost": "報告された費用",
     "outsideCallsSession": "セッション",
+    "outsideCallsDetails": "セッション／エラー",
+    "outsideCallsKind": "種類 {{kind}}",
+    "outsideCallsStatus": "ステータス {{status}}",
+    "outsideCallsDuration": "所要時間 {{ms}} ミリ秒",
     "days": "{{count}} 日",
     "scheduledCheckin": "Provider の毎日の自動チェックイン",
     "scheduledCheckinDescription": "選択したアカウントを約 30 分ごとに確認します。プラグインが Provider に接続する場合があります。",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "Magpie アクションが完了しました。",
     "magpieActionFailed": "Magpie アクションに失敗しました。",
     "providerCapabilityPermission": "Provider のログイン、モデル、利用量、転送フックを含めます。Agent、Page、Tools、Search、middleware、Privacy だけのパッケージでは無効にできます。",
-    "magpieExtensionsPermission": "パッケージ内の Magpie Agent、Page、Panel/Action、Privacy 宣言を検出します。検出は実行ブリッジの対応を意味しません。"
+    "magpieExtensionsPermission": "パッケージ内の Magpie Agent、Page、Panel/Action、Privacy 宣言を検出します。検出は実行ブリッジの対応を意味しません。",
+    "magpieProviderRisk": "このプラグインの作者は、ベンダーが自社アプリ以外で使用されたアカウントを停止または禁止する可能性があると警告しています。失っても構わないアカウントを使用してください。"
   }
 }

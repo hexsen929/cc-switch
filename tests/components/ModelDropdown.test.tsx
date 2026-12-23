@@ -3,6 +3,20 @@ import { describe, expect, it, vi } from "vitest";
 import { ModelDropdown } from "@/components/providers/forms/shared/ModelDropdown";
 
 describe("ModelDropdown", () => {
+  it("shows Magpie model tags and live load beside the selected model", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    render(
+      <ModelDropdown
+        models={[{ id: "model-a", ownedBy: "example", tag: "pro", load: 125 }]}
+        onSelect={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    expect(
+      await screen.findByRole("option", { name: /model-a pro load 125%/ }),
+    ).toBeVisible();
+  });
+
   it("exposes a labelled search input and filters by vendor", async () => {
     const onSelect = vi.fn();
     Element.prototype.scrollIntoView = vi.fn();

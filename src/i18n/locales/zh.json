@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "最大输出 Token",
       "contextPlaceholder": "例如 128000",
       "outputPlaceholder": "例如 32000"
-    }
+    },
+    "modelLoadPercent": "负载 {{percent}}%"
   },
   "copilot": {
     "automaticFormat": "由路由按模型自动选择",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "缓存读取／写入 Token 数",
     "outsideCallsCost": "报告费用",
     "outsideCallsSession": "会话",
+    "outsideCallsDetails": "会话／错误",
+    "outsideCallsKind": "类型 {{kind}}",
+    "outsideCallsStatus": "状态码 {{status}}",
+    "outsideCallsDuration": "耗时 {{ms}} 毫秒",
     "days": "{{count}} 天",
     "scheduledCheckin": "每日自动 Provider 签到",
     "scheduledCheckinDescription": "约每 30 分钟检查一次所选账号。插件可能会连接到 Provider。",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "Magpie 插件动作已完成。",
     "magpieActionFailed": "Magpie 插件动作执行失败。",
     "providerCapabilityPermission": "包含 Provider 登录、模型、额度和转发接口。仅含 Agent、页面、工具、搜索、中间件或隐私扩展的包可关闭。",
-    "magpieExtensionsPermission": "发现包中的 Magpie Agent、页面、面板/动作和隐私声明。发现不代表每项声明都有运行接口。"
+    "magpieExtensionsPermission": "发现包中的 Magpie Agent、页面、面板/动作和隐私声明。发现不代表每项声明都有运行接口。",
+    "magpieProviderRisk": "此插件作者提醒，上游可能会暂停或封禁在其自有应用之外使用的账号。请使用即使失去也能承受的账号。"
   }
 }

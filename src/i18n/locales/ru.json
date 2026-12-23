@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "Макс. токенов на выходе",
       "contextPlaceholder": "например, 128000",
       "outputPlaceholder": "например, 32000"
-    }
+    },
+    "modelLoadPercent": "нагрузка {{percent}}%"
   },
   "copilot": {
     "autoModelName": "GitHub Copilot Auto",
@@ -7104,6 +7105,10 @@
     "outsideCallsCacheReadWrite": "Токены чтения/записи кэша",
     "outsideCallsCost": "Сообщённая стоимость",
     "outsideCallsSession": "Сеанс",
+    "outsideCallsDetails": "Сеанс / ошибка",
+    "outsideCallsKind": "Тип {{kind}}",
+    "outsideCallsStatus": "Статус {{status}}",
+    "outsideCallsDuration": "Длительность {{ms}} мс",
     "days": "{{count}} дн.",
     "scheduledCheckin": "Ежедневные автоматические отметки Provider",
     "scheduledCheckinDescription": "Выбранные аккаунты проверяются примерно каждые 30 минут. Плагин может обратиться к Provider.",
@@ -7124,6 +7129,7 @@
     "magpieActionComplete": "Действие Magpie выполнено.",
     "magpieActionFailed": "Не удалось выполнить действие Magpie.",
     "providerCapabilityPermission": "Включить вход Provider, модели, квоты и передачу запросов. Отключите для пакетов только с Agent, страницами, Tools, Search, middleware или Privacy.",
-    "magpieExtensionsPermission": "Найти объявления Magpie Agent, Page, Panel/Action и Privacy в пакете. Обнаружение не означает поддержку запуска каждого объявления."
+    "magpieExtensionsPermission": "Найти объявления Magpie Agent, Page, Panel/Action и Privacy в пакете. Обнаружение не означает поддержку запуска каждого объявления.",
+    "magpieProviderRisk": "Автор этого плагина предупреждает, что поставщик может приостановить или заблокировать учетную запись, использованную вне его собственных приложений. Используйте учетную запись, потерю которой вы можете допустить."
   }
 }

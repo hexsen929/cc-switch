@@ -29,6 +29,16 @@ function validStoredCall(row) {
     row.model.length <= 200 &&
     typeof row.session === "string" &&
     row.session.length <= 500 &&
+    (row.kind === undefined ||
+      (typeof row.kind === "string" && /^[a-z0-9_-]{1,40}$/.test(row.kind))) &&
+    (row.status === undefined ||
+      (Number.isInteger(row.status) && row.status >= 0 && row.status <= 999)) &&
+    (row.ms === undefined ||
+      (Number.isFinite(row.ms) &&
+        row.ms >= 0 &&
+        row.ms <= 1_000_000_000_000)) &&
+    (row.error === undefined ||
+      (typeof row.error === "string" && row.error.length <= 500)) &&
     [row.in, row.out, row.cache_read, row.cache_write].every(
       (value) => Number.isFinite(value) && value >= 0,
     ) &&
@@ -55,6 +65,16 @@ function storedCall(row) {
       ? Math.min(row.cost, 1_000_000_000_000)
       : null,
     session: row.session.slice(0, 500),
+    ...(typeof row.kind === "string" ? { kind: row.kind.slice(0, 40) } : {}),
+    ...(Number.isInteger(row.status)
+      ? { status: Math.min(999, Math.max(0, row.status)) }
+      : {}),
+    ...(Number.isFinite(row.ms)
+      ? { ms: Math.min(1_000_000_000_000, Math.max(0, Math.round(row.ms))) }
+      : {}),
+    ...(typeof row.error === "string"
+      ? { error: row.error.slice(0, 500) }
+      : {}),
   };
 }
 

@@ -2292,7 +2292,8 @@
       "maxOutputTokens": "Max. Ausgabe-Token",
       "contextPlaceholder": "z. B. 128000",
       "outputPlaceholder": "z. B. 32000"
-    }
+    },
+    "modelLoadPercent": "Auslastung {{percent}}%"
   },
   "copilot": {
     "automaticFormat": "Wird automatisch vom Routing gewählt",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "Cache-Lese-/Schreib-Tokens",
     "outsideCallsCost": "Gemeldete Kosten",
     "outsideCallsSession": "Sitzung",
+    "outsideCallsDetails": "Details",
+    "outsideCallsKind": "Art {{kind}}",
+    "outsideCallsStatus": "Status {{status}}",
+    "outsideCallsDuration": "Dauer {{ms}} ms",
     "days": "{{count}} Tage",
     "scheduledCheckin": "Automatische tägliche Provider-Check-ins",
     "scheduledCheckinDescription": "Für ausgewählte Konten wird etwa alle 30 Minuten geprüft. Das Plugin kann dabei den Anbieter kontaktieren.",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "Magpie-Aktion abgeschlossen.",
     "magpieActionFailed": "Magpie-Aktion fehlgeschlagen.",
     "providerCapabilityPermission": "Provider-Anmeldung, Modelle, Kontingente und Transport-Hooks einschließen. Für Pakete mit ausschließlich Agent-, Seiten-, Tool-, Search-, Middleware- oder Privacy-Erweiterungen deaktivieren.",
-    "magpieExtensionsPermission": "Magpie-Agent-, Seiten-, Panel-/Action- und Privacy-Deklarationen dieses Pakets erkennen. Die Erkennung bedeutet nicht, dass jede Deklaration ausführbar ist."
+    "magpieExtensionsPermission": "Magpie-Agent-, Seiten-, Panel-/Action- und Privacy-Deklarationen dieses Pakets erkennen. Die Erkennung bedeutet nicht, dass jede Deklaration ausführbar ist.",
+    "magpieProviderRisk": "Der Autor dieses Plugins warnt, dass der Anbieter ein Konto sperren oder bannen kann, wenn es außerhalb der eigenen Apps des Anbieters verwendet wird. Verwenden Sie ein Konto, dessen Verlust Sie verkraften können."
   }
 }

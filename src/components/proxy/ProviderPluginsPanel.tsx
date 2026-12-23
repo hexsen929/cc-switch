@@ -353,6 +353,19 @@ export function ProviderPluginsPanel({
   const runtimeProvider = runtimeInfo?.providers.find(
     (item) => item.id === runtimeProviderId,
   );
+  const providerRiskNote = runtimeProvider?.risk?.atRisk
+    ? runtimeProvider.risk.note ||
+      t("providerPlugins.magpieProviderRisk", {
+        defaultValue:
+          "This plugin's author warns that its vendor may suspend or ban an account it sees used outside the vendor's own apps. Use an account you can afford to lose.",
+      })
+    : "";
+  const confirmProviderRiskBeforeFirstAccount = () => {
+    if (!providerRiskNote) return true;
+    if (runtimeProvider?.accounts?.some((account) => account.authenticated))
+      return true;
+    return window.confirm(providerRiskNote);
+  };
   const checkinAccounts = runtimeProvider?.capabilities?.includes("checkin")
     ? (runtimeProvider.accounts ?? [])
     : [];
@@ -910,6 +923,7 @@ export function ProviderPluginsPanel({
       )
     )
       return;
+    if (!confirmProviderRiskBeforeFirstAccount()) return;
     const generation = selectionGeneration.current;
     activeLogin.current = null;
     setLoginBusy(true);
@@ -1035,6 +1049,8 @@ export function ProviderPluginsPanel({
       !runtimeOptionsSaved
     )
       return;
+    if (operation === "import" && !confirmProviderRiskBeforeFirstAccount())
+      return;
     const generation = selectionGeneration.current;
     setBusy(true);
     try {
@@ -1074,6 +1090,11 @@ export function ProviderPluginsPanel({
   };
   const run = async () => {
     if (operationBusy || !pluginId || !activeCapability) return;
+    if (
+      activeCapability === "login" &&
+      !confirmProviderRiskBeforeFirstAccount()
+    )
+      return;
     setBusy(true);
     try {
       const raw = await providerPluginsApi.runHook(
@@ -1911,6 +1932,14 @@ export function ProviderPluginsPanel({
                 ))}
               </select>
             </label>
+            {runtimeProvider?.risk?.atRisk && (
+              <p
+                role="status"
+                className="rounded-control border border-warning/40 bg-warning/5 px-2 py-1.5 text-xs text-fg-2"
+              >
+                {providerRiskNote}
+              </p>
+            )}
             {(runtimeProvider?.options?.length ?? 0) > 0 && (
               <fieldset className="space-y-2 pt-2">
                 <legend className="text-xs font-medium">
@@ -2449,7 +2478,7 @@ export function ProviderPluginsPanel({
                           {t("providerPlugins.outsideCallsCost")}
                         </th>
                         <th className="px-2 py-1.5 font-medium">
-                          {t("providerPlugins.outsideCallsSession")}
+                          {t("providerPlugins.outsideCallsDetails")}
                         </th>
                       </tr>
                     </thead>
@@ -2463,10 +2492,39 @@ export function ProviderPluginsPanel({
                             )}
                           </td>
                           <td
-                            className="max-w-64 truncate px-2 py-1.5"
+                            className="max-w-64 px-2 py-1.5"
                             title={call.model}
                           >
-                            {call.model || "—"}
+                            <div className="truncate">{call.model || "—"}</div>
+                            {(call.kind !== undefined ||
+                              call.status !== undefined ||
+                              call.durationMs !== undefined) && (
+                              <div className="space-x-1 text-fg-2">
+                                {call.kind && (
+                                  <span>
+                                    {t("providerPlugins.outsideCallsKind", {
+                                      kind: call.kind,
+                                    })}
+                                  </span>
+                                )}
+                                {call.status !== undefined && (
+                                  <span>
+                                    {t("providerPlugins.outsideCallsStatus", {
+                                      status: call.status,
+                                    })}
+                                  </span>
+                                )}
+                                {call.durationMs !== undefined && (
+                                  <span>
+                                    {t("providerPlugins.outsideCallsDuration", {
+                                      ms: call.durationMs.toLocaleString(
+                                        language || "en",
+                                      ),
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap px-2 py-1.5 text-right">
                             {call.inputTokens.toLocaleString(language || "en")}
@@ -2494,9 +2552,9 @@ export function ProviderPluginsPanel({
                           </td>
                           <td
                             className="max-w-40 truncate px-2 py-1.5"
-                            title={call.session}
+                            title={call.error || call.session}
                           >
-                            {call.session || "—"}
+                            {call.error || call.session || "—"}
                           </td>
                         </tr>
                       ))}

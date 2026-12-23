@@ -71,7 +71,10 @@ export function configuredRouteModels(app: AppId, p: Provider): FetchedModel[] {
       const id = text((row as { id?: unknown }).id);
       if (!id) continue;
       const ownedBy = text((row as { ownedBy?: unknown }).ownedBy) || null;
-      models.set(id, { id, ownedBy });
+      const model: FetchedModel = { id, ownedBy };
+      const tag = text((row as { tag?: unknown }).tag);
+      if (tag) model.tag = tag;
+      models.set(id, model);
     }
   }
   return [...models.values()];
@@ -120,6 +123,11 @@ export async function fetchRoutingModels(
         text((row as { ownedBy?: unknown }).ownedBy) ||
         text((row as { owned_by?: unknown }).owned_by);
       if (ownedBy) model.ownedBy = ownedBy;
+      const tag = text((row as { tag?: unknown }).tag);
+      const load = (row as { load?: unknown }).load;
+      if (tag) model.tag = tag;
+      if (typeof load === "number" && Number.isFinite(load) && load >= 0)
+        model.load = Math.min(10_000, load);
       return [model];
     });
   }

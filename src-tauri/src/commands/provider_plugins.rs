@@ -1529,12 +1529,40 @@ pub async fn refresh_provider_plugin_models(
         return Err("Provider models hook returned an invalid model catalog".into());
     }
     let mut updated = provider;
-    updated.settings_config["pluginModels"] = serde_json::Value::Array(models.clone());
+    updated.settings_config["pluginModels"] =
+        serde_json::Value::Array(persisted_plugin_models(models));
     state
         .db
         .save_provider(&app_type, &updated)
         .map_err(|error| error.to_string())?;
     Ok(serde_json::Value::Array(models.clone()))
+}
+
+fn persisted_plugin_models(models: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    models
+        .iter()
+        .map(|model| {
+            let mut persisted = model.clone();
+            if let Some(object) = persisted.as_object_mut() {
+                // Magpie load and pushed tag reports are live host
+                // annotations. Load expires after five minutes, and pushed
+                // tags reset when the host restarts. Preserve the plugin's
+                // originally listed tag so tag: null can restore it later.
+                object.remove("load");
+                if let Some(listed_tag) = object
+                    .remove("__ccSwitchMagpieListedTag")
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                {
+                    if listed_tag.is_empty() {
+                        object.remove("tag");
+                    } else {
+                        object.insert("tag".into(), serde_json::Value::String(listed_tag));
+                    }
+                }
+            }
+            persisted
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -1734,6 +1762,39 @@ mod provider_plugin_quota_tests {
             }),
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod provider_plugin_model_catalog_tests {
+    use super::persisted_plugin_models;
+    use serde_json::json;
+
+    #[test]
+    fn removes_live_annotations_but_keeps_the_plugin_listed_tag() {
+        assert_eq!(
+            persisted_plugin_models(&[json!({
+                "id": "model",
+                "reasoning": true,
+                "load": 72,
+                "tag": "live override",
+                "__ccSwitchMagpieListedTag": "listed tag"
+            })]),
+            [json!({"id":"model", "reasoning":true,"tag":"listed tag"})]
+        );
+    }
+
+    #[test]
+    fn does_not_keep_a_live_tag_when_the_model_was_listed_without_one() {
+        assert_eq!(
+            persisted_plugin_models(&[json!({
+                "id": "model",
+                "load": 72,
+                "tag": "live override",
+                "__ccSwitchMagpieListedTag": ""
+            })]),
+            [json!({"id":"model"})]
+        );
     }
 }
 

@@ -187,6 +187,13 @@ function storeKey(provider, account) {
   return JSON.stringify([provider, account]);
 }
 
+function firstAccountFor(provider) {
+  return (
+    Object.values(host.accounts).find((entry) => entry.provider === provider)
+      ?.account ?? provider
+  );
+}
+
 function authFor(provider, account) {
   return clone(host.accounts[storeKey(provider, account)]?.auth);
 }
@@ -366,6 +373,24 @@ function providerOptionsFor(provider) {
   return values;
 }
 
+function declaredProviderRisk(manifest, providerId) {
+  const declarations = object(manifest?.magpie?.providers)
+    ? manifest.magpie.providers
+    : {};
+  const provider = declarations[providerId];
+  if (!object(provider)) return undefined;
+  const risk = provider.risk;
+  if (risk === true) return { atRisk: true };
+  if (typeof risk !== "string") return undefined;
+  const note = text(risk, 300)
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return note
+    ? { atRisk: true, note: Array.from(note).slice(0, 300).join("") }
+    : undefined;
+}
+
 function reportPluginLoad(provider, loads, options) {
   const id = text(provider, 200);
   if (!id || !host.providers.has(id))
@@ -379,7 +404,7 @@ function reportPluginLoad(provider, loads, options) {
   if (options != null && !object(options))
     throw new TypeError("magpie.load: options must be an object");
   const account = text(options?.account, 260);
-  if (account && !host.accounts[storeKey(id, account)])
+  if (account && account !== id && !host.accounts[storeKey(id, account)])
     throw new TypeError(
       "magpie.load: account must be one of this provider's accounts",
     );
@@ -418,7 +443,7 @@ function reportPluginTag(provider, tags) {
       continue;
     const key = JSON.stringify([id, model]);
     if (value === null) {
-      host.magpieModelTags.set(key, null);
+      host.magpieModelTags.delete(key);
       taken += 1;
     } else if (typeof value === "string") {
       const cleaned = modelTag(value);
@@ -429,6 +454,52 @@ function reportPluginTag(provider, tags) {
   while (host.magpieModelTags.size > 4096)
     host.magpieModelTags.delete(host.magpieModelTags.keys().next().value);
   return taken;
+}
+
+function reportPluginUsage(provider, call) {
+  const id = text(provider, 200);
+  if (!id || !host.providers.has(id))
+    throw new TypeError(
+      "magpie.usage: provider must be one of this package's providers",
+    );
+  if (!object(call))
+    throw new TypeError("magpie.usage: call must be an object");
+  const kind = typeof call.kind === "string" ? call.kind : "";
+  if (!/^[a-z0-9_-]{1,40}$/.test(kind))
+    throw new TypeError("magpie.usage: kind must be 1–40 of [a-z0-9_-]");
+  const model = text(call.model, 200);
+  if (!model) throw new TypeError("magpie.usage: model must be the model's id");
+
+  const context = scope.getStore();
+  const requestedAccount = text(call.account, 260);
+  const account =
+    requestedAccount && host.accounts[storeKey(id, requestedAccount)]
+      ? requestedAccount
+      : context?.provider === id
+        ? context.account
+        : firstAccountFor(id);
+  const count = (value, max = 1_000_000_000_000) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0
+      ? Math.min(max, Math.floor(value))
+      : 0;
+  const rawError = text(call.error, 500);
+  const error = rawError ? publicError({ message: rawError }, call) : "";
+  const row = {
+    rid: `plugin:${randomUUID()}`,
+    t: Date.now(),
+    model,
+    in: count(call.input),
+    out: count(call.output),
+    cache_read: count(call.cacheRead),
+    cache_write: count(call.cacheWrite),
+    cost: null,
+    session: "",
+    kind,
+    ...(count(call.status, 999) > 0 ? { status: count(call.status, 999) } : {}),
+    ...(count(call.ms) > 0 ? { ms: count(call.ms) } : {}),
+    ...(error ? { error } : {}),
+  };
+  return host.reportedCalls?.merge(id, account, [row]) === 1;
 }
 
 function makeClient() {
@@ -605,6 +676,7 @@ async function initialize(params, signal) {
       gatewayModules: [],
       magpieModelLoads: new Map(),
       magpieModelTags: new Map(),
+      magpieProviderRisks: new Map(),
       pluginReadsSkills: false,
     };
     host.pluginSettings = object(params.pluginSettings)
@@ -626,7 +698,9 @@ async function initialize(params, signal) {
         options: (provider) => providerOptionsFor(provider),
         account: (provider) => {
           const c = scope.getStore();
-          return c?.provider === provider ? c.account : provider;
+          return c?.provider === provider
+            ? c.account
+            : firstAccountFor(provider);
         },
         effort: (provider) => {
           const c = scope.getStore();
@@ -634,9 +708,8 @@ async function initialize(params, signal) {
         },
         load: reportPluginLoad,
         tag: reportPluginTag,
+        usage: reportPluginUsage,
         askedOnlySearches: true,
-        chatSearches: true,
-        searchCards: true,
         cardActions: true,
         checkinActionRequired: true,
       },
@@ -674,6 +747,12 @@ async function initialize(params, signal) {
         );
     }
     const magpie = object(manifest?.magpie) ? manifest.magpie : {};
+    if (object(magpie.providers)) {
+      for (const providerId of Object.keys(magpie.providers).slice(0, 64)) {
+        const risk = declaredProviderRisk(manifest, providerId);
+        if (risk) host.magpieProviderRisks.set(providerId, risk);
+      }
+    }
     host.pluginReadsSkills =
       Array.isArray(magpie.permissions) &&
       magpie.permissions.includes("skills:read");
@@ -1902,6 +1981,9 @@ function info() {
       return {
         id,
         name: data.name,
+        ...(host.magpieProviderRisks.get(id)
+          ? { risk: host.magpieProviderRisks.get(id) }
+          : {}),
         methods: (Array.isArray(entry.auth.methods)
           ? entry.auth.methods
           : []
@@ -1938,7 +2020,9 @@ function info() {
             ? ["keepAlive"]
             : []),
           ...(typeof entry.auth.checkin === "function" ? ["checkin"] : []),
-          ...(typeof entry.auth.calls === "function" ? ["calls"] : []),
+          // auth.calls can import provider-side history, while
+          // magpie.usage can report calls made outside this gateway.
+          "calls",
         ],
       };
     }),
@@ -2329,24 +2413,33 @@ function modelTag(value) {
 }
 
 function modelAnnotationKey(provider, account, model) {
-  return JSON.stringify([provider, account ?? "", model]);
+  return JSON.stringify([provider, account ?? "", model.toLowerCase()]);
 }
 
 function modelAnnotations(provider, account, model) {
-  const tagKey = JSON.stringify([provider, model]);
-  const tagged = host.magpieModelTags.has(tagKey);
+  const normalizedModel = model.toLowerCase();
+  const modelIds = [normalizedModel];
+  const sizeAt = normalizedModel.lastIndexOf("@");
+  if (sizeAt > 0) modelIds.push(normalizedModel.slice(0, sizeAt));
+  const tagKey = modelIds
+    .map((id) => JSON.stringify([provider, id]))
+    .find((key) => host.magpieModelTags.has(key));
+  const tagged = tagKey !== undefined;
   let load;
   const accountKeys = account ? [account, ""] : [""];
   for (const loadAccount of accountKeys) {
-    const key = modelAnnotationKey(provider, loadAccount, model);
-    const annotation = host.magpieModelLoads.get(key);
-    if (!annotation) continue;
-    if (annotation.expiresAt <= Date.now()) {
-      host.magpieModelLoads.delete(key);
-      continue;
+    for (const modelId of modelIds) {
+      const key = modelAnnotationKey(provider, loadAccount, modelId);
+      const annotation = host.magpieModelLoads.get(key);
+      if (!annotation) continue;
+      if (annotation.expiresAt <= Date.now()) {
+        host.magpieModelLoads.delete(key);
+        continue;
+      }
+      load = annotation.value;
+      break;
     }
-    load = annotation.value;
-    break;
+    if (load !== undefined) break;
   }
   return {
     tag: tagged ? host.magpieModelTags.get(tagKey) : undefined,
@@ -2355,7 +2448,7 @@ function modelAnnotations(provider, account, model) {
   };
 }
 
-function normalizeModels(value, provider, account) {
+function normalizeModels(value, provider, account, includeListedTag = false) {
   const models = object(value) && object(value.models) ? value.models : value;
   const entries = Array.isArray(models)
     ? models.map((model, index) => [String(index), model])
@@ -2369,14 +2462,18 @@ function normalizeModels(value, provider, account) {
     const id = text(model.id ?? key);
     if (!id) continue;
     const annotations = modelAnnotations(provider, account, id);
-    out.push({
+    const listedTag = modelTag(model.tag);
+    const normalized = {
       ...clone(model),
       id,
       name: text(model.name, 256) || id,
       tag: modelTag(annotations.tagged ? annotations.tag : model.tag),
       ...(annotations.load !== undefined ? { load: annotations.load } : {}),
       ownedBy: provider,
-    });
+    };
+    delete normalized.__ccSwitchMagpieListedTag;
+    if (includeListedTag) normalized.__ccSwitchMagpieListedTag = listedTag;
+    out.push(normalized);
   }
   return out;
 }
@@ -2413,7 +2510,7 @@ async function models(params, signal) {
           )
         : given.models;
   return {
-    models: normalizeModels(result, context.provider, context.account),
+    models: normalizeModels(result, context.provider, context.account, true),
   };
 }
 
@@ -2659,6 +2756,19 @@ function normalizeOutsideCallRows(rawCalls, since = 0) {
           ? Math.min(item.cost, 1_000_000_000_000)
           : null,
       session: callText(item.session, 500),
+      ...(typeof item.kind === "string" && /^[a-z0-9_-]{1,40}$/.test(item.kind)
+        ? { kind: item.kind }
+        : {}),
+      ...(Number.isInteger(item.status) &&
+      item.status >= 0 &&
+      item.status <= 999
+        ? { status: item.status }
+        : {}),
+      ...(typeof item.ms === "number" &&
+      Number.isFinite(item.ms) &&
+      item.ms >= 0
+        ? { ms: Math.min(1_000_000_000_000, Math.round(item.ms)) }
+        : {}),
     });
   }
   return normalized;
@@ -2759,8 +2869,6 @@ async function calls(params, signal) {
   if (!authFor(context.provider, context.account))
     throw new Error("Provider plugin account is not signed in");
   await refresh(context, signal);
-  if (typeof context.registration.auth.calls !== "function")
-    throw new Error("Provider plugin has no calls hook");
   const rawSince = Number(params.since);
   const since = Number.isFinite(rawSince)
     ? Math.max(0, Math.floor(rawSince))
@@ -2770,13 +2878,15 @@ async function calls(params, signal) {
     host.reportedCalls?.since(context.provider, context.account, Date.now()) ??
       since,
   );
-  const rows = await fetchAccountCalls(context, fetchSince, signal);
-  host.reportedCalls?.merge(context.provider, context.account, rows);
-  host.reportedCalls?.advance(
-    context.provider,
-    context.account,
-    Math.max(fetchSince, Date.now() - REPORTED_CALLS_OVERLAP_MS),
-  );
+  if (typeof context.registration.auth.calls === "function") {
+    const rows = await fetchAccountCalls(context, fetchSince, signal);
+    host.reportedCalls?.merge(context.provider, context.account, rows);
+    host.reportedCalls?.advance(
+      context.provider,
+      context.account,
+      Math.max(fetchSince, Date.now() - REPORTED_CALLS_OVERLAP_MS),
+    );
+  }
   return {
     source: "plugin-reported",
     calls: host.reportedCalls?.healthy

@@ -42,6 +42,18 @@ fn protocol_for(app_type: &AppType, endpoint: &str) -> Option<EffortProtocol> {
     }
 }
 
+fn vertex_budget_range(model: &str) -> Option<(u64, u64, u64)> {
+    if model.starts_with("gemini-2.5-pro") {
+        Some((128, 128, 32_768))
+    } else if model.starts_with("gemini-2.5-flash-lite") {
+        Some((0, 512, 24_576))
+    } else if model.starts_with("gemini-2.5-flash") {
+        Some((0, 1, 24_576))
+    } else {
+        None
+    }
+}
+
 pub fn all() -> Vec<MagpieAgentEffortPreference> {
     crate::settings::get_settings()
         .magpie_agent_effort_preferences
@@ -167,7 +179,8 @@ pub fn requested_override(
     if body.pointer("/thinking/type").and_then(Value::as_str) == Some("disabled") {
         return None;
     }
-    let explicit_paths: &[&str] = match protocol_for(app_type, endpoint)? {
+    let protocol = protocol_for(app_type, endpoint)?;
+    let explicit_paths: &[&str] = match protocol {
         EffortProtocol::Anthropic => &[
             "/output_config/effort",
             "/thinking/budget_tokens",
@@ -185,10 +198,7 @@ pub fn requested_override(
             value.is_number() || value.as_str().is_some_and(|value| !value.trim().is_empty())
         })
     });
-    if matches!(
-        protocol_for(app_type, endpoint),
-        Some(EffortProtocol::Gemini)
-    ) {
+    if matches!(protocol, EffortProtocol::Gemini) {
         for path in [
             "/generationConfig/thinkingConfig/thinkingBudget",
             "/generation_config/thinking_config/thinking_budget",
@@ -230,8 +240,16 @@ pub fn requested_override(
         model.efforts.iter().map(String::as_str).collect()
     };
     if !levels.contains(&entry.effort.as_str()) {
+        let candidates = levels
+            .iter()
+            .copied()
+            .filter(|level| *level != "none")
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return levels.contains(&"none").then(|| "none".to_owned());
+        }
         let rank = LEVELS.iter().position(|level| *level == entry.effort)?;
-        let nearest = levels
+        let nearest = candidates
             .iter()
             .filter_map(|level| {
                 LEVELS
@@ -386,6 +404,26 @@ pub fn apply_override(
             if let Some(include) = include {
                 thinking.insert("includeThoughts".into(), include);
             }
+            if let Some((off, least, most)) = vertex_budget_range(&lowered) {
+                let level = if effort == "none" { "none" } else { effort };
+                let requested: u64 = match level {
+                    "none" => off,
+                    "minimal" | "low" => 4096,
+                    "medium" => 10_000,
+                    "high" => 24_000,
+                    "xhigh" | "max" => 32_000,
+                    _ => return,
+                };
+                thinking.insert(
+                    "thinkingBudget".into(),
+                    Value::from(if level == "none" {
+                        off
+                    } else {
+                        requested.max(least).min(most)
+                    }),
+                );
+                return;
+            }
             let level = match effort {
                 "none" => "low",
                 "minimal" => "minimal",
@@ -531,6 +569,67 @@ mod tests {
     }
 
     #[test]
+    fn preserves_anthropic_disabled_and_explicit_effort_fields() {
+        let preference = MagpieAgentEffortPreference {
+            agent_id: "plugged-claude".into(),
+            model_prefix: "".into(),
+            user_agent_prefixes: vec!["Claude-Code/".into()],
+            models: vec![MagpieEffortModel {
+                id: "claude-model".into(),
+                reasoning: true,
+                efforts: vec!["low".into(), "high".into()],
+            }],
+            effort: "high".into(),
+        };
+        let preferences = [preference];
+        for request in [
+            json!({"model":"claude-model", "thinking":{"type":"disabled"}}),
+            json!({"model":"claude-model", "output_config":{"effort":"low"}}),
+            json!({"model":"claude-model", "thinking":{"type":"enabled", "budget_tokens":4096}}),
+        ] {
+            assert_eq!(
+                requested_override(
+                    &preferences,
+                    "Claude-Code/2.1",
+                    "claude-model",
+                    &AppType::Claude,
+                    "/v1/messages",
+                    &request,
+                ),
+                None,
+                "explicit Anthropic request fields must retain priority: {request}"
+            );
+        }
+    }
+
+    #[test]
+    fn fits_effort_to_a_model_that_only_declares_none() {
+        let preference = MagpieAgentEffortPreference {
+            agent_id: "agent-x".into(),
+            model_prefix: "".into(),
+            user_agent_prefixes: vec!["agent-x/".into()],
+            models: vec![MagpieEffortModel {
+                id: "none-only".into(),
+                reasoning: true,
+                efforts: vec!["none".into()],
+            }],
+            effort: "high".into(),
+        };
+        assert_eq!(
+            requested_override(
+                &[preference],
+                "agent-x/1.0",
+                "none-only",
+                &AppType::Codex,
+                "/v1/responses",
+                &json!({"model":"none-only"}),
+            )
+            .as_deref(),
+            Some("none"),
+        );
+    }
+
+    #[test]
     fn distinguishes_antigravity_default_budget_from_an_explicit_model_effort() {
         let preference = MagpieAgentEffortPreference {
             agent_id: "agy-plugin".into(),
@@ -655,6 +754,34 @@ mod tests {
         assert_eq!(
             gemini_xhigh["generationConfig"]["thinkingConfig"]["thinkingLevel"],
             "XHIGH"
+        );
+
+        let mut gemini25_pro = json!({"model":"gemini-2.5-pro"});
+        apply_override(
+            &AppType::Gemini,
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            &mut gemini25_pro,
+            "gemini-2.5-pro",
+            "high",
+            &[],
+        );
+        assert_eq!(
+            gemini25_pro["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            24_000
+        );
+
+        let mut gemini25_flash = json!({"model":"gemini-2.5-flash"});
+        apply_override(
+            &AppType::Gemini,
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            &mut gemini25_flash,
+            "gemini-2.5-flash",
+            "xhigh",
+            &[],
+        );
+        assert_eq!(
+            gemini25_flash["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            24_576
         );
     }
 }

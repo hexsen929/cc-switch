@@ -26,6 +26,10 @@ describe("Magpie outside call rows", () => {
             cache_write: 2,
             cost: 0.012345678,
             session: "session-one",
+            kind: "cache_keepalive",
+            status: 200,
+            ms: 320,
+            error: "",
           },
           {
             rid: "newer",
@@ -61,6 +65,10 @@ describe("Magpie outside call rows", () => {
         cacheWriteTokens: 2,
         cost: 0.012345678,
         session: "session-one",
+        kind: "cache_keepalive",
+        status: 200,
+        durationMs: 320,
+        error: "",
       },
     ]);
   });

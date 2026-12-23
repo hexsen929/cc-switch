@@ -157,12 +157,32 @@ export default async function fixture(input, options) {
         const modelId = "model-" + (auth.key ?? auth.access);
         input.magpie.load(
           "fixture",
-          { [modelId]: 25 },
+          { [modelId.toUpperCase()]: 25 },
           { account: input.magpie.account("fixture") },
         );
-        input.magpie.tag("fixture", { [modelId]: "load test" });
+        input.magpie.tag("fixture", {
+          [modelId.toUpperCase()]: input.magpie.option("fixture", "freeOnly")
+            ? null
+            : "load test",
+        });
+        input.magpie.usage("fixture", {
+          kind: "model_refresh",
+          model: modelId,
+          input: 2,
+          output: 1,
+          cacheRead: 3,
+          cacheWrite: 4,
+          status: 200,
+          ms: 16,
+          error: "vendor rejected the usage-key request",
+        });
         return {
-          [modelId]: { id: modelId, name: "Fixture model" },
+          [modelId]: { id: modelId, name: "Fixture model", tag: "listed" },
+          [modelId + "@128k"]: {
+            id: modelId + "@128k",
+            name: "Fixture sized model",
+            tag: "listed size",
+          },
           ...(input.magpie.option("fixture", "freeOnly")
             ? { "model-free-only": { id: "model-free-only", name: "Free model" } }
             : {}),
@@ -335,7 +355,11 @@ class RpcClient {
   }
 }
 
-async function fixture(t, permissions = []) {
+async function fixture(
+  t,
+  permissions = [],
+  risk = "Upstream may restrict accounts used through this service.",
+) {
   const root = await mkdtemp(
     path.join(os.tmpdir(), "cc-switch-provider-host-"),
   );
@@ -351,6 +375,11 @@ async function fixture(t, permissions = []) {
       exports: { "./server": { import: "./server.mjs" } },
       magpie: {
         permissions,
+        providers: {
+          fixture: {
+            risk,
+          },
+        },
         hooks: "gateway.mjs",
         middleware: "middleware.mjs",
       },
@@ -605,6 +634,10 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   const schema = initialized.providers.find(
     (provider) => provider.id === "fixture",
   );
+  assert.deepEqual(schema.risk, {
+    atRisk: true,
+    note: "Upstream may restrict accounts used through this service.",
+  });
   assert.equal(schema.methods[1].prompts[0].label, "Account label");
   assert.deepEqual(schema.options, [
     {
@@ -861,6 +894,15 @@ test("loads the package server export and isolates API-key accounts", async (t) 
   );
 });
 
+test("provides Magpie's default account-risk message for a true declaration", async (t) => {
+  const { launch } = await fixture(t, [], true);
+  const { initialized } = await launch();
+  assert.deepEqual(
+    initialized.providers.find((provider) => provider.id === "fixture")?.risk,
+    { atRisk: true },
+  );
+});
+
 test("gives Library skill metadata and named SKILL.md reads only to opted-in tools", async (t) => {
   const { root, launch } = await fixture(t, ["skills:read"]);
   const { client } = await launch();
@@ -980,7 +1022,12 @@ test("loads the supported static API-key subset of Magpie Pi Providers", async (
     (entry) => entry.id === "pi-fixture",
   );
   assert.ok(provider, "Pi extension Provider is discovered");
-  assert.deepEqual(provider.capabilities, ["login", "models", "transport"]);
+  assert.deepEqual(provider.capabilities, [
+    "login",
+    "models",
+    "transport",
+    "calls",
+  ]);
   assert.deepEqual(
     modelIds(await client.call("provider.models", { provider: "pi-fixture" })),
     ["pi-PI_KEY"],
@@ -1490,6 +1537,26 @@ test("exposes Magpie load and tag metadata scoped to the selected account", asyn
   const firstModel = first.models.find((model) => model.id === "model-key-a");
   assert.equal(firstModel?.tag, "load test");
   assert.equal(firstModel?.load, 25);
+  const sizedModel = first.models.find(
+    (model) => model.id === "model-key-a@128k",
+  );
+  assert.equal(sizedModel?.tag, "load test");
+  assert.equal(sizedModel?.load, 25);
+  assert.equal(sizedModel?.__ccSwitchMagpieListedTag, "listed size");
+  const clearedTag = await client.call("provider.models", {
+    provider: "fixture",
+    account: "card-a",
+    providerOptions: { freeOnly: true },
+  });
+  assert.equal(
+    clearedTag.models.find((model) => model.id === "model-key-a")?.tag,
+    "listed",
+    "tag: null restores the plugin's originally listed tag",
+  );
+  assert.equal(
+    clearedTag.models.find((model) => model.id === "model-key-a")?.load,
+    25,
+  );
   await client.call("provider.apiKey", {
     provider: "fixture",
     account: "card-b",
@@ -1507,6 +1574,64 @@ test("exposes Magpie load and tag metadata scoped to the selected account", asyn
     second.models.some((model) => model.id === "model-key-a"),
     false,
   );
+});
+
+test("records magpie.usage calls for an account without an auth.calls hook", async (t) => {
+  const { launch } = await fixture(t);
+  const { client, initialized } = await launch();
+  assert.ok(
+    initialized.providers
+      .find((provider) => provider.id === "fixture")
+      ?.capabilities.includes("calls"),
+  );
+  await client.call("provider.apiKey", {
+    provider: "fixture",
+    account: "usage-account",
+    method: 1,
+    key: "usage-key",
+  });
+  await client.call("provider.models", {
+    provider: "fixture",
+    account: "usage-account",
+  });
+  const result = await client.call("provider.calls", {
+    provider: "fixture",
+    account: "usage-account",
+    since: Date.now() - 60_000,
+  });
+  assert.equal(result.source, "plugin-reported");
+  assert.equal(result.calls.length, 1);
+  assert.deepEqual(
+    {
+      model: result.calls[0].model,
+      in: result.calls[0].in,
+      out: result.calls[0].out,
+      cache_read: result.calls[0].cache_read,
+      cache_write: result.calls[0].cache_write,
+      kind: result.calls[0].kind,
+      status: result.calls[0].status,
+      ms: result.calls[0].ms,
+    },
+    {
+      model: "model-usage-key",
+      in: 2,
+      out: 1,
+      cache_read: 3,
+      cache_write: 4,
+      kind: "model_refresh",
+      status: 200,
+      ms: 16,
+    },
+  );
+  assert.equal(result.calls[0].error, "vendor rejected the [redacted] request");
+  await client.stop();
+  const restarted = await launch();
+  const afterRestart = await restarted.client.call("provider.calls", {
+    provider: "fixture",
+    account: "usage-account",
+    since: Date.now() - 60_000,
+  });
+  assert.deepEqual(afterRestart.calls, result.calls);
 });
 
 test("streams the loader fetch with zero initial credit and isolates abort by request id", async (t) => {

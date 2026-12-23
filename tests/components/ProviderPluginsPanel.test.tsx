@@ -277,6 +277,31 @@ describe("Provider plugin lifecycle UI", () => {
         authenticated: true,
         account: "card-1",
       });
+    mocks.runtimeInfo.mockResolvedValue({
+      protocolVersion: 1,
+      providers: [
+        {
+          id: "example",
+          name: "Example Provider",
+          risk: { atRisk: true },
+          options: [
+            {
+              key: "freeOnly",
+              label: "Free models only",
+              default: false,
+              filtersModels: true,
+            },
+          ],
+          methods: [
+            { type: "oauth", label: "Browser authorization", prompts: [] },
+          ],
+          capabilities: ["login", "models", "transport", "quota"],
+          accounts: [{ id: "account-1", authenticated: false }],
+        },
+      ],
+      runtime: { name: "node", nodeVersion: "v22" },
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPanel();
     await screen.findByText("Example Provider · 1.0.0");
     fireEvent.change(
@@ -310,6 +335,9 @@ describe("Provider plugin lifecycle UI", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Start plugin sign-in" }),
     );
+    expect(confirm).toHaveBeenCalledWith(
+      "This plugin's author warns that its vendor may suspend or ban an account it sees used outside the vendor's own apps. Use an account you can afford to lose.",
+    );
     await screen.findByText("Paste the code");
     expect(mocks.openExternal).toHaveBeenCalledWith(
       "https://auth.example.test/authorize",
@@ -327,6 +355,7 @@ describe("Provider plugin lifecycle UI", () => {
     );
     await waitFor(() => expect(mocks.runHook).toHaveBeenCalledTimes(2));
     expect(mocks.saveAccountSettings).not.toHaveBeenCalled();
+    confirm.mockRestore();
   });
 
   it("stores the selected OpenCode Provider association with its capability list", async () => {
@@ -407,6 +436,9 @@ describe("Provider plugin lifecycle UI", () => {
           cache_write: 2,
           cost: 0.0025,
           session: "session-abc",
+          kind: "cache_keepalive",
+          status: 200,
+          ms: 2988,
         },
       ],
     });
@@ -437,6 +469,9 @@ describe("Provider plugin lifecycle UI", () => {
     expect(screen.getByText("provider-model")).toBeInTheDocument();
     expect(screen.getByText("session-abc")).toBeInTheDocument();
     expect(screen.getByText("$0.0025")).toBeInTheDocument();
+    expect(screen.getByText("Kind cache_keepalive")).toBeInTheDocument();
+    expect(screen.getByText("Status 200")).toBeInTheDocument();
+    expect(screen.getByText("Duration 2,988 ms")).toBeInTheDocument();
     expect(
       screen.queryByLabelText("Plugin call result"),
     ).not.toBeInTheDocument();

@@ -2205,7 +2205,8 @@
       "maxOutputTokens": "Maksimum çıktı tokenı",
       "contextPlaceholder": "örneğin 128000",
       "outputPlaceholder": "örneğin 32000"
-    }
+    },
+    "modelLoadPercent": "yük {{percent}}%"
   },
   "copilot": {
     "autoModelName": "GitHub Copilot Auto",
@@ -7106,6 +7107,10 @@
     "outsideCallsCacheReadWrite": "Önbellek okuma/yazma tokenları",
     "outsideCallsCost": "Bildirilen maliyet",
     "outsideCallsSession": "Oturum",
+    "outsideCallsDetails": "Oturum / hata",
+    "outsideCallsKind": "Tür {{kind}}",
+    "outsideCallsStatus": "Durum {{status}}",
+    "outsideCallsDuration": "Süre {{ms}} ms",
     "days": "{{count}} gün",
     "scheduledCheckin": "Günlük otomatik Provider check-in işlemleri",
     "scheduledCheckinDescription": "Seçilen hesaplar yaklaşık 30 dakikada bir kontrol edilir. Eklenti Provider ile iletişim kurabilir.",
@@ -7126,6 +7131,7 @@
     "magpieActionComplete": "Magpie eylemi tamamlandı.",
     "magpieActionFailed": "Magpie eylemi başarısız oldu.",
     "providerCapabilityPermission": "Provider oturum açma, model, kota ve aktarım kancalarını ekler. Yalnızca Agent, Page, Tools, Search, middleware veya privacy içeren paketlerde kapatın.",
-    "magpieExtensionsPermission": "Paketteki Magpie Agent, Page, Panel/Action ve Privacy bildirimlerini bulur. Bulunması her bildirimin çalıştırıldığı anlamına gelmez."
+    "magpieExtensionsPermission": "Paketteki Magpie Agent, Page, Panel/Action ve Privacy bildirimlerini bulur. Bulunması her bildirimin çalıştırıldığı anlamına gelmez.",
+    "magpieProviderRisk": "Bu eklentinin yazarı, sağlayıcının kendi uygulamaları dışında kullanılan hesapları askıya alabileceği veya yasaklayabileceği konusunda uyarıyor. Kaybetmeyi göze alabileceğiniz bir hesap kullanın."
   }
 }
