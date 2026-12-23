@@ -3,7 +3,7 @@
 use crate::app_config::AppType;
 use serde_json::Value;
 
-pub use crate::settings::{MagpieAgentEffortPreference, MagpieEffortModel};
+pub use crate::settings::MagpieAgentEffortPreference;
 
 const MAX_AGENT_IDS: usize = 256;
 const MAX_USER_AGENT_PREFIXES: usize = 32;
@@ -179,7 +179,6 @@ pub fn requested_override(
             "/generationConfig/thinkingConfig/thinkingLevel",
             "/generation_config/thinking_config/thinking_level",
         ],
-        _ => return None,
     };
     let mut explicit = explicit_paths.iter().any(|path| {
         body.pointer(path).is_some_and(|value| {
@@ -408,12 +407,14 @@ pub fn apply_override(
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+    use crate::settings::MagpieEffortModel;
     use serde_json::json;
 
     #[test]
     fn validates_and_persists_preferences_by_agent() {
         let preference = validate(MagpieAgentEffortPreference {
             agent_id: " Agent-X ".into(),
+            model_prefix: "".into(),
             user_agent_prefixes: vec!["Agent-X/".into()],
             models: vec![MagpieEffortModel {
                 id: "reasoning-model".into(),

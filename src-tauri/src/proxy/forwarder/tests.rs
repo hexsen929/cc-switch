@@ -436,6 +436,7 @@ fn test_forwarder(
         privacy_filter: PrivacyFilterConfig::default(),
         reversible_mask: None,
         provider_plugin_registry: Default::default(),
+        magpie_agent_effort_preferences: Vec::new(),
         magpie_gateway_runs: Vec::new(),
         test_copilot_auth: None,
         copilot_auto_sessions: Arc::new(

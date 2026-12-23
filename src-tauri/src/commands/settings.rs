@@ -657,18 +657,6 @@ mod tests {
         let existing = AppSettings {
             lightweight_mode: true,
             magpie_agent_effort_preferences: [(
-                "agent-x".into(),
-                crate::settings::MagpieAgentEffortPreference {
-                    agent_id: "agent-x".into(),
-                    model_prefix: "magpie/".into(),
-                    user_agent_prefixes: vec!["agent-x/".into()],
-                    models: Vec::new(),
-                    effort: "high".into(),
-                },
-            )]
-            .into_iter()
-            .collect(),
-            magpie_agent_effort_preferences: [(
                 "agent-x".to_string(),
                 crate::settings::MagpieAgentEffortPreference {
                     agent_id: "agent-x".into(),
