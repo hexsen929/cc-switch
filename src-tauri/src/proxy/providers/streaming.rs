@@ -394,6 +394,7 @@ fn cited_text_line_events(
     events
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_cited_text_events(
     text: &str,
     buffer: &mut String,
@@ -488,6 +489,7 @@ fn flush_search_cited_text(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn converted_block_events(
     block_type: &'static str,
     text: &str,
