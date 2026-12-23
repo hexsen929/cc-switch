@@ -454,6 +454,7 @@ pub(crate) fn build_codex_tool_context_from_request(body: &Value) -> CodexToolCo
 /// assistant history, and strict OpenAI-compatible upstreams such as Mistral
 /// reject it with HTTP 422 (`extra_forbidden`). Callers pass `false` for those
 /// upstreams so the field never reaches them.
+#[allow(dead_code)]
 pub fn responses_to_chat_completions_with_reasoning(
     body: Value,
     reasoning_config: Option<&CodexChatReasoningConfig>,
