@@ -3434,7 +3434,11 @@ mod tests {
         let effective_path = effective_path_string();
         let ps_program = windows_powershell_program(&effective_path);
         let output = tokio::task::spawn_blocking(move || {
-            std::process::Command::new("cmd")
+            // Resolve the system shell before overriding PATH for the child
+            // command. Rust locates the executable from the parent process
+            // environment, while this test deliberately sets an effective
+            // PATH for the launched PowerShell process.
+            std::process::Command::new(&system_cmd)
                 .args([
                     "/D",
                     "/V:OFF",
