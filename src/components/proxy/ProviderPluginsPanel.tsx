@@ -1163,6 +1163,24 @@ export function ProviderPluginsPanel({
       setBusy(false);
     }
   };
+  const refreshNativeSearchCapability = async () => {
+    if (operationBusy || !pluginId || !providerId) return;
+    setBusy(true);
+    try {
+      const searches = await providerPluginsApi.refreshNativeSearchCapability(
+        app,
+        providerId,
+        pluginId,
+      );
+      setOutput(displayResult({ searches }));
+      setProviders(await providersApi.getAll(app));
+      toast.success(t("providerPlugins.nativeSearchRefreshed"));
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   const refreshQuota = async () => {
     if (operationBusy || !pluginId || !providerId) return;
     setBusy(true);
@@ -2408,6 +2426,21 @@ export function ProviderPluginsPanel({
                   {t("providerPlugins.refreshModels")}
                 </Button>
               )}
+              {availableCapabilities.includes("models") &&
+                runtimeProvider?.capabilities?.includes("transport") && (
+                  <Button
+                    variant="neutral"
+                    disabled={
+                      operationBusy ||
+                      !boundToPlugin ||
+                      !runtimeSelectionSaved ||
+                      !runtimeOptionsSaved
+                    }
+                    onClick={() => void refreshNativeSearchCapability()}
+                  >
+                    {t("providerPlugins.refreshNativeSearch")}
+                  </Button>
+                )}
               {availableCapabilities.includes("quota") && (
                 <Button
                   variant="neutral"

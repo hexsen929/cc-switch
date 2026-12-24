@@ -2037,6 +2037,7 @@ pub fn run() {
             commands::remove_provider_plugin,
             commands::invoke_provider_plugin_hook,
             commands::get_provider_plugin_runtime_info,
+            commands::refresh_provider_plugin_native_search_capability,
             commands::refresh_provider_plugin_models,
             commands::refresh_provider_plugin_quota,
             commands::run_provider_plugin_account_action,

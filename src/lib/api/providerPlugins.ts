@@ -338,6 +338,16 @@ export const providerPluginsApi = {
       providerId,
       pluginId,
     }),
+  refreshNativeSearchCapability: (
+    app: AppId,
+    providerId: string,
+    pluginId: string,
+  ) =>
+    invoke<boolean>("refresh_provider_plugin_native_search_capability", {
+      app,
+      providerId,
+      pluginId,
+    }),
   refreshQuota: (app: AppId, providerId: string, pluginId: string) =>
     invoke<unknown>("refresh_provider_plugin_quota", {
       app,

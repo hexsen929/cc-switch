@@ -7133,6 +7133,8 @@
     "providerCapabilityPermission": "Provider-Anmeldung, Modelle, Kontingente und Transport-Hooks einschließen. Für Pakete mit ausschließlich Agent-, Seiten-, Tool-, Search-, Middleware- oder Privacy-Erweiterungen deaktivieren.",
     "magpieExtensionsPermission": "Magpie-Agent-, Seiten-, Panel-/Action- und Privacy-Deklarationen dieses Pakets erkennen. Die Erkennung bedeutet nicht, dass jede Deklaration ausführbar ist.",
     "magpieProviderRisk": "Der Autor dieses Plugins warnt, dass der Anbieter ein Konto sperren oder bannen kann, wenn es außerhalb der eigenen Apps des Anbieters verwendet wird. Verwenden Sie ein Konto, dessen Verlust Sie verkraften können.",
-    "magpieNativeSearch": "Dieser Provider gibt an, dass sein Upstream native Websuchtools verarbeitet. Direkte Chat-Anfragen behalten die Tooldefinition des Clients bei."
+    "magpieNativeSearch": "Dieser Provider gibt an, dass sein Upstream native Websuchtools verarbeitet. Direkte Chat-Anfragen behalten die Tooldefinition des Clients bei.",
+    "refreshNativeSearch": "Native Suche aktualisieren",
+    "nativeSearchRefreshed": "Native Suchfähigkeit aktualisiert"
   }
 }

@@ -7133,6 +7133,8 @@
     "providerCapabilityPermission": "Provider oturum açma, model, kota ve aktarım kancalarını ekler. Yalnızca Agent, Page, Tools, Search, middleware veya privacy içeren paketlerde kapatın.",
     "magpieExtensionsPermission": "Paketteki Magpie Agent, Page, Panel/Action ve Privacy bildirimlerini bulur. Bulunması her bildirimin çalıştırıldığı anlamına gelmez.",
     "magpieProviderRisk": "Bu eklentinin yazarı, sağlayıcının kendi uygulamaları dışında kullanılan hesapları askıya alabileceği veya yasaklayabileceği konusunda uyarıyor. Kaybetmeyi göze alabileceğiniz bir hesap kullanın.",
-    "magpieNativeSearch": "Bu Provider, upstream hizmetinin yerel web arama araçlarını işlediğini belirtir. Doğrudan Chat isteklerinde istemcinin araç tanımı korunur."
+    "magpieNativeSearch": "Bu Provider, upstream hizmetinin yerel web arama araçlarını işlediğini belirtir. Doğrudan Chat isteklerinde istemcinin araç tanımı korunur.",
+    "refreshNativeSearch": "Yerel aramayı yenile",
+    "nativeSearchRefreshed": "Yerel arama özelliği yenilendi"
   }
 }

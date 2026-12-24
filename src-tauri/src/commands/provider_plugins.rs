@@ -1258,6 +1258,49 @@ pub async fn get_provider_plugin_runtime_info(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub async fn refresh_provider_plugin_native_search_capability(
+    state: tauri::State<'_, AppState>,
+    app: String,
+    provider_id: String,
+    plugin_id: String,
+) -> Result<bool, String> {
+    let app_type = AppType::from_str(&app).map_err(|error| error.to_string())?;
+    let provider = state
+        .db
+        .get_provider_by_id(&provider_id, &app_type)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "Provider not found".to_owned())?;
+    if provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.gateway_plugin_id.as_deref())
+        != Some(plugin_id.as_str())
+    {
+        return Err("Provider card is not bound to this plugin".into());
+    }
+    let registry = state
+        .db
+        .get_provider_plugin_registry()
+        .map_err(|error| error.to_string())?;
+    let plugin = registry
+        .plugins
+        .get(&plugin_id)
+        .filter(|plugin| plugin.enabled)
+        .cloned()
+        .ok_or_else(|| "Provider plugin is not installed and enabled".to_owned())?;
+    let input = plugin_hook_input(&plugin, &provider);
+    let output = invoke_plugin_lifecycle(plugin, ProviderPluginCapability::Models, input).await?;
+    let searches = provider_plugin_searches(&output).unwrap_or(false);
+    let mut updated = provider;
+    updated.settings_config["pluginSearches"] = serde_json::Value::Bool(searches);
+    state
+        .db
+        .save_provider(&app_type, &updated)
+        .map_err(|error| error.to_string())?;
+    Ok(searches)
+}
+
 fn normalize_plugin_quota(
     plugin_id: &str,
     output: serde_json::Value,
