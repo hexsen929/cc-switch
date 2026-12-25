@@ -1235,7 +1235,7 @@ async fn handle_claude_virtual_tool_stream(
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
-            let multiplier = crate::provider::billing_multiplier(&ctx.provider);
+            let rates = crate::provider::billing_rates(&ctx.provider);
             let session_id = ctx.session_id.clone();
             let gateway_key_id = ctx.gateway_key_id.clone();
             let diagnostics = ctx.diagnostics.clone();
@@ -1243,7 +1243,7 @@ async fn handle_claude_virtual_tool_stream(
                 log_usage(
                     &state,
                     &provider_id,
-                    multiplier,
+                    rates,
                     false,
                     "claude",
                     &model,
@@ -2677,7 +2677,7 @@ async fn handle_codex_virtual_tool_stream(
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
-            let multiplier = crate::provider::billing_multiplier(&ctx.provider);
+            let rates = crate::provider::billing_rates(&ctx.provider);
             let session_id = ctx.session_id.clone();
             let latency_ms = ctx.latency_ms();
             let gateway_key_id = ctx.gateway_key_id.clone();
@@ -2686,7 +2686,7 @@ async fn handle_codex_virtual_tool_stream(
                 log_usage(
                     &state,
                     &provider_id,
-                    multiplier,
+                    rates,
                     fast,
                     "codex",
                     &model,
