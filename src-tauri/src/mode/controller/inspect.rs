@@ -158,7 +158,9 @@ async fn locked(state: &AppState, app: &AppType) -> Result<Preview, String> {
     }
     match app {
         AppType::Claude => {
-            let members = published_members(state, app, &settled_stack(app)?, &route)?;
+            let stack_state = settled_stack(app)?;
+            let members = published_members(state, app, &stack_state, &route)?;
+            let (stack_roles, _) = stack::claude_role_models(&members, &stack_state.role_bindings);
             let others = members
                 .iter()
                 .filter(|m| !m.route)
@@ -168,7 +170,7 @@ async fn locked(state: &AppState, app: &AppType) -> Result<Preview, String> {
                 &route,
                 &url,
                 &stack::claude_published(&members),
-                stack::claude_route_default(&members).as_ref(),
+                &stack_roles,
                 &others,
             );
             let project = |target: &ClaudeProjection, op| {

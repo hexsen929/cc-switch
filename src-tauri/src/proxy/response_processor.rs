@@ -2231,6 +2231,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await;
         }
@@ -2887,6 +2888,7 @@ mod tests {
             None,
             Some(diagnostics.clone()),
             None,
+            None,
         )
         .await;
         assert!(diagnostics.snapshot("session:msg-diagnostics").is_some());
@@ -2980,6 +2982,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
             None,
             None,
@@ -3095,6 +3098,7 @@ mod tests {
                     Some("key-agy".into()),
                     None,
                     None,
+                    None,
                 )
                 .await;
             }
@@ -3162,6 +3166,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
             None,
             None,
@@ -3268,6 +3273,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await;
         });
@@ -3316,6 +3322,7 @@ mod tests {
             "Antigravity",
             "agy",
             Some(target),
+            None,
         )
         .await
         .unwrap();
