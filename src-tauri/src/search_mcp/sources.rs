@@ -1,8 +1,5 @@
 use super::{network, SearchMcpConfig, SearchSource};
 use crate::error::AppError;
-use crate::proxy::{
-    provider_plugin_rpc, provider_plugins::ProviderPluginCapability, server::ProxyState,
-};
 use futures::{stream, StreamExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,21 +21,12 @@ fn key_id(engine: &str, key: &str) -> String {
     format!("{engine}:{:x}", Sha256::digest(key.as_bytes()))
 }
 
-fn source_identity(source: &SearchSource) -> String {
-    if source.engine == "plugin" {
-        format!("plugin:{}:{}", source.plugin_id, source.search_id)
-    } else {
-        source.engine.clone()
-    }
-}
-
 fn key_order(source: &SearchSource, backoff: bool) -> Vec<usize> {
     let count = source.keys.len().max(1);
     let Ok(mut pool) = POOL.lock() else {
         return (0..count).collect();
     };
-    let identity = source_identity(source);
-    let turn = pool.turns.entry(identity.clone()).or_default();
+    let turn = pool.turns.entry(source.engine.clone()).or_default();
     let start = if source.ordered_keys {
         0
     } else {
@@ -53,7 +41,7 @@ fn key_order(source: &SearchSource, backoff: bool) -> Vec<usize> {
         keys.sort_by_key(|index| {
             pool.resting
                 .get(&key_id(
-                    &identity,
+                    &source.engine,
                     source
                         .keys
                         .get(*index)
@@ -179,7 +167,6 @@ fn results(engine: &str, response: &Value, count: usize) -> Result<String, AppEr
 }
 
 pub(super) async fn search(
-    state: &ProxyState,
     config: &SearchMcpConfig,
     query: &str,
     count: usize,
@@ -207,27 +194,6 @@ pub(super) async fn search(
                 .get(index)
                 .map(String::as_str)
                 .unwrap_or_default();
-            if source.engine == "plugin" {
-                let remaining = until.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match tokio::time::timeout(
-                    remaining.min(Duration::from_secs(30)),
-                    search_plugin(state, source, query, count, key),
-                )
-                .await
-                {
-                    Ok(Ok(text)) => return Ok(text),
-                    Ok(Err(_)) => {
-                        failures.push(format!("{}: plugin search failed", source.search_name))
-                    }
-                    Err(_) => {
-                        failures.push(format!("{}: plugin search timed out", source.search_name))
-                    }
-                }
-                continue;
-            }
             let timeout = remaining
                 .min((source_budget / source.keys.len().max(1) as u32).max(Duration::from_secs(1)))
                 .min(Duration::from_secs(10));
@@ -287,123 +253,6 @@ pub(super) async fn search(
     }))
 }
 
-async fn plugin_host(
-    state: &ProxyState,
-    source: &SearchSource,
-) -> Result<provider_plugin_rpc::ProviderPluginRpcHost, AppError> {
-    let registry = state
-        .db
-        .get_provider_plugin_registry()
-        .map_err(|error| AppError::Message(error.to_string()))?;
-    let plugin = registry
-        .plugins
-        .get(&source.plugin_id)
-        .filter(|plugin| {
-            plugin.enabled
-                && plugin.granted_permissions.process_execution
-                && plugin.granted_permissions.search
-                && plugin
-                    .bundle
-                    .manifest
-                    .capabilities
-                    .contains(&ProviderPluginCapability::Search)
-                && plugin
-                    .bundle
-                    .manifest
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.package.is_some())
-                && (source.auth_provider.is_empty()
-                    || plugin.granted_permissions.secret_scopes.contains(
-                        &crate::proxy::provider_plugins::ProviderPluginSecretScope::PluginAccounts,
-                    ))
-        })
-        .ok_or_else(|| AppError::Message("Plugin search source is unavailable".into()))?;
-    provider_plugin_rpc::ProviderPluginRuntimeManager::global()
-        .host_for(&source.plugin_id, plugin)
-        .await
-        .map_err(|error| AppError::Message(error.to_string()))
-}
-
-async fn search_plugin(
-    state: &ProxyState,
-    source: &SearchSource,
-    query: &str,
-    count: usize,
-    key: &str,
-) -> Result<String, AppError> {
-    let host = plugin_host(state, source).await?;
-    let result = host
-        .call(
-            "plugin.search.execute",
-            json!({
-                "searchId": source.search_id,
-                "query": query,
-                "count": count,
-                "key": key,
-                "url": source.base_url,
-                "provider": source.auth_provider,
-                "account": source.auth_account,
-            }),
-        )
-        .await
-        .map_err(|error| AppError::Message(error.to_string()))?;
-    let pages = result
-        .get("pages")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Message("Plugin search returned invalid pages".into()))?;
-    let mut found = Vec::new();
-    for page in pages.iter().take(count) {
-        let Some(url) = page.get("url").and_then(Value::as_str) else {
-            continue;
-        };
-        if network::parse_url(url).is_err() {
-            continue;
-        }
-        found.push(json!({
-            "title": page.get("title").and_then(Value::as_str).unwrap_or(url),
-            "url": url,
-            "snippet": page.get("text").and_then(Value::as_str).unwrap_or_default(),
-        }));
-    }
-    serde_json::to_string_pretty(&json!({"source":source.search_name,"results":found}))
-        .map_err(|_| AppError::Message("Cannot format plugin search results".into()))
-}
-
-pub(super) async fn plugin_read(
-    state: &ProxyState,
-    config: &SearchMcpConfig,
-    page_url: &str,
-) -> Option<Result<String, AppError>> {
-    let page = match network::parse_url(page_url) {
-        Ok(page) => page,
-        Err(error) => return Some(Err(error)),
-    };
-    for source in config
-        .sources
-        .iter()
-        .filter(|source| source.engine == "plugin" && source.enabled && source.reads)
-    {
-        let result = async {
-            let host = plugin_host(state, source).await?;
-            let value = host
-                .call(
-                    "plugin.search.read",
-                    json!({"searchId":source.search_id,"page":page.as_str(),"key":source.keys.first().map(String::as_str).unwrap_or_default(),"url":source.base_url,"provider":source.auth_provider,"account":source.auth_account}),
-                )
-                .await
-                .map_err(|error| AppError::Message(error.to_string()))?;
-            let body = value.get("page").and_then(|value| value.get("text")).and_then(Value::as_str)
-                .ok_or_else(|| AppError::Message("Plugin page reader returned invalid text".into()))?;
-            Ok(body.to_owned())
-        }.await;
-        if result.is_ok() {
-            return Some(result);
-        }
-    }
-    None
-}
-
 fn tavily_quota(value: &Value) -> Option<(u64, Option<u64>)> {
     let key = value.get("key")?;
     let limit = key.get("limit")?;
@@ -421,8 +270,7 @@ fn tavily_quota(value: &Value) -> Option<(u64, Option<u64>)> {
 }
 
 async fn quota(source: SearchSource, index: usize, key: String, fresh: bool) -> Value {
-    let identity = source_identity(&source);
-    let cache_id = key_id(&format!("{identity}:{}", source.base_url), &key);
+    let cache_id = key_id(&format!("{}:{}", source.engine, source.base_url), &key);
     if !fresh {
         if let Some(mut row) = QUOTAS.lock().ok().and_then(|cache| {
             cache
@@ -435,11 +283,6 @@ async fn quota(source: SearchSource, index: usize, key: String, fresh: bool) -> 
         }
     }
     let mut row = json!({"engine":source.engine,"keyNumber":index+1,"known":false});
-    if source.engine == "plugin" {
-        row["engine"] = json!(source.search_name);
-        row["error"] = json!("Plugin Search API quota is not declared by Magpie search metadata");
-        return row;
-    }
     if source.engine != "tavily" {
         row["error"] = json!("This source does not expose supported quota data");
         return row;

@@ -201,24 +201,6 @@ fn read_source(raw: Option<&str>) -> Result<(Option<PathBuf>, String), AppError>
     Ok((Some(path), content))
 }
 
-/// Resolve the currently configured shared Library text for a Magpie Agent
-/// instruction target while preserving the same reserved-marker checks.
-pub(crate) fn magpie_agent_library_source(target: &Path) -> Result<String, AppError> {
-    let settings = crate::settings::get_settings();
-    let (source, shared) = read_source(settings.shared_instruction_file.as_deref())?;
-    reject_source_target(source.as_deref(), target)?;
-    Ok(shared)
-}
-
-/// Project shared Library instructions into a plugin-declared file using the
-/// existing managed block, leaving all user-owned surrounding content intact.
-pub(crate) fn project_magpie_agent_instructions(
-    existing: &str,
-    shared: &str,
-) -> Result<String, AppError> {
-    replace_managed_block(existing, shared)
-}
-
 fn reject_source_target(source: Option<&Path>, target: &Path) -> Result<(), AppError> {
     if source.is_some_and(|path| {
         path.canonicalize()

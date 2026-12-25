@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 import type { Provider } from "@/types";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -486,13 +485,6 @@ export function EditProviderDialog({
           inactiveFields={editorView?.inactive}
           modeView={modeView}
           onStackLayoutChange={handleStackLayoutChange}
-        />
-      )}
-      {provider && !waitingForEditorView && (
-        <MagpiePanelSlots
-          slot="provider"
-          className="mt-5"
-          context={{ provider: { id: provider.id, name: provider.name } }}
         />
       )}
       {conflictDialog}

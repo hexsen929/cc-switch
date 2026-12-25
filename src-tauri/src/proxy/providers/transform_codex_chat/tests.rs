@@ -26,34 +26,6 @@ fn chat_response_phases_distinguish_tool_progress_and_normal_answer() {
     assert!(refusal["output"][0].get("phase").is_none());
 }
 
-#[test]
-fn responses_native_web_search_is_forwarded_only_for_a_searching_chat_provider() {
-    let request = json!({
-        "model":"cursor/model",
-        "input":"Search the current Rust release.",
-        "tools":[{"type":"web_search","external_web_access":true}]
-    });
-    let normal = responses_to_chat_completions_with_reasoning(request.clone(), None, true).unwrap();
-    assert!(normal.get("web_search_options").is_none());
-
-    let native =
-        responses_to_chat_completions_with_search_capability(request.clone(), None, true, true)
-            .unwrap();
-    assert_eq!(native["web_search_options"], json!({}));
-    assert!(native.get("tools").is_none());
-
-    let disabled_request = json!({
-        "model":"cursor/model",
-        "input":"Search the current Rust release.",
-        "tools":[{"type":"web_search"}],
-        "tool_choice":"none"
-    });
-    let disabled =
-        responses_to_chat_completions_with_search_capability(disabled_request, None, true, true)
-            .unwrap();
-    assert!(disabled.get("web_search_options").is_none());
-}
-
 fn large_test_image_data_url() -> String {
     let bytes = b"CC_SWITCH_TOOL_MEDIA_SENTINEL".repeat(400);
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))
@@ -2357,37 +2329,6 @@ fn chat_completion_to_response_reads_mistral_thinking_chunks() {
     assert_eq!(result["output"][0]["summary"][0]["text"], "We add");
     assert_eq!(result["output"][1]["content"][0]["text"], "391");
     assert_eq!(result["output"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn chat_completion_to_response_emits_magpie_search_usage_items_before_the_answer() {
-    let input = json!({
-        "id":"chatcmpl-search-usage",
-        "model":"search-model",
-        "choices":[{
-            "finish_reason":"stop",
-            "message":{"role":"assistant","content":"Search completed."}
-        }],
-        "usage":{"prompt_tokens":4,"completion_tokens":2,"magpie_searches":2}
-    });
-    let result =
-        chat_completion_to_response_with_context(input, &CodexToolContext::default()).unwrap();
-    let output = result["output"].as_array().unwrap();
-    assert_eq!(output.len(), 3);
-    assert_eq!(output[0]["type"], "web_search_call");
-    assert_eq!(output[1]["type"], "web_search_call");
-    assert_eq!(output[2]["type"], "message");
-    assert!(output[0]["id"].as_str().unwrap().starts_with("ws_"));
-    assert!(output[1]["id"].as_str().unwrap().starts_with("ws_"));
-    assert_ne!(output[0]["id"], output[1]["id"]);
-    for item in &output[..2] {
-        let id = item["id"].as_str().unwrap();
-        let suffix = id.strip_prefix("ws_").unwrap();
-        assert_eq!(suffix.len(), 24);
-        assert!(suffix
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
-    }
 }
 
 #[test]

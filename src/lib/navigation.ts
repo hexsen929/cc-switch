@@ -25,9 +25,7 @@ export type GlobalPage =
   | "sessions"
   | "apps";
 
-export type MagpiePageView = `magpiePage:${string}`;
-
-export type View = AppPage | GlobalPage | MagpiePageView | "settings";
+export type View = AppPage | GlobalPage | "settings";
 
 export type SettingsSection =
   | "general"
@@ -83,40 +81,9 @@ export function parseView(value: string | null | undefined): View | null {
   if (!value) return null;
   if (value in LEGACY_VIEWS) return LEGACY_VIEWS[value];
   if (value === "settings") return "settings";
-  if (
-    value.startsWith("magpiePage:") &&
-    /^[a-z][a-z0-9_-]{0,63}$/.test(value.slice("magpiePage:".length))
-  )
-    return value as MagpiePageView;
   if ((APP_PAGES as string[]).includes(value)) return value as AppPage;
   if ((GLOBAL_PAGES as string[]).includes(value)) return value as GlobalPage;
   return null;
-}
-
-export function magpiePageView(pluginId: string): MagpiePageView {
-  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(pluginId)) {
-    throw new Error("Invalid Magpie page plugin identifier");
-  }
-  return `magpiePage:${pluginId}`;
-}
-
-export function magpiePagePluginId(view: View): string | null {
-  return view.startsWith("magpiePage:")
-    ? view.slice("magpiePage:".length)
-    : null;
-}
-
-/** Magpie titles try the full UI locale, then its base language, then title. */
-export function magpiePageTitle(
-  page: { title: string; titles: Record<string, string> },
-  locale: string,
-): string {
-  const normalized = locale.replace(/_/g, "-");
-  return (
-    page.titles[normalized] ??
-    page.titles[normalized.split("-")[0]] ??
-    page.title
-  );
 }
 
 /** 应用专属页只对它所属的应用成立；换了应用就回到供应商页。 */

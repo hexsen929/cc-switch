@@ -81,7 +81,6 @@ describe("SearchMcpPanel", () => {
     mocks.invoke.mockImplementation(
       async (command: string, payload?: { config?: Config }) => {
         if (command === "get_search_mcp_config") return clone(serverView);
-        if (command === "get_provider_plugin_registry") return { plugins: {} };
         if (command === "set_search_mcp_config") {
           savedConfigs.push(clone(payload!.config!));
           return;
@@ -112,12 +111,9 @@ describe("SearchMcpPanel", () => {
     expect(
       screen.getByRole("button", { name: "保存并添加到 MCP" }),
     ).toBeDisabled();
-    expect(mocks.invoke.mock.calls.map(([command]) => command)).toContain(
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
       "get_search_mcp_config",
-    );
-    expect(mocks.invoke.mock.calls.map(([command]) => command)).toContain(
-      "get_provider_plugin_registry",
-    );
+    ]);
   });
 
   it.each([
@@ -156,12 +152,9 @@ describe("SearchMcpPanel", () => {
       const status = within(screen.getByRole("status"));
       expect(status.getByText(searchLabel)).toBeInTheDocument();
       expect(status.getByText(proxyLabel)).toBeInTheDocument();
-      expect(mocks.invoke.mock.calls.map(([command]) => command)).toContain(
+      expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
         "get_search_mcp_config",
-      );
-      expect(mocks.invoke.mock.calls.map(([command]) => command)).toContain(
-        "get_provider_plugin_registry",
-      );
+      ]);
     },
   );
 

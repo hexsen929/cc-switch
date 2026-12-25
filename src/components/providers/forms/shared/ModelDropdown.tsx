@@ -103,22 +103,7 @@ export function ModelDropdown({
                       setOpen(false);
                     }}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="truncate">{m.id}</span>
-                      {m.tag && (
-                        <span className="shrink-0 text-[10px] text-fg-3">
-                          {m.tag}
-                        </span>
-                      )}
-                      {typeof m.load === "number" && (
-                        <span className="ml-auto shrink-0 text-[10px] tabular-nums text-fg-3">
-                          {t("providerForm.modelLoadPercent", {
-                            percent: Math.round(m.load),
-                            defaultValue: "load {{percent}}%",
-                          })}
-                        </span>
-                      )}
-                    </span>
+                    {m.id}
                   </CommandItem>
                 ))}
               </CommandGroup>

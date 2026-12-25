@@ -633,7 +633,6 @@ mod tests {
                 None,
                 None,
                 false,
-                None,
             )?;
         }
         let conn = crate::database::lock_conn!(db.conn);

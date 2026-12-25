@@ -8,25 +8,6 @@ use crate::proxy::types::*;
 use super::super::{lock_conn, Database};
 
 impl Database {
-    fn valid_routing_component(value: &str, max: usize) -> bool {
-        !value.is_empty()
-            && value != "."
-            && value != ".."
-            && value.len() <= max
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    }
-
-    fn valid_magpie_strategy_id(value: &str) -> bool {
-        let Some((plugin, strategy)) = value.split_once('/') else {
-            return false;
-        };
-        !strategy.contains('/')
-            && Self::valid_routing_component(plugin, 64)
-            && Self::valid_routing_component(strategy, 64)
-    }
-
     const CLAUDE_MODEL_ROUTE_ENABLED_KEY: &'static str = "fork_claude_model_route_enabled";
     const CLAUDE_MODEL_FAILOVER_ENABLED_KEY: &'static str = "fork_claude_model_failover_enabled";
 
@@ -52,17 +33,13 @@ impl Database {
 
     /// Provider 级路由策略取值归一（Fork 扩展）：order | rotate | usage | smart | pace，
     /// 非法值回落 order。smart/pace 为额度感知策略（灵感来自 magpie）。
-    fn normalize_routing_strategy(strategy: &str) -> String {
+    fn normalize_routing_strategy(strategy: &str) -> &'static str {
         match strategy {
-            "rotate" | "usage" | "smart" | "pace" | "order" => strategy.to_owned(),
-            value
-                if value
-                    .strip_prefix("plugin:")
-                    .is_some_and(Self::valid_magpie_strategy_id) =>
-            {
-                value.to_owned()
-            }
-            _ => "order".to_owned(),
+            "rotate" => "rotate",
+            "usage" => "usage",
+            "smart" => "smart",
+            "pace" => "pace",
+            _ => "order",
         }
     }
 
@@ -95,38 +72,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_provider_plugin_registry(
-        &self,
-    ) -> Result<crate::proxy::provider_plugins::ProviderPluginRegistry, AppError> {
-        let key = crate::proxy::provider_plugins::PROVIDER_PLUGIN_REGISTRY_KEY;
-        let Some(raw) = self.get_fork_setting(key)? else {
-            return Ok(Default::default());
-        };
-        let registry: crate::proxy::provider_plugins::ProviderPluginRegistry =
-            serde_json::from_str(&raw).map_err(|error| {
-                AppError::Database(format!("Invalid Provider plugin registry: {error}"))
-            })?;
-        registry.validate().map_err(|error| {
-            AppError::Database(format!("Invalid Provider plugin registry: {error}"))
-        })?;
-        Ok(registry)
-    }
-
-    pub fn set_provider_plugin_registry(
-        &self,
-        registry: &crate::proxy::provider_plugins::ProviderPluginRegistry,
-    ) -> Result<(), AppError> {
-        registry
-            .validate()
-            .map_err(|error| AppError::InvalidInput(error.to_string()))?;
-        let value = serde_json::to_string(registry)
-            .map_err(|error| AppError::Database(error.to_string()))?;
-        self.set_fork_setting(
-            crate::proxy::provider_plugins::PROVIDER_PLUGIN_REGISTRY_KEY,
-            &value,
-        )
-    }
-
     // ==================== Provider 级路由策略（Fork 扩展） ====================
 
     /// 获取某应用的 Provider 级路由策略（order | rotate | usage，默认 order）
@@ -144,7 +89,7 @@ impl Database {
     ) -> Result<(), AppError> {
         let key = format!("fork_routing_strategy_{app_type}");
         let normalized = Self::normalize_routing_strategy(strategy);
-        self.set_fork_setting(&key, &normalized)
+        self.set_fork_setting(&key, normalized)
     }
 
     /// 获取某应用的会话粘性开关（默认关闭）
@@ -899,38 +844,6 @@ impl Database {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
         )
         .map_err(|e| AppError::Database(e.to_string()))
-    }
-}
-
-#[cfg(test)]
-mod routing_strategy_tests {
-    use super::Database;
-
-    fn db() -> Database {
-        Database::memory().expect("in-memory db")
-    }
-
-    #[test]
-    fn plugin_route_strategy_round_trips_and_invalid_plugin_names_fall_back() {
-        let db = db();
-        assert_eq!(db.get_provider_routing_strategy("claude").unwrap(), "order");
-        db.set_provider_routing_strategy("claude", "plugin:pkg-name/reverse.fast")
-            .unwrap();
-        assert_eq!(
-            db.get_provider_routing_strategy("claude").unwrap(),
-            "plugin:pkg-name/reverse.fast"
-        );
-        for invalid in [
-            "plugin:/reverse",
-            "plugin:pkg/",
-            "plugin:pkg/reverse/again",
-            "plugin:../reverse",
-            "plugin:pkg/reverse?query",
-            "plugin:pkg/🧪",
-        ] {
-            db.set_provider_routing_strategy("claude", invalid).unwrap();
-            assert_eq!(db.get_provider_routing_strategy("claude").unwrap(), "order");
-        }
     }
 }
 

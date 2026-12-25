@@ -1,5 +1,4 @@
 import type { AppId } from "@/lib/api";
-import { invoke } from "@tauri-apps/api/core";
 import type { Provider } from "@/types";
 import { claudePresetModelsUrl } from "@/config/claudeProviderPresets";
 import {
@@ -61,23 +60,10 @@ export function configuredRouteModels(app: AppId, p: Provider): FetchedModel[] {
   } else if (app === "grokbuild" && toml) {
     names = [parseGrokBuildConfig(toml).upstreamModel];
   }
-  const models = new Map<string, FetchedModel>();
-  for (const id of new Set(names.map(text).filter(Boolean))) {
-    models.set(id, { id, ownedBy: null });
-  }
-  if (Array.isArray(cfg.pluginModels)) {
-    for (const row of cfg.pluginModels) {
-      if (!row || typeof row !== "object") continue;
-      const id = text((row as { id?: unknown }).id);
-      if (!id) continue;
-      const ownedBy = text((row as { ownedBy?: unknown }).ownedBy) || null;
-      const model: FetchedModel = { id, ownedBy };
-      const tag = text((row as { tag?: unknown }).tag);
-      if (tag) model.tag = tag;
-      models.set(id, model);
-    }
-  }
-  return [...models.values()];
+  return [...new Set(names.map(text).filter(Boolean))].map((id) => ({
+    id,
+    ownedBy: null,
+  }));
 }
 
 export class CatalogConfigError extends Error {
@@ -104,33 +90,6 @@ export async function fetchRoutingModels(
   const { meta } = p;
   const cfg = p.settingsConfig ?? {};
   const kind = meta?.providerType;
-  const pluginId = text(meta?.gatewayPluginId);
-  if (pluginId) {
-    const result = await invoke<unknown>("refresh_provider_plugin_models", {
-      app,
-      providerId: p.id,
-      pluginId,
-    });
-    if (!Array.isArray(result)) {
-      throw new Error("Provider plugin returned an invalid model catalog");
-    }
-    return result.flatMap((row) => {
-      if (!row || typeof row !== "object") return [];
-      const id = text((row as { id?: unknown }).id);
-      if (!id) return [];
-      const model: FetchedModel = { id, ownedBy: null };
-      const ownedBy =
-        text((row as { ownedBy?: unknown }).ownedBy) ||
-        text((row as { owned_by?: unknown }).owned_by);
-      if (ownedBy) model.ownedBy = ownedBy;
-      const tag = text((row as { tag?: unknown }).tag);
-      const load = (row as { load?: unknown }).load;
-      if (tag) model.tag = tag;
-      if (typeof load === "number" && Number.isFinite(load) && load >= 0)
-        model.load = Math.min(10_000, load);
-      return [model];
-    });
-  }
   const account = (type: string) => resolveManagedAccountId(meta, type);
   const official = resolveCodexOfficialIdentity(app, p);
   // The unbound native login may belong to a different user than the managed default.

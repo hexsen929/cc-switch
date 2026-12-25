@@ -27,8 +27,6 @@ import { ResponseMiddlewarePanel } from "@/components/proxy/ResponseMiddlewarePa
 import { IntentRoutingPanel } from "@/components/proxy/IntentRoutingPanel";
 import { PiiRedactionPanel } from "@/components/proxy/PiiRedactionPanel";
 import { ReliabilityPanel } from "@/components/proxy/ReliabilityPanel";
-import { ProviderPluginsPanel } from "@/components/proxy/ProviderPluginsPanel";
-import { MagpieAgentPanel } from "@/components/proxy/MagpieAgentPanel";
 import { GatewayKeysPanel } from "@/components/proxy/GatewayKeysPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -51,7 +49,6 @@ import {
 interface RoutingSectionProps {
   /** 「前往」打开这个应用的供应商页 */
   onOpenApp: (app: AppId) => void;
-  magpiePackageInstallSource?: { packageName: string; version: string } | null;
 }
 
 const isValidListenAddress = (address: string): boolean => {
@@ -101,10 +98,7 @@ function formatUptime(seconds: number, t: TFunction) {
  * 设置 → 本地路由（v7）：服务（状态、统计、启停、监听地址、请求日志）→ 正在使用路由的应用
  * → 全部回到直连 → 故障转移参数 → 整流与优化。进出路由在各应用页的模式 tab 里。
  */
-export function RoutingSection({
-  onOpenApp,
-  magpiePackageInstallSource,
-}: RoutingSectionProps) {
+export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const { t } = useTranslation();
   const { data: status } = useProxyStatusQuery();
   const running = status?.running ?? false;
@@ -479,32 +473,6 @@ export function RoutingSection({
       >
         <div className="rounded-panel border border-border bg-surface p-5">
           <RectifierConfigPanel />
-        </div>
-      </SettingsBlock>
-
-      <SettingsBlock
-        title={t("providerPlugins.title")}
-        help={{
-          title: t("providerPlugins.title"),
-          body: t("providerPlugins.notice"),
-        }}
-      >
-        <div className="rounded-panel border border-border bg-surface p-5">
-          <ProviderPluginsPanel
-            magpiePackageInstallSource={magpiePackageInstallSource}
-          />
-        </div>
-      </SettingsBlock>
-
-      <SettingsBlock
-        title={t("proxy.magpieAgent.sectionTitle")}
-        help={{
-          title: t("proxy.magpieAgent.sectionTitle"),
-          body: t("proxy.magpieAgent.sectionDescription"),
-        }}
-      >
-        <div className="rounded-panel border border-border bg-surface p-5">
-          <MagpieAgentPanel />
         </div>
       </SettingsBlock>
 

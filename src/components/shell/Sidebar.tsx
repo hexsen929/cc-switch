@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-} from "react";
+import { useRef, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
@@ -27,8 +21,6 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
-  ArrowDown,
-  ArrowUp,
 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
@@ -38,7 +30,6 @@ import { isAppPage } from "@/lib/navigation";
 import { SkillsIcon } from "@/components/BrandIcons";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { useSidebarCollapsed } from "@/hooks/useSidebarCollapsed";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useSettingsQuery } from "@/lib/query";
 import {
@@ -57,19 +48,6 @@ import { cn } from "@/lib/utils";
 import type { TourAnchor } from "@/components/OnboardingTour";
 import ccswitchLogo from "@/assets/icons/logo.svg";
 import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
-import type { MagpiePreparedPagePlugin } from "@/lib/api/magpiePackageHtml";
-import {
-  moveAvailableMagpiePageId,
-  orderMagpiePageIds,
-  reconcileMagpiePageOrder,
-  readMagpiePageOrder,
-  writeMagpiePageOrder,
-} from "@/lib/magpiePageOrder";
-import {
-  magpiePageTitle,
-  magpiePageView,
-  type MagpiePageView,
-} from "@/lib/navigation";
 
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
@@ -86,9 +64,6 @@ interface SidebarProps {
   onExitSettings: () => void;
   /** 打开了「启动时检查应用更新」并且查到了新版本 */
   appsUpdateAvailable?: boolean;
-  magpiePagePlugins?: MagpiePreparedPagePlugin[];
-  onSelectMagpiePage?: (pluginId: string) => void;
-  onMoveMagpiePage?: (pluginId: string, direction: -1 | 1) => void;
 }
 
 type DirectoryProps = SidebarProps & { collapsed: boolean };
@@ -104,67 +79,7 @@ export function Sidebar(props: SidebarProps) {
   const navRef = useRef<HTMLElement>(null);
   const { collapsed, toggle, width } = useSidebarCollapsed(navRef);
   const { view } = props;
-  const [savedMagpiePageOrder, setSavedMagpiePageOrder] =
-    useState(readMagpiePageOrder);
-  const orderedMagpiePagePlugins = useMemo(() => {
-    const replacements = (props.magpiePagePlugins ?? []).filter(
-      (plugin) => plugin.extensions.page?.replaces,
-    );
-    const standalone = (props.magpiePagePlugins ?? []).filter(
-      (plugin) => !plugin.extensions.page?.replaces,
-    );
-    const order = orderMagpiePageIds(
-      standalone.map((plugin) => plugin.pluginId),
-      savedMagpiePageOrder,
-    );
-    const byId = new Map(standalone.map((plugin) => [plugin.pluginId, plugin]));
-    return [
-      ...replacements,
-      ...order.flatMap((id) => {
-        const plugin = byId.get(id);
-        return plugin ? [plugin] : [];
-      }),
-    ];
-  }, [props.magpiePagePlugins, savedMagpiePageOrder]);
-  useEffect(() => {
-    const order = reconcileMagpiePageOrder(
-      (props.magpiePagePlugins ?? [])
-        .filter((plugin) => !plugin.extensions.page?.replaces)
-        .map((plugin) => plugin.pluginId),
-      savedMagpiePageOrder,
-    );
-    if (JSON.stringify(order) !== JSON.stringify(savedMagpiePageOrder)) {
-      setSavedMagpiePageOrder(order);
-      writeMagpiePageOrder(order);
-    }
-  }, [props.magpiePagePlugins, savedMagpiePageOrder]);
-  const moveMagpiePage = (pluginId: string, direction: -1 | 1) => {
-    const availableIds = orderedMagpiePagePlugins
-      .filter((plugin) => !plugin.extensions.page?.replaces)
-      .map((plugin) => plugin.pluginId);
-    const next = moveAvailableMagpiePageId(
-      availableIds,
-      savedMagpiePageOrder,
-      pluginId,
-      direction,
-    );
-    setSavedMagpiePageOrder(next);
-    writeMagpiePageOrder(next);
-    props.onMoveMagpiePage?.(pluginId, direction);
-  };
-  const directoryProps = {
-    ...props,
-    magpiePagePlugins: orderedMagpiePagePlugins,
-    onMoveMagpiePage: moveMagpiePage,
-  };
-  const inSettings =
-    view === "settings" ||
-    (view.startsWith("magpiePage:") &&
-      props.magpiePagePlugins?.some(
-        (plugin) =>
-          `magpiePage:${plugin.pluginId}` === view &&
-          plugin.extensions.page?.replaces === "routing",
-      ) === true);
+  const inSettings = view === "settings";
 
   return (
     <nav
@@ -183,9 +98,9 @@ export function Sidebar(props: SidebarProps) {
       </a>
       <SidebarTopBar collapsed={collapsed} onToggle={toggle} />
       {inSettings ? (
-        <SettingsDirectory {...directoryProps} collapsed={collapsed} />
+        <SettingsDirectory {...props} collapsed={collapsed} />
       ) : (
-        <MainDirectory {...directoryProps} collapsed={collapsed} />
+        <MainDirectory {...props} collapsed={collapsed} />
       )}
     </nav>
   );
@@ -302,9 +217,6 @@ function MainDirectory({
   onSelectApp,
   onSelectPage,
   appsUpdateAvailable = false,
-  magpiePagePlugins = [],
-  onSelectMagpiePage,
-  onMoveMagpiePage,
 }: DirectoryProps) {
   const { t, i18n } = useTranslation();
   const { moneyShort } = useMoneyFormat();
@@ -354,7 +266,7 @@ function MainDirectory({
       : undefined;
   const todayTrailing = todayValues.length > 1 ? todayValues : todayText;
 
-  const globalsBase: {
+  const globals: {
     page: GlobalPage;
     label: string;
     icon: IconComponent;
@@ -382,56 +294,8 @@ function MainDirectory({
     },
   ];
 
-  const replacements = new Map<string, MagpiePreparedPagePlugin>();
-  const standalonePages: MagpiePreparedPagePlugin[] = [];
-  const replacementTargets: Partial<Record<string, GlobalPage>> = {
-    library: "plugins",
-    sessions: "sessions",
-    usage: "usage",
-  };
-  for (const entry of magpiePagePlugins) {
-    const page = entry.extensions.page;
-    if (!page) continue;
-    const target = page.replaces ? replacementTargets[page.replaces] : null;
-    if (target) {
-      if (!replacements.has(target)) replacements.set(target, entry);
-    } else {
-      if (!page.replaces) standalonePages.push(entry);
-    }
-  }
-  const globals = globalsBase.map((item) => {
-    const replacement = replacements.get(item.page);
-    if (!replacement?.extensions.page) return item;
-    return {
-      ...item,
-      page: magpiePageView(replacement.pluginId),
-      icon: Puzzle,
-      label:
-        magpiePageTitle(replacement.extensions.page, i18n.language) ||
-        replacement.pluginId,
-      imageSrc: replacement.pageIconPath
-        ? convertFileSrc(replacement.pageIconPath)
-        : undefined,
-    };
-  });
-  const standalone = standalonePages.map((entry) => ({
-    pluginId: entry.pluginId,
-    page: magpiePageView(entry.pluginId),
-    label: entry.extensions.page
-      ? magpiePageTitle(entry.extensions.page, i18n.language) || entry.pluginId
-      : entry.pluginId,
-    icon: Globe,
-    imageSrc: entry.pageIconPath
-      ? convertFileSrc(entry.pageIconPath)
-      : undefined,
-  }));
-
   const isGlobalSelected = (page: GlobalPage) =>
     view === page || (page === "skills" && view === "skillsDiscovery");
-  const isPageSelected = (page: GlobalPage | MagpiePageView) =>
-    page.startsWith("magpiePage:")
-      ? view === page
-      : isGlobalSelected(page as GlobalPage);
 
   return (
     <>
@@ -473,38 +337,14 @@ function MainDirectory({
           <NavItem
             key={item.page}
             collapsed={collapsed}
-            selected={isPageSelected(item.page)}
+            selected={isGlobalSelected(item.page)}
             icon={item.icon}
-            imageSrc={"imageSrc" in item ? item.imageSrc : undefined}
             label={item.label}
             trailing={item.trailing}
             trailingLabel={item.trailingLabel}
             alert={item.alert}
-            tourAnchor={
-              typeof item.page === "string" &&
-              item.page.startsWith("magpiePage:")
-                ? undefined
-                : (`nav-${item.page}` as TourAnchor)
-            }
-            onClick={() =>
-              typeof item.page === "string" &&
-              item.page.startsWith("magpiePage:")
-                ? onSelectMagpiePage?.(item.page.slice("magpiePage:".length))
-                : onSelectPage(item.page as GlobalPage)
-            }
-          />
-        ))}
-        {standalone.map((item) => (
-          <MagpiePageNavItem
-            key={item.page}
-            collapsed={collapsed}
-            selected={view === item.page}
-            icon={item.icon}
-            imageSrc={item.imageSrc}
-            label={item.label}
-            onClick={() => onSelectMagpiePage?.(item.pluginId)}
-            onMoveUp={() => onMoveMagpiePage?.(item.pluginId, -1)}
-            onMoveDown={() => onMoveMagpiePage?.(item.pluginId, 1)}
+            tourAnchor={`nav-${item.page}` as TourAnchor}
+            onClick={() => onSelectPage(item.page)}
           />
         ))}
       </div>
@@ -694,81 +534,11 @@ function AlertGlyph({ className }: { className?: string }) {
   );
 }
 
-function MagpiePageNavItem({
-  collapsed,
-  selected,
-  icon,
-  imageSrc,
-  label,
-  onClick,
-  onMoveUp,
-  onMoveDown,
-}: {
-  collapsed: boolean;
-  selected: boolean;
-  icon: IconComponent;
-  imageSrc?: string;
-  label: string;
-  onClick: () => void;
-  onMoveUp: () => void;
-  onMoveDown: () => void;
-}) {
-  const { t } = useTranslation();
-  if (collapsed) {
-    return (
-      <NavItem
-        collapsed
-        selected={selected}
-        icon={icon}
-        imageSrc={imageSrc}
-        label={label}
-        onClick={onClick}
-      />
-    );
-  }
-  return (
-    <div className="mx-2 flex h-nav-row w-[184px] items-center">
-      <div className="flex min-w-0 flex-1">
-        <NavItem
-          collapsed={false}
-          compact
-          selected={selected}
-          icon={icon}
-          imageSrc={imageSrc}
-          label={label}
-          onClick={onClick}
-        />
-      </div>
-      <div className="flex shrink-0 items-center">
-        <button
-          type="button"
-          aria-label={t("providerPlugins.magpiePageMoveUp", { name: label })}
-          title={t("providerPlugins.magpiePageMoveUp", { name: label })}
-          className="flex h-7 w-6 items-center justify-center rounded-control text-fg-3 hover:bg-subtle hover:text-fg-1"
-          onClick={onMoveUp}
-        >
-          <ArrowUp className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          aria-label={t("providerPlugins.magpiePageMoveDown", { name: label })}
-          title={t("providerPlugins.magpiePageMoveDown", { name: label })}
-          className="flex h-7 w-6 items-center justify-center rounded-control text-fg-3 hover:bg-subtle hover:text-fg-1"
-          onClick={onMoveDown}
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function NavItem({
   collapsed,
   compact = false,
   selected,
   icon: Icon,
-  imageSrc,
   label,
   title,
   trailing,
@@ -785,7 +555,6 @@ function NavItem({
   compact?: boolean;
   selected: boolean;
   icon: IconComponent;
-  imageSrc?: string;
   label: string;
   title?: string;
   /** 行尾的小字；放不下时在空格处折成两行，给数组时直接上下排 */
@@ -817,18 +586,7 @@ function NavItem({
     .join(" · ");
   const glyph = (size: number) => (
     <span aria-hidden="true" className="relative flex shrink-0 text-fg-2">
-      {imageSrc ? (
-        <img
-          src={imageSrc}
-          alt=""
-          className={cn(
-            "object-contain",
-            size === 20 ? "h-5 w-5" : "h-[18px] w-[18px]",
-          )}
-        />
-      ) : (
-        <Icon className={size === 20 ? "h-5 w-5" : "h-[18px] w-[18px]"} />
-      )}
+      <Icon className={size === 20 ? "h-5 w-5" : "h-[18px] w-[18px]"} />
       {dot && (collapsed || !endDot) && (
         <span
           className={cn(
@@ -957,15 +715,12 @@ const SETTINGS_ITEMS: { section: SettingsSection; icon: IconComponent }[] = [
 ];
 
 function SettingsDirectory({
-  view,
   collapsed,
   settingsSection,
   onSelectSettingsSection,
   onExitSettings,
-  magpiePagePlugins = [],
-  onSelectMagpiePage,
 }: DirectoryProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { hasUpdate } = useUpdate();
   const { data: version } = useQuery({
     queryKey: ["app-version"],
@@ -1003,53 +758,24 @@ function SettingsDirectory({
         aria-label={t("nav.settings")}
         className={cn("flex min-h-0 flex-1 flex-col", collapsed && "mt-2")}
       >
-        {SETTINGS_ITEMS.map(({ section, icon }) => {
-          const routingReplacement =
-            section === "routing"
-              ? magpiePagePlugins.find(
-                  (entry) => entry.extensions.page?.replaces === "routing",
-                )
-              : undefined;
-          const page = routingReplacement?.extensions.page;
-          if (routingReplacement && page) {
-            const pageView = magpiePageView(routingReplacement.pluginId);
-            return (
-              <NavItem
-                key={section}
-                collapsed={collapsed}
-                selected={view === pageView}
-                icon={Puzzle}
-                imageSrc={
-                  routingReplacement.pageIconPath
-                    ? convertFileSrc(routingReplacement.pageIconPath)
-                    : undefined
-                }
-                label={magpiePageTitle(page, i18n.language)}
-                onClick={() =>
-                  onSelectMagpiePage?.(routingReplacement.pluginId)
-                }
-              />
-            );
-          }
-          return (
-            <NavItem
-              key={section}
-              collapsed={collapsed}
-              selected={settingsSection === section}
-              icon={icon}
-              label={t(`settings.sections.${section}`)}
-              dot={section === "about" && hasUpdate}
-              dotTone="success"
-              endDot
-              title={
-                section === "about" && hasUpdate
-                  ? t("nav.settingsHasUpdate")
-                  : undefined
-              }
-              onClick={() => onSelectSettingsSection(section)}
-            />
-          );
-        })}
+        {SETTINGS_ITEMS.map(({ section, icon }) => (
+          <NavItem
+            key={section}
+            collapsed={collapsed}
+            selected={settingsSection === section}
+            icon={icon}
+            label={t(`settings.sections.${section}`)}
+            dot={section === "about" && hasUpdate}
+            dotTone="success"
+            endDot
+            title={
+              section === "about" && hasUpdate
+                ? t("nav.settingsHasUpdate")
+                : undefined
+            }
+            onClick={() => onSelectSettingsSection(section)}
+          />
+        ))}
       </div>
       {!collapsed && version && (
         <div className="shrink-0 px-4 pb-4 text-caption text-fg-3">

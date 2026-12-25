@@ -76,9 +76,6 @@ pub(crate) struct CodexToolContext {
     identity_to_chat_name: HashMap<(Option<String>, String), String>,
     /// 这个请求是 Codex 远程压缩（input 里有 `compaction_trigger`），见 `codex_compaction`。
     compaction_request: bool,
-    /// The selected plugin's chat-only upstream declares that it handles the
-    /// client's native web search. Such requests use Chat's web_search_options.
-    chat_searches: bool,
 }
 
 enum PendingToolPayload {
@@ -296,10 +293,6 @@ fn collect_response_tool(
 }
 
 impl CodexToolContext {
-    pub(crate) fn enable_chat_searches(&mut self, enabled: bool) {
-        self.chat_searches = enabled;
-    }
-
     pub(crate) fn chat_tools(&self) -> &[Value] {
         &self.chat_tools
     }
@@ -454,29 +447,13 @@ pub(crate) fn build_codex_tool_context_from_request(body: &Value) -> CodexToolCo
 /// assistant history, and strict OpenAI-compatible upstreams such as Mistral
 /// reject it with HTTP 422 (`extra_forbidden`). Callers pass `false` for those
 /// upstreams so the field never reaches them.
-#[allow(dead_code)]
 pub fn responses_to_chat_completions_with_reasoning(
     body: Value,
     reasoning_config: Option<&CodexChatReasoningConfig>,
     preserve_reasoning_content: bool,
 ) -> Result<Value, ProxyError> {
-    responses_to_chat_completions_with_search_capability(
-        body,
-        reasoning_config,
-        preserve_reasoning_content,
-        false,
-    )
-}
-
-pub fn responses_to_chat_completions_with_search_capability(
-    body: Value,
-    reasoning_config: Option<&CodexChatReasoningConfig>,
-    preserve_reasoning_content: bool,
-    chat_searches: bool,
-) -> Result<Value, ProxyError> {
     let mut result = json!({});
-    let mut tool_context = build_codex_tool_context_from_request(&body);
-    tool_context.enable_chat_searches(chat_searches);
+    let tool_context = build_codex_tool_context_from_request(&body);
     let model = body.get("model").and_then(Value::as_str).unwrap_or("");
 
     if let Some(model) = body.get("model") {
@@ -554,28 +531,6 @@ pub fn responses_to_chat_completions_with_search_capability(
     let tools = tool_context.chat_tools();
     if !tools.is_empty() && !compaction {
         result["tools"] = json!(tools);
-    }
-
-    let web_search_off = body.get("tool_choice").is_some_and(|choice| {
-        choice == "none"
-            || choice
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind == "none")
-    });
-    let has_web_search_tool = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|tool| tool.get("type").and_then(Value::as_str) == Some("web_search"))
-        });
-    if tool_context.chat_searches && has_web_search_tool && !web_search_off && !compaction {
-        result["web_search_options"] = body
-            .get("web_search_options")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
     }
 
     if let Some(tool_choice) = body.get("tool_choice") {
@@ -2510,26 +2465,6 @@ pub(crate) fn chat_completion_to_response_with_context(
         chat_reasoning_to_response_output_item(reasoning.as_deref(), &response_id)
     {
         output.push(reasoning_item);
-    }
-    let reported_searches = body
-        .pointer("/usage/magpie_searches")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(100);
-    for _ in 0..reported_searches {
-        output.push(json!({
-            "id": format!(
-                "ws_{}",
-                uuid::Uuid::new_v4()
-                    .simple()
-                    .to_string()
-                    .chars()
-                    .take(24)
-                    .collect::<String>()
-            ),
-            "type": "web_search_call",
-            "status": "completed"
-        }));
     }
     if let Some(message_item) =
         chat_message_to_response_output_item(message, &response_id, message_phase)

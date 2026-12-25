@@ -249,7 +249,6 @@ jobs:
             "knip"
             "build:renderer"
             "node unit tests"
-            "OpenCode Provider host integration tests"
           )
           cmds=(
             "pnpm typecheck"
@@ -257,7 +256,6 @@ jobs:
             "pnpm knip"
             "pnpm build:renderer"
             "pnpm test:unit --project=node-unisolated --project=node-isolated"
-            "node --test scripts/tests/provider-plugin-host.test.mjs"
           )
           pids=()
 

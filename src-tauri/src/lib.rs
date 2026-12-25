@@ -1447,8 +1447,6 @@ pub fn run() {
             // 且开启故障转移时才刷额度，否则一个网络请求都不发（不选额度路由即零影响）。
             crate::services::quota_refresh::start_worker(app.handle().clone());
             log::info!("✓ Quota-aware routing refresher started (gated on smart/pace)");
-            crate::services::magpie_checkin::start_worker(app.handle().clone());
-            log::info!("✓ Magpie check-in worker started (per-account opt-in required)");
 
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
@@ -1759,7 +1757,6 @@ pub fn run() {
             crate::search_mcp::get_search_mcp_quotas,
             crate::search_mcp::set_search_mcp_config,
             crate::search_mcp::add_search_mcp_to_apps,
-            crate::search_mcp::discover_plugin_search_apis,
             commands::get_providers,
             commands::get_unreadable_providers,
             commands::get_current_provider,
@@ -1993,7 +1990,6 @@ pub fn run() {
             commands::upsert_claude_model_route_policy,
             commands::get_provider_routing_strategy,
             commands::set_provider_routing_strategy,
-            commands::list_magpie_routing_strategies,
             commands::get_provider_sticky_enabled,
             commands::set_provider_sticky_enabled,
             commands::get_subscription_account_failover_enabled,
@@ -2007,41 +2003,6 @@ pub fn run() {
             commands::set_request_rewrite_config,
             commands::get_response_middleware_config,
             commands::set_response_middleware_config,
-            commands::get_provider_plugin_registry,
-            commands::discover_magpie_agent_packages,
-            commands::discover_provider_plugin_magpie_agents,
-            commands::preview_magpie_agent_config,
-            commands::apply_magpie_agent_config,
-            commands::launch_magpie_agent,
-            commands::rollback_magpie_agent_config,
-            commands::get_magpie_agent_effort_preferences,
-            commands::set_magpie_agent_effort_preference,
-            commands::discover_provider_plugin_magpie_extensions,
-            commands::load_magpie_plugin_html,
-            commands::get_magpie_npm_package_details,
-            commands::discover_magpie_provider_actions,
-            commands::list_prepared_magpie_page_plugins,
-            commands::magpie_page_call,
-            commands::bind_provider_to_gateway_plugin,
-            commands::create_provider_plugin_card,
-            commands::save_provider_plugin_account_settings,
-            commands::install_provider_plugin,
-            commands::set_provider_plugin_enabled,
-            commands::set_provider_plugin_checkin_account,
-            commands::save_provider_plugin_settings,
-            commands::save_provider_plugin_privacy_models,
-            commands::probe_provider_plugin_privacy_model,
-            commands::update_provider_plugin,
-            commands::rollback_provider_plugin,
-            commands::bind_provider_plugin_account,
-            commands::remove_provider_plugin,
-            commands::invoke_provider_plugin_hook,
-            commands::get_provider_plugin_runtime_info,
-            commands::refresh_provider_plugin_native_search_capability,
-            commands::refresh_provider_plugin_models,
-            commands::refresh_provider_plugin_quota,
-            commands::run_provider_plugin_account_action,
-            commands::set_plugin_tools_mcp_for_app,
             // Fork 意图路由（intent routing）
             commands::get_intent_routing_config,
             commands::set_intent_routing_config,
@@ -2376,8 +2337,6 @@ pub fn run() {
         // RunEvent::Exit，回调一返回进程就结束，只能在这里同步补做退出清理。重启也会走到
         // 这里，照上面 DeferToTauriRestart 的约定交还 Tauri 默认流程，不清理。
         if matches!(event, RunEvent::Exit) {
-            crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
-                .terminate_all();
             if !RESTART_REQUESTED.load(Ordering::SeqCst) {
                 cleanup_before_system_exit(app_handle);
             } else {
@@ -2412,7 +2371,6 @@ pub fn run() {
 /// 把接上代理的客户端都指回直连（模式和代理路由保留，下次启动再接上），再停止代理。
 /// 客户端不能一直指着代理：开机自启默认关闭，CC Switch 一关客户端就连不上了。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
-    crate::proxy::provider_plugin_rpc::ProviderPluginRuntimeManager::global().terminate_all();
     // 「添加账号」登到一半就退出：写回被临时清空的 agy 登录
     if let Some(agy) = app_handle.try_state::<commands::AgyAccountState>() {
         agy.0.abandon_pending_logins().await;

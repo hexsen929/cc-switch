@@ -457,19 +457,6 @@ pub struct SkillMetadata {
     pub description: Option<String>,
 }
 
-/// A managed skill visible to an opted-in plugin tool for one client.
-/// The file path is passed only over the private plugin-host RPC and is not
-/// included in the `ctx.skills` values exposed to plugin code.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginToolSkill {
-    pub name: String,
-    pub description: String,
-    pub source: String,
-    pub manual: bool,
-    pub file: String,
-}
-
 /// 导入已有 Skill 时，前端显式提交的启用应用选择
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -767,93 +754,6 @@ impl SkillService {
         }
 
         skill.apps.is_enabled_for(app)
-    }
-
-    /// Return the managed skills currently projected to one client for the
-    /// Magpie `skills:read` plugin-tool context. Unmanaged files and skills
-    /// assigned to other clients are intentionally excluded.
-    pub(crate) fn plugin_tool_skills(
-        db: &Database,
-        app: &AppType,
-    ) -> Result<(PathBuf, Vec<PluginToolSkill>)> {
-        let _guard = skill_state_read_guard();
-        let skills = db.get_all_installed_skills()?;
-        let provider = Self::get_current_provider_for_app(db, app)?;
-        let indexed = Self::indexed_ids(app)?;
-        let root = Self::get_ssot_dir()?.canonicalize()?;
-        let mut output = Vec::new();
-        let mut names = HashSet::new();
-        for skill in skills.values() {
-            if !indexed.contains(&skill.id)
-                && !Self::is_effectively_enabled_for_app(skill, app, provider.as_ref())
-            {
-                continue;
-            }
-            if skill.name.trim().is_empty()
-                || skill.name.len() > 256
-                || skill.name.chars().any(char::is_control)
-                || !names.insert(skill.name.clone())
-            {
-                continue;
-            }
-            let Ok(directory) = Self::get_installed_skill_dir(&skill.directory) else {
-                continue;
-            };
-            let Ok(directory) = directory.canonicalize() else {
-                continue;
-            };
-            if !directory.starts_with(&root) {
-                continue;
-            }
-            let file = directory.join("SKILL.md");
-            let Ok(metadata) = fs::symlink_metadata(&file) else {
-                continue;
-            };
-            if !metadata.file_type().is_file() || metadata.len() > (1 << 20) {
-                continue;
-            }
-            let Ok(real_file) = file.canonicalize() else {
-                continue;
-            };
-            if !real_file.starts_with(&root) {
-                continue;
-            }
-            let Ok(contents) = fs::read_to_string(&real_file) else {
-                continue;
-            };
-            let manual = contents
-                .trim_start_matches('\u{feff}')
-                .split("---")
-                .nth(1)
-                .and_then(|front_matter| {
-                    serde_yaml::from_str::<serde_yaml::Value>(front_matter).ok()
-                })
-                .and_then(|value| {
-                    value
-                        .get("disable-model-invocation")
-                        .and_then(serde_yaml::Value::as_bool)
-                })
-                .unwrap_or(false);
-            let source = skill
-                .repo_url
-                .clone()
-                .or_else(|| match (&skill.repo_owner, &skill.repo_name) {
-                    (Some(owner), Some(name)) => Some(format!("{owner}/{name}")),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            output.push(PluginToolSkill {
-                name: skill.name.clone(),
-                description: skill.description.clone().unwrap_or_default(),
-                source,
-                manual,
-                file: real_file.to_string_lossy().into_owned(),
-            });
-            if output.len() >= 512 {
-                break;
-            }
-        }
-        Ok((root, output))
     }
 
     pub fn new() -> Self {

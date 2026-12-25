@@ -270,10 +270,6 @@ pub struct RequestForwarder {
     privacy_filter: PrivacyFilterConfig,
     /// Session-scoped reversible placeholder map. Opt-in only and never persisted.
     reversible_mask: Option<super::privacy_filter::ReversibleMask>,
-    provider_plugin_registry: super::provider_plugins::ProviderPluginRegistry,
-    magpie_agent_effort_preferences: Vec<super::magpie_agent_effort::MagpieAgentEffortPreference>,
-    /// Magpie gateway-hook request runs retained across provider failover attempts.
-    magpie_gateway_runs: Vec<super::handler_context::MagpieGatewayRun>,
     #[cfg(test)]
     test_copilot_auth: Option<Arc<RwLock<CopilotAuthManager>>>,
     pub(crate) copilot_auto_sessions: Arc<super::copilot_auto_session::AutoSessionManager>,
@@ -324,128 +320,6 @@ impl RequestForwarder {
                 log::warn!("[Middleware] onRequest 任务异常，放行原始请求: {join_err}");
             }
         }
-    }
-
-    /// The middleware-style `onProvider` callback runs for each concrete
-    /// provider attempt and shares this request's hook state. Failures and
-    /// invalid edits are ignored so the request remains fail-open.
-    async fn apply_magpie_on_provider(
-        &self,
-        body: &mut Value,
-        app_type: &AppType,
-        provider: &Provider,
-        endpoint: &str,
-        origin: &str,
-    ) -> bool {
-        if self.magpie_gateway_runs.is_empty() || !body.is_object() {
-            return false;
-        }
-        let context = serde_json::json!({
-            "id": provider.id,
-            "name": provider.name,
-            "account": app_type.as_str(),
-            "model": body.get("model").and_then(Value::as_str).unwrap_or_default(),
-            "origin": origin,
-            "path": endpoint.split('?').next().unwrap_or(endpoint),
-            "protocol": app_type.as_str(),
-        });
-        let mut changed = false;
-        for run in &self.magpie_gateway_runs {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(16),
-                run.host.call(
-                    "plugin.gateway.onProvider",
-                    serde_json::json!({
-                        "requestId": run.request_id,
-                        "payload": body,
-                        "context": context,
-                    }),
-                ),
-            )
-            .await;
-            let Ok(Ok(result)) = result else { continue };
-            let Some(results) = result.get("results").and_then(Value::as_array) else {
-                continue;
-            };
-            for result in results {
-                if result.get("defined").and_then(Value::as_bool) != Some(true) {
-                    continue;
-                }
-                let Some(value) = result.get("value").filter(|value| value.is_object()) else {
-                    continue;
-                };
-                if serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 4 * 1024 * 1024) {
-                    changed |= value != body;
-                    *body = value.clone();
-                }
-            }
-        }
-        changed
-    }
-
-    /// Ask opted-in Magpie middleware whether a managed account should be
-    /// skipped before any credentials are refreshed or request bytes leave.
-    /// Hook errors fail open. Only the account kind, display-safe Provider
-    /// name, model and a process-keyed opaque reference cross the boundary.
-    async fn magpie_account_is_skipped(
-        &self,
-        app_type: &AppType,
-        provider: &Provider,
-        auth_provider: &str,
-        account_id: &str,
-        model: &str,
-    ) -> bool {
-        if self.magpie_gateway_runs.is_empty() {
-            return false;
-        }
-        static ACCOUNT_REF_KEY: std::sync::LazyLock<String> =
-            std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
-        let mut hasher = Sha256::new();
-        hasher.update(ACCOUNT_REF_KEY.as_bytes());
-        hasher.update(provider.id.as_bytes());
-        hasher.update([0]);
-        hasher.update(auth_provider.as_bytes());
-        hasher.update([0]);
-        hasher.update(account_id.as_bytes());
-        let account = serde_json::json!({
-            "ref": format!("{:x}", hasher.finalize())[..32].to_owned(),
-            "provider": provider.id,
-            "name": provider.name,
-            "kind": auth_provider,
-            "model": model,
-        });
-        for run in &self.magpie_gateway_runs {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(16),
-                run.host.call(
-                    "plugin.gateway.onAccount",
-                    serde_json::json!({
-                        "requestId": run.request_id,
-                        "payload": account,
-                        "context": {"protocol": app_type.as_str()},
-                    }),
-                ),
-            )
-            .await;
-            let Ok(Ok(result)) = result else { continue };
-            if result
-                .get("results")
-                .and_then(Value::as_array)
-                .is_some_and(|results| {
-                    results.iter().any(|result| {
-                        result.get("defined").and_then(Value::as_bool) == Some(true)
-                            && result
-                                .get("value")
-                                .and_then(|value| value.get("skip"))
-                                .and_then(Value::as_bool)
-                                == Some(true)
-                    })
-                })
-            {
-                return true;
-            }
-        }
-        false
     }
 
     /// 响应侧 onResponse 钩子：对**非流式** JSON 响应体做纯函数式改写。调用方已保证
@@ -694,9 +568,6 @@ impl RequestForwarder {
             last_outbound_model: std::sync::Mutex::new(None),
             privacy_filter: PrivacyFilterConfig::default(),
             reversible_mask: None,
-            provider_plugin_registry: Default::default(),
-            magpie_agent_effort_preferences: Vec::new(),
-            magpie_gateway_runs: Vec::new(),
             #[cfg(test)]
             test_copilot_auth: None,
             copilot_auto_sessions: Arc::new(
@@ -740,30 +611,6 @@ impl RequestForwarder {
         self
     }
 
-    pub(crate) fn provider_plugin_registry(
-        mut self,
-        registry: super::provider_plugins::ProviderPluginRegistry,
-    ) -> Self {
-        self.provider_plugin_registry = registry;
-        self
-    }
-
-    pub(crate) fn magpie_agent_effort_preferences(
-        mut self,
-        preferences: Vec<super::magpie_agent_effort::MagpieAgentEffortPreference>,
-    ) -> Self {
-        self.magpie_agent_effort_preferences = preferences;
-        self
-    }
-
-    pub(crate) fn magpie_gateway_runs(
-        mut self,
-        runs: Vec<super::handler_context::MagpieGatewayRun>,
-    ) -> Self {
-        self.magpie_gateway_runs = runs;
-        self
-    }
-
     fn prepare_provider_body(&self, body: &mut Value, provider: &Provider) {
         if self.optimizer_config.enabled && is_bedrock_provider(provider) {
             if self.optimizer_config.thinking_optimizer {
@@ -791,7 +638,7 @@ impl RequestForwarder {
     /// 内容派生的标识（OpenCode 会话指纹、Copilot 确定性请求 ID）仍是对已过滤正文算 SHA-256。
     /// 替换结果与原文相同的命中不改写、不计数。占位符跟随界面语言（没设过语言时按系统区域，
     /// 与托盘一致）。
-    async fn apply_privacy_filter(
+    fn apply_privacy_filter(
         &self,
         app_type: &AppType,
         body: &mut Value,
@@ -802,75 +649,21 @@ impl RequestForwarder {
         }
         let language = crate::tray::tray_language();
         let placeholders = super::privacy_filter::Placeholders::for_language(&language);
-        let mut plugin_spans: std::collections::HashMap<
-            String,
-            Vec<super::magpie_privacy_manager::PluginPrivacySpan>,
-        > = std::collections::HashMap::new();
-        if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty()
-            || !self.privacy_filter.magpie_model_plugin_id.trim().is_empty()
-        {
-            let texts = super::privacy_filter::collect_request_texts(
-                body,
-                self.privacy_filter.filter_tool_results,
-            );
-            if !self.privacy_filter.magpie_rule_plugin_id.trim().is_empty() {
-                let spans = super::magpie_privacy_manager::find_plugin_rule_spans(
-                    &self.privacy_filter.magpie_rule_plugin_id,
-                    &self.provider_plugin_registry,
-                    &self.privacy_filter.magpie_rule_categories,
-                    &texts,
-                )
-                .await
-                .map_err(|error| {
-                    ProxyError::InvalidRequest(format!(
-                        "Selected Magpie privacy rule pack refused this request: {error}"
-                    ))
-                })?;
-                for (text, spans) in texts.iter().cloned().zip(spans) {
-                    plugin_spans.entry(text).or_default().extend(spans);
-                }
-            }
-            if !self.privacy_filter.magpie_model_plugin_id.trim().is_empty()
-                && !self.privacy_filter.magpie_model_id.trim().is_empty()
-            {
-                let spans = super::magpie_privacy_manager::find_plugin_model_spans(
-                    &self.privacy_filter.magpie_model_plugin_id,
-                    &self.privacy_filter.magpie_model_id,
-                    &self.provider_plugin_registry,
-                    &texts,
-                )
-                .await
-                .map_err(|error| {
-                    ProxyError::InvalidRequest(format!(
-                        "Selected Magpie privacy model refused this request: {error}"
-                    ))
-                })?;
-                for (text, spans) in texts.into_iter().zip(spans) {
-                    plugin_spans.entry(text).or_default().extend(spans);
-                }
-            }
-        }
         let count = if self.privacy_filter.restore_reversible {
             let mask = self.reversible_mask.as_ref().ok_or_else(|| {
                 ProxyError::Internal("reversible privacy mode has no session mapping".into())
             })?;
-            mask.redact_request_body_with_plugin_spans(
-                body,
-                placeholders,
-                self.privacy_filter.filter_tool_results,
-                &plugin_spans,
-            )
-            .map_err(|error| {
-                ProxyError::InvalidRequest(format!(
-                    "reversible privacy filter refused this request ({error:?})"
-                ))
-            })?
+            mask.redact_request_body(body, placeholders, self.privacy_filter.filter_tool_results)
+                .map_err(|error| {
+                    ProxyError::InvalidRequest(format!(
+                        "reversible privacy filter refused this request ({error:?})"
+                    ))
+                })?
         } else {
-            super::privacy_filter::redact_request_body_with_plugin_spans(
+            super::privacy_filter::redact_request_body(
                 body,
                 placeholders,
                 self.privacy_filter.filter_tool_results,
-                &plugin_spans,
             )
         };
         if count > 0 {
@@ -887,7 +680,7 @@ impl RequestForwarder {
 
     /// Copilot 优化的第 2、3 步：清洗孤立 tool_result（降级成文本）、合并 tool_result 与文本，
     /// 然后对结果再过滤一遍隐私，降级出来的文本在参与确定性请求 ID 之前就已经脱敏。
-    async fn copilot_rewrite_tool_results(
+    fn copilot_rewrite_tool_results(
         &self,
         app_type: &AppType,
         body: Value,
@@ -900,307 +693,21 @@ impl RequestForwarder {
             changed |= merged.1;
         }
         if changed {
-            self.apply_privacy_filter(app_type, &mut body, "copilot")
-                .await?;
+            self.apply_privacy_filter(app_type, &mut body, "copilot")?;
         }
         Ok(body)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn send_provider_plugin_transport(
-        &self,
-        plugin_id: &str,
-        app_type: &AppType,
-        provider: &Provider,
-        url: &str,
-        method: &http::Method,
-        headers: &http::HeaderMap,
-        body: &[u8],
-        magpie_effort: Option<&str>,
-    ) -> Result<ProxyResponse, ProxyError> {
-        use super::provider_plugins::{
-            ProviderPluginCapability, ProviderPluginSecretScope, MAX_PLUGIN_HTTP_RESPONSE_BYTES,
-        };
-
-        let plugin = self
-            .provider_plugin_registry
-            .plugins
-            .get(plugin_id)
-            .filter(|plugin| plugin.enabled)
-            .ok_or_else(|| {
-                ProxyError::ConfigError(format!(
-                    "Provider plugin {plugin_id} is not installed and enabled"
-                ))
-            })?;
-        if !plugin
-            .bundle
-            .manifest
-            .capabilities
-            .contains(&ProviderPluginCapability::Transport)
-        {
-            return Err(ProxyError::ConfigError(format!(
-                "Provider plugin {plugin_id} does not provide transport"
-            )));
-        }
-        let request_body = String::from_utf8(body.to_vec()).map_err(|_| {
-            ProxyError::InvalidRequest(
-                "Provider plugin transport requires a UTF-8 JSON request body".into(),
-            )
-        })?;
-        let package_runtime = plugin
-            .bundle
-            .manifest
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.package.is_some());
-        let provider_secret_scopes = provider
-            .meta
-            .as_ref()
-            .map(|meta| &meta.gateway_plugin_secret_scopes);
-        let request_data_granted = plugin.granted_permissions.request_data_access
-            && provider.meta.as_ref().is_some_and(|meta| {
-                meta.gateway_plugin_request_data_granted
-                    && meta.gateway_plugin_id.as_deref() == Some(plugin_id)
-            });
-        if !request_data_granted {
-            return Err(ProxyError::Forbidden(format!(
-                "Provider plugin {plugin_id} has not been granted access to full model requests"
-            )));
-        }
-        let account_access_granted = !package_runtime
-            && plugin
-                .granted_permissions
-                .secret_scopes
-                .contains(&ProviderPluginSecretScope::PluginAccounts)
-            && provider_secret_scopes
-                .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginAccounts));
-        let settings_access_granted = !package_runtime
-            && plugin
-                .granted_permissions
-                .secret_scopes
-                .contains(&ProviderPluginSecretScope::PluginSettings)
-            && provider_secret_scopes
-                .is_some_and(|scopes| scopes.contains(&ProviderPluginSecretScope::PluginSettings));
-        let mut request_headers = serde_json::Map::new();
-        for (name, value) in headers {
-            let sensitive = ["authorization", "x-api-key", "x-goog-api-key", "cookie"]
-                .iter()
-                .any(|sensitive| name.as_str().eq_ignore_ascii_case(sensitive));
-            if sensitive && !account_access_granted {
-                continue;
-            }
-            if let Ok(value) = value.to_str() {
-                request_headers.insert(name.as_str().to_owned(), Value::String(value.to_owned()));
-            }
-        }
-        let mut input = serde_json::json!({
-            "appType": app_type.as_str(),
-            "providerId": provider.id,
-            "providerName": provider.name,
-            "model": self.last_outbound_model(),
-            "session": self.session_id,
-            "method": method.as_str(),
-            "url": url,
-            "headers": request_headers,
-            "body": if plugin.bundle.manifest.runtime.as_ref().is_some_and(|runtime| runtime.package.is_some()) { Value::Null } else { Value::String(request_body.clone()) },
-        });
-        if let Some(effort) = magpie_effort {
-            input["magpieEffort"] = Value::String(effort.to_owned());
-        }
-        if package_runtime {
-            let default_base = plugin.bundle.manifest.base_url.as_deref().ok_or_else(|| {
-                ProxyError::ConfigError(format!("Provider plugin {plugin_id} has no base URL"))
-            })?;
-            let parsed_base = url::Url::parse(default_base).map_err(|_| {
-                ProxyError::ConfigError(format!(
-                    "Provider plugin {plugin_id} has an invalid base URL"
-                ))
-            })?;
-            let parsed_request = url::Url::parse(url).map_err(|_| {
-                ProxyError::ConfigError("Provider plugin request URL could not be parsed".into())
-            })?;
-            let base_path = parsed_base.path().trim_end_matches('/');
-            let request_path = parsed_request.path();
-            let suffix = if !base_path.is_empty() && request_path.starts_with(base_path) {
-                request_path[base_path.len()..].trim_start_matches('/')
-            } else {
-                request_path.trim_start_matches('/')
-            };
-            let mut relative = suffix.to_owned();
-            if let Some(query) = parsed_request.query() {
-                relative.push('?');
-                relative.push_str(query);
-            }
-            input["defaultBaseURL"] = Value::String(default_base.to_owned());
-            input["url"] = Value::String(relative);
-        }
-        if plugin
-            .bundle
-            .manifest
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.package.is_some())
-        {
-            input["account"] = provider
-                .settings_config
-                .get("pluginAccountId")
-                .cloned()
-                .unwrap_or_else(|| Value::String(provider.id.clone()));
-            input["provider"] = provider
-                .settings_config
-                .get("pluginProviderId")
-                .cloned()
-                .ok_or_else(|| {
-                    ProxyError::ConfigError(format!(
-                        "Provider plugin {plugin_id} has no selected OpenCode Provider"
-                    ))
-                })?;
-            input["providerOptions"] = provider
-                .settings_config
-                .get("pluginOptions")
-                .and_then(Value::as_object)
-                .and_then(|options| options.get(input["provider"].as_str().unwrap_or_default()))
-                .filter(|options| options.is_object())
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}));
-        } else if account_access_granted {
-            input["accountCredentials"] = provider.settings_config.clone();
-        }
-        if settings_access_granted {
-            input["pluginSettings"] = plugin.settings_config.clone();
-        }
-        if plugin.bundle.manifest.runtime.is_some() {
-            let host = super::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
-                .host_for(plugin_id, plugin)
-                .await
-                .map_err(|error| {
-                    ProxyError::ForwardFailed(format!(
-                        "Provider plugin runtime could not start: {error}"
-                    ))
-                })?;
-            let rpc_response = if package_runtime {
-                host.stream_with_body("provider.fetch", input, request_body.as_bytes())
-                    .await
-            } else {
-                host.stream("provider.fetch", input).await
-            };
-            let (status, headers, stream) = rpc_response.map_err(|error| {
-                ProxyError::ForwardFailed(format!("Provider plugin transport failed: {error}"))
-            })?;
-            let status = http::StatusCode::from_u16(status).map_err(|_| {
-                ProxyError::ForwardFailed("Provider plugin returned an invalid HTTP status".into())
-            })?;
-            let mut response_headers = http::HeaderMap::new();
-            for (name, value) in headers {
-                if [
-                    "connection",
-                    "content-length",
-                    "content-encoding",
-                    "content-range",
-                    "set-cookie",
-                    "accept-ranges",
-                    "transfer-encoding",
-                    "upgrade",
-                ]
-                .iter()
-                .any(|restricted| name.eq_ignore_ascii_case(restricted))
-                {
-                    continue;
-                }
-                let header_name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-                    ProxyError::ForwardFailed(
-                        "Provider plugin returned an invalid header name".into(),
-                    )
-                })?;
-                let header_value = http::HeaderValue::from_str(&value).map_err(|_| {
-                    ProxyError::ForwardFailed(
-                        "Provider plugin returned an invalid header value".into(),
-                    )
-                })?;
-                response_headers.insert(header_name, header_value);
-            }
-            return Ok(ProxyResponse::streamed(status, response_headers, stream));
-        }
-        let registry = self.provider_plugin_registry.clone();
-        let plugin_id = plugin_id.to_owned();
-        let output = tokio::task::spawn_blocking(move || {
-            registry.run_hook(&plugin_id, ProviderPluginCapability::Transport, &input)
-        })
-        .await
-        .map_err(|error| {
-            ProxyError::ForwardFailed(format!("Provider plugin worker failed: {error}"))
-        })?
-        .map_err(|error| {
-            ProxyError::ForwardFailed(format!("Provider plugin transport failed: {error}"))
-        })?;
-        let status = output
-            .get("status")
-            .and_then(Value::as_u64)
-            .and_then(|status| u16::try_from(status).ok())
-            .and_then(|status| http::StatusCode::from_u16(status).ok())
-            .ok_or_else(|| {
-                ProxyError::ForwardFailed("Provider plugin returned an invalid HTTP status".into())
-            })?;
-        let mut response_headers = http::HeaderMap::new();
-        if let Some(values) = output.get("headers").and_then(Value::as_object) {
-            for (name, value) in values {
-                if [
-                    "connection",
-                    "content-length",
-                    "content-encoding",
-                    "content-range",
-                    "set-cookie",
-                    "accept-ranges",
-                    "transfer-encoding",
-                    "upgrade",
-                ]
-                .iter()
-                .any(|restricted| name.eq_ignore_ascii_case(restricted))
-                {
-                    continue;
-                }
-                let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-                    ProxyError::ForwardFailed(
-                        "Provider plugin returned an invalid header name".into(),
-                    )
-                })?;
-                let value = value.as_str().ok_or_else(|| {
-                    ProxyError::ForwardFailed("Provider plugin returned a non-string header".into())
-                })?;
-                response_headers.insert(
-                    name,
-                    http::HeaderValue::from_str(value).map_err(|_| {
-                        ProxyError::ForwardFailed(
-                            "Provider plugin returned an invalid header value".into(),
-                        )
-                    })?,
-                );
-            }
-        }
-        let body = output.get("body").and_then(Value::as_str).ok_or_else(|| {
-            ProxyError::ForwardFailed("Provider plugin returned no response body".into())
-        })?;
-        if body.len() > MAX_PLUGIN_HTTP_RESPONSE_BYTES {
-            return Err(ProxyError::ResponseBodyTooLarge(body.len()));
-        }
-        Ok(ProxyResponse::buffered(
-            status,
-            response_headers,
-            Bytes::copy_from_slice(body.as_bytes()),
-        ))
-    }
-
     /// 本地 body 覆写是在客户端那一遍之后才合并进请求体的内容，合并前先过滤一份临时副本。
     /// 持久化的供应商配置不改；只用到 body，headers 不参与合并。
-    async fn privacy_filtered_overrides(
+    fn privacy_filtered_overrides(
         &self,
         app_type: &AppType,
         overrides: &LocalProxyRequestOverrides,
     ) -> Result<LocalProxyRequestOverrides, ProxyError> {
         let mut body = overrides.body.clone();
         if let Some(body) = body.as_mut() {
-            self.apply_privacy_filter(app_type, body, "override")
-                .await?;
+            self.apply_privacy_filter(app_type, body, "override")?;
         }
         Ok(LocalProxyRequestOverrides {
             headers: Default::default(),
@@ -1598,14 +1105,11 @@ impl RequestForwarder {
 
     async fn prepare_managed_account(
         &self,
-        app_type: &AppType,
         provider: &Provider,
         adapter: &dyn ProviderAdapter,
         pinned_copilot_account: Option<&str>,
-        request_model: &str,
     ) -> Result<Option<PreparedManagedAccount>, ProxyError> {
-        let magpie_can_skip_account = !self.magpie_gateway_runs.is_empty();
-        if !self.subscription_account_failover && !magpie_can_skip_account {
+        if !self.subscription_account_failover {
             return Ok(None);
         }
         let Some(app_handle) = self.app_handle.as_ref() else {
@@ -1664,54 +1168,16 @@ impl RequestForwarder {
             .as_ref()
             .and_then(|meta| meta.managed_account_id_for(auth_provider))
             .or(default_account);
-        let mut remaining = candidates.clone();
-        let mut preferred = preferred;
-        let mut pinned = pinned_copilot_account
+        let Some(account_id) = pinned_copilot_account
             .filter(|_| auth_provider == "github_copilot")
-            .map(str::to_owned);
-        let mut selected = None;
-        let mut skipped_by_plugin = false;
-        for _ in 0..=candidates.len() {
-            let Some(candidate) = pinned.take().or_else(|| {
+            .map(str::to_owned)
+            .or_else(|| {
                 self.router
-                    .choose_managed_account(auth_provider, preferred.clone(), &remaining)
-            }) else {
-                break;
-            };
-            if !self
-                .magpie_account_is_skipped(
-                    app_type,
-                    provider,
-                    auth_provider,
-                    &candidate,
-                    request_model,
-                )
-                .await
-            {
-                selected = Some(candidate);
-                break;
-            }
-            skipped_by_plugin = true;
-            if remaining.is_empty() {
-                break;
-            }
-            remaining.retain(|account| account != &candidate);
-            preferred = None;
-        }
-        let Some(account_id) = selected else {
-            if skipped_by_plugin {
-                // Magpie onAccount explicitly opted this subscription account
-                // out. Do not fall back to the adapter's implicit default.
-                return Err(ProxyError::NoAvailableProvider);
-            }
+                    .choose_managed_account(auth_provider, preferred, &candidates)
+            })
+        else {
             return Ok(None);
         };
-        if !self.subscription_account_failover && !skipped_by_plugin {
-            // Merely having a Magpie gateway hook must not change the normal
-            // managed-account selection. Enter this path only when an
-            // onAccount hook actually passed over an account.
-            return Ok(None);
-        }
         // Resolve credentials before model/endpoint discovery. A rejected refresh must
         // advance the account loop even if no inference request could be sent yet.
         let token = match auth.strategy {
@@ -2677,18 +2143,8 @@ impl RequestForwarder {
                 "Codex 原生官方登录路由不支持 LAN 网关，请选择可代理的供应商".to_string(),
             ));
         }
-        let request_model = body
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         let prepared_account = self
-            .prepare_managed_account(
-                app_type,
-                provider,
-                adapter,
-                retry_auto.pinned_account(),
-                request_model,
-            )
+            .prepare_managed_account(provider, adapter, retry_auto.pinned_account())
             .await?;
         let provider = prepared_account
             .as_ref()
@@ -2714,35 +2170,7 @@ impl RequestForwarder {
             None => endpoint,
         };
         // 使用适配器提取 base_url
-        let mut base_url = if let Some(plugin_id) = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.gateway_plugin_id.as_deref())
-        {
-            let plugin = self
-                .provider_plugin_registry
-                .plugins
-                .get(plugin_id)
-                .filter(|plugin| plugin.enabled)
-                .ok_or_else(|| {
-                    ProxyError::ConfigError(format!(
-                        "Provider plugin {plugin_id} is not installed and enabled"
-                    ))
-                })?;
-            plugin
-                .bundle
-                .manifest
-                .base_url
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| {
-                    ProxyError::ConfigError(format!(
-                        "Provider plugin {plugin_id} has no approved network origin"
-                    ))
-                })?
-        } else {
-            adapter.extract_base_url(provider)?
-        };
+        let mut base_url = adapter.extract_base_url(provider)?;
 
         let is_full_url = provider
             .meta
@@ -2882,8 +2310,7 @@ impl RequestForwarder {
         // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
         let mut mapped_body = normalize_thinking_type(mapped_body);
         // 隐私过滤第一遍：必须在 Copilot 分类 / 合并和内容派生的请求 ID 之前
-        self.apply_privacy_filter(app_type, &mut mapped_body, "client")
-            .await?;
+        self.apply_privacy_filter(app_type, &mut mapped_body, "client")?;
         let mut privacy_dirty = false;
         let is_copilot_codex_responses = matches!(app_type, AppType::Codex)
             && is_copilot
@@ -2938,53 +2365,6 @@ impl RequestForwarder {
             {
                 obj.insert("model".to_string(), Value::String(model.clone()));
             }
-        }
-        let smart_has_effort = smart
-            .and_then(|target| target.effort.as_deref())
-            .is_some_and(|effort| !effort.is_empty());
-        let magpie_agent_effort = (!smart_has_effort)
-            .then(|| headers.get(http::header::USER_AGENT))
-            .flatten()
-            .and_then(|value| value.to_str().ok())
-            .and_then(|user_agent| {
-                let model_id = gemini_url_model
-                    .as_deref()
-                    .or_else(|| mapped_body.get("model").and_then(Value::as_str))
-                    .unwrap_or_default();
-                super::magpie_agent_effort::requested_override(
-                    &self.magpie_agent_effort_preferences,
-                    user_agent,
-                    model_id,
-                    app_type,
-                    endpoint,
-                    &mapped_body,
-                )
-            });
-        let magpie_agent_effort_model = gemini_url_model
-            .as_deref()
-            .or_else(|| mapped_body.get("model").and_then(Value::as_str))
-            .unwrap_or_default()
-            .to_owned();
-        let magpie_effort_model_levels = headers
-            .get(http::header::USER_AGENT)
-            .and_then(|value| value.to_str().ok())
-            .map(|user_agent| {
-                super::magpie_agent_effort::declared_model_efforts(
-                    &self.magpie_agent_effort_preferences,
-                    user_agent,
-                    &magpie_agent_effort_model,
-                )
-            })
-            .unwrap_or_default();
-        if let Some(effort) = magpie_agent_effort.as_deref() {
-            super::magpie_agent_effort::apply_override(
-                app_type,
-                endpoint,
-                &mut mapped_body,
-                &magpie_agent_effort_model,
-                effort,
-                &magpie_effort_model_levels,
-            );
         }
         let explicit_model = card_review_model.is_some()
             || smart.is_some()
@@ -3098,9 +2478,7 @@ impl RequestForwarder {
             //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
             // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
             //    之后再过滤一遍隐私，降级出来的文本先脱敏再参与下面的确定性请求 ID
-            mapped_body = self
-                .copilot_rewrite_tool_results(app_type, mapped_body)
-                .await?;
+            mapped_body = self.copilot_rewrite_tool_results(app_type, mapped_body)?;
 
             // 4. Warmup 小模型降级
             if warmup {
@@ -3438,15 +2816,10 @@ impl RequestForwarder {
             // 与 Claude → Chat 路径的 should_preserve_reasoning_content_for_openai_chat 同口径。
             let preserve_reasoning_content = !super::providers::is_mistral_api(&base_url);
             let mut chat_body =
-                super::providers::transform_codex_chat::responses_to_chat_completions_with_search_capability(
+                super::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
                     mapped_body,
                     reasoning_config.as_ref(),
                     preserve_reasoning_content,
-                    provider
-                        .settings_config
-                        .get("pluginSearches")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
                 )?;
             let signature_fallbacks =
                 super::providers::codex_chat_common::fill_gemini_thought_signature_fallback(
@@ -3767,8 +3140,7 @@ impl RequestForwarder {
             {
                 let redacted_overrides;
                 let overrides = if self.privacy_filter.enabled && overrides.body.is_some() {
-                    redacted_overrides =
-                        self.privacy_filtered_overrides(app_type, overrides).await?;
+                    redacted_overrides = self.privacy_filtered_overrides(app_type, overrides)?;
                     &redacted_overrides
                 } else {
                     overrides
@@ -3822,26 +3194,6 @@ impl RequestForwarder {
                 .await;
         }
 
-        // Magpie onProvider runs for each actual upstream attempt. Its body is
-        // re-created on provider failover, so one provider's changes cannot leak
-        // into the next provider's attempt.
-        let upstream_origin = url::Url::parse(&base_url)
-            .ok()
-            .map(|url| url.origin().ascii_serialization())
-            .unwrap_or_default();
-        if self
-            .apply_magpie_on_provider(
-                &mut filtered_body,
-                app_type,
-                provider,
-                endpoint,
-                &upstream_origin,
-            )
-            .await
-        {
-            privacy_dirty = true;
-        }
-
         // Fork 扩展：出站请求脱敏（PII / secret redaction）。放在最后——所有改写/脚本定稿后、
         // 转发前——的唯一收口点，确保连用户脚本注入的内容也一并打码。默认关闭、fail-open。
         if self.pii_redaction.is_active() {
@@ -3857,8 +3209,7 @@ impl RequestForwarder {
         // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
         let mut filtered_body = prepare_upstream_request_body(filtered_body);
         if privacy_dirty {
-            self.apply_privacy_filter(app_type, &mut filtered_body, "upstream")
-                .await?;
+            self.apply_privacy_filter(app_type, &mut filtered_body, "upstream")?;
         }
         // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）。
         // Gemini / AGY GenAI 的模型已经写进 URL，JSON 的 model 不能覆盖真实计价归因。
@@ -4212,24 +3563,8 @@ impl RequestForwarder {
             ticket.sending(outbound_model.as_deref());
         }
 
-        let mut response = if let Some(plugin_id) = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.gateway_plugin_id.as_deref())
-        {
-            self.send_provider_plugin_transport(
-                plugin_id,
-                app_type,
-                provider,
-                &url,
-                method,
-                &ordered_headers,
-                &body_bytes,
-                magpie_agent_effort.as_deref(),
-            )
-            .await?
-        } else {
-            self.send_upstream(
+        let mut response = self
+            .send_upstream(
                 &url,
                 &target_for_log,
                 method,
@@ -4240,8 +3575,7 @@ impl RequestForwarder {
                 preserve_exact_header_case,
                 auto_deadline,
             )
-            .await?
-        };
+            .await?;
 
         // Official responses (errors included) carry the account's usage headers;
         // they feed the next request's quota check without an extra lookup.

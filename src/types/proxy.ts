@@ -206,8 +206,7 @@ export type ProviderRoutingStrategy =
   | "rotate"
   | "usage"
   | "smart"
-  | "pace"
-  | `plugin:${string}/${string}`;
+  | "pace";
 
 export const PROVIDER_ROUTING_STRATEGIES: ProviderRoutingStrategy[] = [
   "order",

@@ -32,61 +32,6 @@ pub struct StreamingTimeoutConfig {
     pub loop_guard: bool,
 }
 
-#[derive(Clone)]
-pub(crate) struct MagpieGatewayRun {
-    inner: std::sync::Arc<MagpieGatewayRunInner>,
-}
-
-pub(crate) struct MagpieGatewayRunInner {
-    pub plugin_id: String,
-    pub request_id: String,
-    pub host: crate::proxy::provider_plugin_rpc::ProviderPluginRpcHost,
-}
-
-impl MagpieGatewayRun {
-    pub(crate) fn new(
-        plugin_id: String,
-        request_id: String,
-        host: crate::proxy::provider_plugin_rpc::ProviderPluginRpcHost,
-    ) -> Self {
-        Self {
-            inner: std::sync::Arc::new(MagpieGatewayRunInner {
-                plugin_id,
-                request_id,
-                host,
-            }),
-        }
-    }
-}
-
-impl std::ops::Deref for MagpieGatewayRun {
-    type Target = MagpieGatewayRunInner;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl Drop for MagpieGatewayRunInner {
-    fn drop(&mut self) {
-        let plugin_id = self.plugin_id.clone();
-        let host = self.host.clone();
-        let request_id = self.request_id.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                log::debug!("[Magpie hooks] finishing request run for {plugin_id}");
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(1),
-                    host.call(
-                        "plugin.gateway.finish",
-                        serde_json::json!({ "requestId": request_id }),
-                    ),
-                )
-                .await;
-            });
-        }
-    }
-}
-
 /// 请求上下文
 ///
 /// 贯穿整个请求生命周期，包含：
@@ -157,8 +102,6 @@ pub struct RequestContext {
     pub subscription_account_failover: bool,
     /// 隐私过滤器配置
     pub privacy_filter_config: PrivacyFilterConfig,
-    /// Validated Provider plugin registry snapshot for this request.
-    pub provider_plugin_registry: crate::proxy::provider_plugins::ProviderPluginRegistry,
     /// Ephemeral session-scoped placeholder map. Never serialized or logged.
     pub reversible_mask: Option<crate::proxy::privacy_filter::ReversibleMask>,
     /// Stack 模型的请求（`mode::stack`）：直达 Stack 里的那一家，不读也不写任何路由状态。
@@ -166,14 +109,6 @@ pub struct RequestContext {
     /// Fork：命中的局域网网关密钥 id（非环回且带有效 key 时存在）。用于把本次请求的用量
     /// 归因到该密钥，供 per-key 配额窗口（Slice D）统计。环回免 key 请求为 None。
     pub gateway_key_id: Option<String>,
-    /// Gateway package runs opened by the shared Magpie request hook. These
-    /// request-local IDs carry hook state through response/event callbacks.
-    pub(crate) magpie_gateway_runs: Vec<MagpieGatewayRun>,
-    /// Chat passthrough matches Magpie's contract by removing its private
-    /// `magpie_search` extension field before returning the response.
-    pub(crate) strip_magpie_search_cards: bool,
-    /// Bounded request snapshot available to Magpie onResponse callbacks.
-    pub(crate) magpie_gateway_request: Option<serde_json::Value>,
     /// 用量记录用这个 ID，不按响应现算。Antigravity 的 genai 请求由 `labels` 拼出
     /// `agy:<会话>:<步骤>`，和会话日志导入的 ID 一样，两边才不会各记一份。
     pub usage_request_id: Option<String>,
@@ -329,10 +264,6 @@ impl RequestContext {
             })
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-        let provider_plugin_registry = state
-            .db
-            .get_provider_plugin_registry()
-            .map_err(|error| ProxyError::DatabaseError(error.to_string()))?;
 
         // Fork 扩展：读取用户 onRequest 中间件配置（关闭时跳过脚本读取，省一次 DB 访问）
         let request_middleware = {
@@ -397,7 +328,7 @@ impl RequestContext {
                 let caller = authed
                     .map(|key| key.id.as_str().to_owned())
                     .unwrap_or_else(|| format!("loopback:{user_agent}"));
-                let namespace = reversible_namespace(app_type_str, &caller, &session_id);
+                let namespace = format!("{app_type_str}:{caller}:{session_id}");
                 crate::proxy::privacy_filter::session_mask(&namespace)
             } else {
                 Ok(crate::proxy::privacy_filter::ReversibleMask::new())
@@ -739,13 +670,9 @@ impl RequestContext {
             reliability,
             subscription_account_failover,
             privacy_filter_config,
-            provider_plugin_registry,
             reversible_mask,
             is_stack,
             gateway_key_id: authed.map(|ak| ak.id.clone()),
-            magpie_gateway_runs: Vec::new(),
-            strip_magpie_search_cards: false,
-            magpie_gateway_request: None,
             usage_request_id: None,
         };
         if let Some(cfg) = smart {
@@ -804,17 +731,6 @@ impl RequestContext {
     /// 配置生效规则：
     /// - 故障转移开启：超时配置正常生效（0 表示禁用超时）
     /// - 故障转移关闭：超时配置不生效（全部传入 0）
-    pub(crate) fn capture_magpie_gateway_request(&mut self, body: &serde_json::Value) {
-        if self.magpie_gateway_runs.is_empty() {
-            self.magpie_gateway_request = None;
-            return;
-        }
-        self.magpie_gateway_request = serde_json::to_vec(body)
-            .ok()
-            .filter(|bytes| bytes.len() <= 1024 * 1024)
-            .map(|_| body.clone());
-    }
-
     pub fn create_forwarder(&self, state: &ProxyState) -> RequestForwarder {
         let (non_streaming_timeout, first_byte_timeout, idle_timeout) =
             if self.app_config.auto_failover_enabled {
@@ -873,9 +789,6 @@ impl RequestContext {
         .route_revision(self.route_revision)
         .privacy_filter(self.privacy_filter_config.clone())
         .reversible_mask(self.reversible_mask.clone())
-        .provider_plugin_registry(self.provider_plugin_registry.clone())
-        .magpie_agent_effort_preferences(crate::proxy::magpie_agent_effort::all())
-        .magpie_gateway_runs(self.magpie_gateway_runs.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
     }
 
@@ -897,119 +810,51 @@ impl RequestContext {
             .split(';')
             .next()
             .unwrap_or_default()
-            .trim()
-            .to_owned();
-        // Leave compressed and non-text responses untouched. A missed token is
-        // safer than changing protocol metadata or turning a valid response
-        // into a proxy error.
+            .trim();
+        let textual = content_type == "text/event-stream"
+            || content_type == "application/json"
+            || content_type.ends_with("+json");
+        if !textual {
+            return Err(ProxyError::Internal(
+                "reversible privacy mapping cannot safely restore a non-text response".into(),
+            ));
+        }
         if response
             .headers()
             .contains_key(axum::http::header::CONTENT_ENCODING)
-            || !(content_type == "text/event-stream"
-                || content_type == "application/json"
-                || content_type.ends_with("+json")
-                || content_type.starts_with("text/"))
         {
+            return Err(ProxyError::Internal(
+                "reversible privacy mapping cannot safely restore a compressed response".into(),
+            ));
+        }
+        let mut restorer = mask.restorer().map_err(|error| {
+            ProxyError::Internal(format!(
+                "reversible privacy restoration unavailable: {error:?}"
+            ))
+        })?;
+        if restorer.is_empty() {
             return Ok(response);
         }
         let (mut parts, body) = response.into_parts();
         parts.headers.remove(axum::http::header::CONTENT_LENGTH);
         let upstream = body.into_data_stream();
-        let mask = mask.clone();
-        let stream: std::pin::Pin<
-            Box<dyn futures::Stream<Item = Result<bytes::Bytes, axum::Error>> + Send>,
-        > = if content_type == "text/event-stream" {
-            Box::pin(async_stream::stream! {
-                futures::pin_mut!(upstream);
-                let mut pending = Vec::new();
-                while let Some(chunk) = upstream.next().await {
-                    match chunk {
-                        Ok(bytes) => {
-                            pending.extend_from_slice(&bytes);
-                            while let Some((start, end)) = sse_event_boundary(&pending) {
-                                let event = pending.drain(..end).collect::<Vec<_>>();
-                                let restored = restore_sse_event(&event, &mask);
-                                yield Ok::<_, axum::Error>(restored);
-                                let _ = start;
-                            }
-                            if pending.len() > 4 * 1024 * 1024 {
-                                yield Err(axum::Error::new(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "SSE event exceeds reversible restoration limit",
-                                )));
-                                return;
-                            }
-                        }
-                        Err(error) => {
-                            yield Err(error);
-                            return;
+        let stream = async_stream::stream! {
+            futures::pin_mut!(upstream);
+            while let Some(chunk) = upstream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        let restored = restorer.push(&bytes, false);
+                        if !restored.is_empty() {
+                            yield Ok::<_, axum::Error>(restored);
                         }
                     }
+                    Err(error) => yield Err(error),
                 }
-                if !pending.is_empty() {
-                    yield Ok::<_, axum::Error>(restore_sse_event(&pending, &mask));
-                }
-            })
-        } else if content_type == "application/json" || content_type.ends_with("+json") {
-            Box::pin(async_stream::stream! {
-                futures::pin_mut!(upstream);
-                let mut bytes = Vec::new();
-                let mut failed = false;
-                while let Some(chunk) = upstream.next().await {
-                    match chunk {
-                        Ok(chunk) => {
-                            if bytes.len().saturating_add(chunk.len()) > 16 * 1024 * 1024 {
-                                yield Err(axum::Error::new(std::io::Error::new(
-                                    std::io::ErrorKind::InvalidData,
-                                    "JSON response exceeds reversible restoration limit",
-                                )));
-                                return;
-                            }
-                            bytes.extend_from_slice(&chunk);
-                        }
-                        Err(error) => {
-                            yield Err(error);
-                            failed = true;
-                            break;
-                        }
-                    }
-                }
-                if failed { return; }
-                let restored = restore_json_response(&bytes, &mask)
-                    .unwrap_or(bytes);
-                yield Ok::<_, axum::Error>(restored.into());
-            })
-        } else {
-            Box::pin(async_stream::stream! {
-                futures::pin_mut!(upstream);
-                let mut restorer = match mask.restorer() {
-                    Ok(restorer) => restorer,
-                    Err(_) => {
-                        yield Err(axum::Error::new(std::io::Error::other(
-                            "reversible restoration map unavailable",
-                        )));
-                        return;
-                    }
-                };
-                while let Some(chunk) = upstream.next().await {
-                    match chunk {
-                        Ok(bytes) => {
-                            let restored = restorer.push(&bytes, false);
-                            if !restored.is_empty() {
-                                yield Ok::<_, axum::Error>(restored);
-                            }
-                        }
-                        Err(error) => {
-                            yield Err(error);
-                            return;
-                        }
-                    }
-                }
-                let restored = restorer.push(&[], true);
-                if !restored.is_empty() {
-                    yield Ok::<_, axum::Error>(restored);
-                }
-            })
+            }
+            let restored = restorer.push(&[], true);
+            if !restored.is_empty() {
+                yield Ok::<_, axum::Error>(restored);
+            }
         };
         Ok(axum::response::Response::from_parts(
             parts,
@@ -1081,287 +926,6 @@ impl RequestContext {
     }
 }
 
-fn reversible_namespace(app: &str, caller: &str, session: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut input = Vec::new();
-    for part in [app, caller, session] {
-        input.extend_from_slice(&(part.len() as u64).to_be_bytes());
-        input.extend_from_slice(part.as_bytes());
-    }
-    let digest = Sha256::digest(input);
-    format!("reversible:{digest:x}")
-}
-
-/// Locate a complete SSE event in a possibly partial input buffer. The returned
-/// end index includes the event delimiter so the caller can drain one event.
-fn sse_event_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
-    let lf = bytes
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|start| (start, start + 2));
-    let crlf = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|start| (start, start + 4));
-    match (lf, crlf) {
-        (Some(left), Some(right)) => Some(if left.0 <= right.0 { left } else { right }),
-        (Some(boundary), None) | (None, Some(boundary)) => Some(boundary),
-        (None, None) => None,
-    }
-}
-
-fn restore_sse_event(
-    event: &[u8],
-    mask: &crate::proxy::privacy_filter::ReversibleMask,
-) -> bytes::Bytes {
-    let Ok(text) = std::str::from_utf8(event) else {
-        return bytes::Bytes::copy_from_slice(event);
-    };
-    let lines: Vec<_> = text.split_inclusive('\n').collect();
-    let data_indices: Vec<_> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let content = line.trim_end_matches(['\r', '\n']);
-            content.strip_prefix("data:").map(|_| index)
-        })
-        .collect();
-    if data_indices.len() != 1 {
-        return bytes::Bytes::copy_from_slice(event);
-    }
-    let data_index = data_indices[0];
-    let line = lines[data_index];
-    let newline_len = if line.ends_with("\r\n") {
-        2
-    } else if line.ends_with('\n') {
-        1
-    } else {
-        0
-    };
-    let content_end = line.len().saturating_sub(newline_len);
-    let data = line[..content_end]
-        .strip_prefix("data:")
-        .unwrap_or_default()
-        .strip_prefix(' ')
-        .unwrap_or_else(|| {
-            line[..content_end]
-                .strip_prefix("data:")
-                .unwrap_or_default()
-        });
-    let restored = match serde_json::from_str::<serde_json::Value>(data) {
-        Ok(mut value) => {
-            restore_protocol_visible_fields(&mut value, mask);
-            serde_json::to_string(&value).unwrap_or_else(|_| data.to_owned())
-        }
-        Err(_) if data.trim_start().starts_with('{') || data.trim_start().starts_with('[') => {
-            data.to_owned()
-        }
-        Err(_) => mask.restore_text(data).unwrap_or_else(|_| data.to_owned()),
-    };
-    let mut output = String::with_capacity(text.len() + restored.len());
-    for (index, original) in lines.iter().enumerate() {
-        if index != data_index {
-            output.push_str(original);
-            continue;
-        }
-        output.push_str("data: ");
-        output.push_str(&restored);
-        if newline_len > 0 {
-            output.push_str(&line[content_end..]);
-        }
-    }
-    bytes::Bytes::from(output)
-}
-
-fn restore_protocol_visible_fields(
-    response: &mut serde_json::Value,
-    mask: &crate::proxy::privacy_filter::ReversibleMask,
-) {
-    if let Some(text) = response.as_str() {
-        if let Ok(restored) = mask.restore_text(text) {
-            *response = serde_json::Value::String(restored);
-        }
-        return;
-    }
-    fn restore_string(
-        value: &mut serde_json::Value,
-        mask: &crate::proxy::privacy_filter::ReversibleMask,
-    ) {
-        if let Some(text) = value.as_str() {
-            if let Ok(restored) = mask.restore_text(text) {
-                *value = serde_json::Value::String(restored);
-            }
-        }
-    }
-    fn restore_field(
-        object: &mut serde_json::Map<String, serde_json::Value>,
-        name: &str,
-        mask: &crate::proxy::privacy_filter::ReversibleMask,
-    ) {
-        if let Some(value) = object.get_mut(name) {
-            restore_string(value, mask);
-        }
-    }
-    let Some(root) = response.as_object_mut() else {
-        return;
-    };
-    let event_type = root
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    restore_field(root, "output_text", mask);
-    restore_content_field(root, "content", mask);
-    if let Some(delta) = root.get_mut("delta") {
-        match delta {
-            serde_json::Value::String(_) => restore_string(delta, mask),
-            serde_json::Value::Object(delta)
-                if event_type.as_deref().is_some_and(|event| {
-                    event.contains("output_text") || event == "content_block_delta"
-                }) =>
-            {
-                restore_field(delta, "text", mask);
-                restore_field(delta, "partial_json", mask);
-            }
-            _ => {}
-        }
-    }
-    if let Some(output) = root
-        .get_mut("output")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for item in output {
-            if let Some(object) = item.as_object_mut() {
-                if object.get("type").and_then(serde_json::Value::as_str) == Some("function_call") {
-                    restore_field(object, "arguments", mask);
-                }
-                restore_content_field(object, "content", mask);
-            }
-        }
-    }
-    if let Some(choices) = root
-        .get_mut("choices")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for choice in choices {
-            let Some(choice) = choice.as_object_mut() else {
-                continue;
-            };
-            for key in ["message", "delta"] {
-                let Some(message) = choice
-                    .get_mut(key)
-                    .and_then(serde_json::Value::as_object_mut)
-                else {
-                    continue;
-                };
-                restore_content_field(message, "content", mask);
-                if let Some(calls) = message
-                    .get_mut("tool_calls")
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    for call in calls {
-                        if let Some(function) = call
-                            .as_object_mut()
-                            .and_then(|call| call.get_mut("function"))
-                            .and_then(serde_json::Value::as_object_mut)
-                        {
-                            restore_field(function, "arguments", mask);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(candidates) = root
-        .get_mut("candidates")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for candidate in candidates {
-            let Some(parts) = candidate
-                .get_mut("content")
-                .and_then(|content| content.get_mut("parts"))
-                .and_then(serde_json::Value::as_array_mut)
-            else {
-                continue;
-            };
-            for part in parts {
-                if let Some(part) = part.as_object_mut() {
-                    restore_field(part, "text", mask);
-                }
-            }
-        }
-    }
-}
-
-fn restore_content_field(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    name: &str,
-    mask: &crate::proxy::privacy_filter::ReversibleMask,
-) {
-    let Some(content) = object.get_mut(name) else {
-        return;
-    };
-    if let Some(text) = content.as_str() {
-        if let Ok(restored) = mask.restore_text(text) {
-            *content = serde_json::Value::String(restored);
-        }
-    } else if let Some(items) = content.as_array_mut() {
-        for item in items {
-            let Some(block) = item.as_object_mut() else {
-                continue;
-            };
-            let kind = block.get("type").and_then(serde_json::Value::as_str);
-            if matches!(kind, Some("text" | "output_text")) {
-                for field in ["text", "output_text"] {
-                    if let Some(value) = block.get_mut(field) {
-                        if let Some(text) = value.as_str() {
-                            if let Ok(restored) = mask.restore_text(text) {
-                                *value = serde_json::Value::String(restored);
-                            }
-                        }
-                    }
-                }
-            } else if kind == Some("tool_use") {
-                if let Some(input) = block.get_mut("input") {
-                    restore_tool_input_values(input, mask);
-                }
-            }
-        }
-    }
-}
-
-fn restore_tool_input_values(
-    value: &mut serde_json::Value,
-    mask: &crate::proxy::privacy_filter::ReversibleMask,
-) {
-    match value {
-        serde_json::Value::String(text) => {
-            if let Ok(restored) = mask.restore_text(text) {
-                *text = restored;
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                restore_tool_input_values(item, mask);
-            }
-        }
-        serde_json::Value::Object(object) => {
-            for item in object.values_mut() {
-                restore_tool_input_values(item, mask);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn restore_json_response(
-    bytes: &[u8],
-    mask: &crate::proxy::privacy_filter::ReversibleMask,
-) -> Option<Vec<u8>> {
-    let mut response: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    restore_protocol_visible_fields(&mut response, mask);
-    serde_json::to_vec(&response).ok()
-}
-
 /// Pull the Gemini model name out of an API path.
 ///
 /// Accepts forms like `/v1beta/models/gemini-pro:generateContent`,
@@ -1382,10 +946,7 @@ pub(crate) fn extract_gemini_model_from_path(endpoint: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        extract_gemini_model_from_path, restore_json_response, restore_sse_event,
-        sse_event_boundary, RequestContext,
-    };
+    use super::{extract_gemini_model_from_path, RequestContext};
     use crate::app_config::AppType;
     use crate::database::Database;
     use crate::provider::Provider;
@@ -1402,51 +963,6 @@ mod tests {
     use std::{collections::HashMap, env, sync::Arc};
     use tempfile::TempDir;
     use tokio::sync::RwLock;
-
-    #[test]
-    fn reversible_response_restores_visible_text_and_arguments_only() {
-        let mask = crate::proxy::privacy_filter::ReversibleMask::new();
-        let placeholders = crate::proxy::privacy_filter::Placeholders::for_language("zh");
-        let (token, _) = mask.redact_text("[REDACTED:email]", placeholders).unwrap();
-        let response = json!({
-            "id": token,
-            "model": token,
-            "choices": [{
-                "message": {
-                    "content": format!("hello {token}"),
-                    "tool_calls": [{
-                        "id": token,
-                        "function": {"name": "lookup", "arguments": format!("email={token}")}
-                    }]
-                }
-            }]
-        });
-        let restored: serde_json::Value = serde_json::from_slice(
-            &restore_json_response(&serde_json::to_vec(&response).unwrap(), &mask).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(restored["id"], token);
-        assert_eq!(restored["model"], token);
-        assert_eq!(
-            restored["choices"][0]["message"]["content"],
-            "hello [REDACTED:email]"
-        );
-        assert!(restored["choices"][0]["message"]["tool_calls"][0]["id"] == token);
-        assert!(
-            restored["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
-                .as_str()
-                .unwrap()
-                .contains("[REDACTED:email]")
-        );
-
-        let event = format!("data: {{\"id\":\"{token}\",\"output_text\":\"hi {token}\"}}\n\n");
-        let boundary = sse_event_boundary(event.as_bytes()).unwrap();
-        assert_eq!(boundary.1, event.len());
-        let restored_event = restore_sse_event(event.as_bytes(), &mask);
-        let restored_event = std::str::from_utf8(&restored_event).unwrap();
-        assert!(restored_event.contains(&format!("\"id\":\"{token}\"")));
-        assert!(restored_event.contains("hi [REDACTED:email]"));
-    }
 
     #[test]
     fn extract_model_from_gemini_paths() {

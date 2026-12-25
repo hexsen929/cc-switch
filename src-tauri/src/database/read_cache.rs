@@ -264,10 +264,6 @@ mod tests {
             enabled: true,
             filter_tool_results: true,
             restore_reversible: false,
-            magpie_rule_plugin_id: String::new(),
-            magpie_rule_categories: Default::default(),
-            magpie_model_plugin_id: String::new(),
-            magpie_model_id: String::new(),
         })
         .unwrap();
         assert!(db.get_privacy_filter_config().unwrap().enabled);
@@ -278,10 +274,6 @@ mod tests {
                 enabled: true,
                 filter_tool_results: true,
                 restore_reversible: false,
-                magpie_rule_plugin_id: String::new(),
-                magpie_rule_categories: Default::default(),
-                magpie_model_plugin_id: String::new(),
-                magpie_model_id: String::new(),
             })
             .unwrap();
             assert!(db.get_privacy_filter_config().unwrap().enabled);

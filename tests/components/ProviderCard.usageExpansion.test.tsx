@@ -22,13 +22,6 @@ vi.mock("@/components/SubscriptionQuotaFooter", () => ({
 vi.mock("@/components/CopilotQuotaFooter", () => ({
   default: () => <div>copilot-account-quota</div>,
 }));
-const providerPluginQuotaProps = vi.hoisted(() => vi.fn());
-vi.mock("@/components/ProviderPluginQuotaFooter", () => ({
-  default: (props: unknown) => {
-    providerPluginQuotaProps(props);
-    return <div>provider-plugin-quota</div>;
-  },
-}));
 vi.mock("@/lib/query/failover", () => ({
   useProviderHealth: () => ({ data: undefined }),
 }));
@@ -37,45 +30,21 @@ function renderCard({
   official = false,
   templateType = "custom",
   enabled = true,
-  pluginQuota = false,
 }: {
   official?: boolean;
   templateType?: TemplateType;
   enabled?: boolean;
-  pluginQuota?: boolean;
 } = {}) {
   const provider: Provider = {
     id: "cached-usage-provider",
     name: "Usage provider",
     category: official ? "official" : "custom",
-    meta: pluginQuota
-      ? { gatewayPluginId: "plugin-a" }
-      : {
-          usage_script: {
-            enabled,
-            language: "javascript",
-            code: "",
-            templateType,
-          },
-        },
-    settingsConfig: pluginQuota
-      ? {
-          env: { ANTHROPIC_BASE_URL: "https://example.com" },
-          pluginCapabilities: ["transport", "quota"],
-          pluginQuota: {
-            tool: "plugin-a",
-            credentialStatus: "valid",
-            credentialMessage: null,
-            success: true,
-            tiers: [],
-            extraUsage: null,
-            error: null,
-            queriedAt: 1,
-          },
-        }
-      : {
-          env: { ANTHROPIC_BASE_URL: "https://example.com" },
-        },
+    settingsConfig: {
+      env: { ANTHROPIC_BASE_URL: "https://example.com" },
+    },
+    meta: {
+      usage_script: { enabled, language: "javascript", code: "", templateType },
+    },
   };
   const queryClient = createTestQueryClient();
   // A disabled React Query observer still receives existing cache entries.
@@ -106,20 +75,6 @@ function renderCard({
 }
 
 describe("ProviderCard cached usage expansion", () => {
-  it("shows plugin quota in the normal card footer", () => {
-    providerPluginQuotaProps.mockClear();
-    renderCard({ pluginQuota: true });
-
-    expect(screen.getByText("provider-plugin-quota")).toBeInTheDocument();
-    expect(providerPluginQuotaProps).toHaveBeenCalledWith(
-      expect.objectContaining({
-        appId: "claude",
-        isCurrent: true,
-        autoQueryInterval: 5,
-      }),
-    );
-  });
-
   it("uses the Copilot quota footer without enabling the script query", () => {
     const queryClient = renderCard({ templateType: "github_copilot" });
 

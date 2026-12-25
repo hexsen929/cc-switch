@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "ignoreExportsUsedInFile": true,
-  "entry": ["src-tauri/src/proxy/provider_plugin_host.mjs"],
   "ignore": ["src/components/ui/**"],
   "ignoreDependencies": ["@vitest/coverage-v8"]
 }

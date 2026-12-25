@@ -22,63 +22,6 @@ struct OpenAIStreamChunk {
     choices: Vec<StreamChoice>,
     #[serde(default)]
     usage: Option<Usage>,
-    #[serde(default)]
-    magpie_search: Option<MagpieSearchCard>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MagpieSearchCard {
-    #[serde(default)]
-    query: String,
-    #[serde(default)]
-    hits: Vec<MagpieSearchHit>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct MagpieSearchHit {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    page_age: String,
-    #[serde(default)]
-    cited_text: String,
-}
-
-fn is_http_search_url(raw: &str) -> bool {
-    let raw = raw.trim();
-    raw.len() <= 4_096
-        && url::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
-}
-
-fn citation_url_position(line: &str, raw_url: &str) -> Option<usize> {
-    let url = raw_url.trim().trim_end_matches('/');
-    if url.is_empty() {
-        return None;
-    }
-    let mut from = 0;
-    loop {
-        let relative = line.get(from..)?.find(url)?;
-        let start = from + relative;
-        let raw_tail = &line[start + url.len()..];
-        let tail = raw_tail.strip_prefix('/').unwrap_or(raw_tail);
-        let tail = tail.trim_start_matches(|character| {
-            matches!(character, '.' | ',' | ';' | ':' | '!' | '?' | '*' | '_')
-        });
-        let at_end = tail.is_empty()
-            || tail.chars().next().is_some_and(|character| {
-                !character.is_ascii()
-                    || matches!(
-                        character,
-                        ' ' | '\t' | '\r' | '\n' | ')' | ']' | '}' | '>' | '"' | '\'' | '`' | '|'
-                    )
-            });
-        if at_end {
-            return Some(start);
-        }
-        from = start + line[start..].chars().next()?.len_utf8();
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,8 +80,6 @@ struct Usage {
     /// 真值只放这里，#8041）
     #[serde(default, deserialize_with = "deserialize_loose_optional_u32")]
     prompt_cache_hit_tokens: Option<u32>,
-    #[serde(default, deserialize_with = "deserialize_loose_u32")]
-    magpie_searches: u32,
 }
 
 /// Nested token details from OpenAI format
@@ -163,7 +104,6 @@ impl Usage {
             || self
                 .prompt_cache_hit_tokens
                 .is_some_and(|tokens| tokens != 0)
-            || self.magpie_searches != 0
             || self.prompt_tokens_details.as_ref().is_some_and(|details| {
                 details.cached_tokens != 0 || details.cache_write_tokens != 0
             })
@@ -250,320 +190,7 @@ fn build_anthropic_usage_json(usage: &Usage) -> Value {
     if cache_creation > 0 {
         usage_json["cache_creation_input_tokens"] = json!(cache_creation);
     }
-    if usage.magpie_searches > 0 {
-        usage_json["server_tool_use"] = json!({
-            "web_search_requests": usage.magpie_searches
-        });
-    }
     usage_json
-}
-
-fn anthropic_usage_with_search_count(usage: Option<Value>, search_count: u32) -> Option<Value> {
-    if search_count == 0 {
-        return usage;
-    }
-    let mut usage = usage.unwrap_or_else(default_anthropic_usage_json);
-    let current = usage
-        .pointer("/server_tool_use/web_search_requests")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(u32::MAX as u64) as u32;
-    usage["server_tool_use"] = json!({
-        "web_search_requests": current.max(search_count)
-    });
-    Some(usage)
-}
-
-fn magpie_search_card_events(card: MagpieSearchCard, next_content_index: &mut u32) -> Vec<String> {
-    let query = card.query.trim().chars().take(2_000).collect::<String>();
-    let mut seen = HashSet::new();
-    let hits = card
-        .hits
-        .into_iter()
-        .take(100)
-        .filter_map(|hit| {
-            let url = hit.url.trim();
-            if !is_http_search_url(url) || !seen.insert(url.to_owned()) {
-                return None;
-            }
-            let mut result = json!({
-                "type":"web_search_result",
-                "title":hit.title.chars().take(256).collect::<String>(),
-                "url":url,
-                "encrypted_content":""
-            });
-            if !hit.page_age.trim().is_empty() {
-                result["page_age"] = json!(hit.page_age.chars().take(128).collect::<String>());
-            }
-            Some(result)
-        })
-        .collect::<Vec<_>>();
-    if query.is_empty() && hits.is_empty() {
-        return Vec::new();
-    }
-
-    let id = format!(
-        "srvtoolu_{}",
-        uuid::Uuid::new_v4()
-            .simple()
-            .to_string()
-            .chars()
-            .take(24)
-            .collect::<String>()
-    );
-    let mut events = vec![sse_event_string(json!({
-        "type":"content_block_start",
-        "index":*next_content_index,
-        "content_block":{
-            "type":"server_tool_use",
-        "id":id.clone(),
-            "name":"web_search",
-            "input":{}
-        }
-    }))];
-    let query_json = serde_json::to_string(&json!({"query":query})).unwrap_or_default();
-    events.push(sse_event_string(json!({
-        "type":"content_block_delta",
-        "index":*next_content_index,
-        "delta":{"type":"input_json_delta","partial_json":query_json}
-    })));
-    events.push(sse_event_string(json!({
-        "type":"content_block_stop",
-        "index":*next_content_index
-    })));
-    *next_content_index = (*next_content_index).saturating_add(1);
-    events.push(sse_event_string(json!({
-        "type":"content_block_start",
-        "index":*next_content_index,
-        "content_block":{
-            "type":"web_search_tool_result",
-            "tool_use_id":id,
-            "content":hits
-        }
-    })));
-    events.push(sse_event_string(json!({
-        "type":"content_block_stop",
-        "index":*next_content_index
-    })));
-    *next_content_index = (*next_content_index).saturating_add(1);
-    events
-}
-
-fn search_citations_for_line(line: &str, hits: &[MagpieSearchHit]) -> Vec<Value> {
-    let mut matches = Vec::<(usize, Value)>::new();
-    let mut seen = HashSet::new();
-    for hit in hits {
-        let url = hit.url.trim();
-        if !is_http_search_url(url) {
-            continue;
-        }
-        let base = url.trim_end_matches('/');
-        if base.is_empty() || seen.contains(base) {
-            continue;
-        }
-        let Some(start) = citation_url_position(line, url) else {
-            continue;
-        };
-        seen.insert(base.to_owned());
-        matches.push((
-            start,
-            json!({
-                "type":"web_search_result_location",
-                "url":url,
-                "title":hit.title.chars().take(256).collect::<String>(),
-                "encrypted_index":"",
-                "cited_text":hit.cited_text.trim().chars().take(150).collect::<String>()
-            }),
-        ));
-    }
-    matches.sort_by_key(|(start, _)| *start);
-    matches.into_iter().map(|(_, citation)| citation).collect()
-}
-
-fn cited_text_line_events(
-    line: &str,
-    hits: &[MagpieSearchHit],
-    next_content_index: &mut u32,
-    current_non_tool_block_type: &mut Option<&'static str>,
-    current_non_tool_block_index: &mut Option<u32>,
-    open_tool_block_indices: &mut HashSet<u32>,
-) -> Vec<String> {
-    let citations = search_citations_for_line(line, hits);
-    if citations.is_empty() {
-        return non_tool_block_events(
-            "text",
-            line,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-        );
-    }
-    let mut events = open_block_stop_events(
-        current_non_tool_block_index,
-        current_non_tool_block_type,
-        open_tool_block_indices,
-    );
-    let index = *next_content_index;
-    *next_content_index = (*next_content_index).saturating_add(1);
-    let start = json!({
-        "type":"content_block_start",
-        "index":index,
-        "content_block":{
-            "type":"text",
-            "text":"",
-            "citations":citations
-        }
-    });
-    events.push(sse_event_string(start));
-    events.push(sse_event_string(json!({
-        "type":"content_block_delta",
-        "index":index,
-        "delta":{"type":"text_delta","text":line}
-    })));
-    events.push(sse_event_string(json!({
-        "type":"content_block_stop",
-        "index":index
-    })));
-    events
-}
-
-#[allow(clippy::too_many_arguments)]
-fn search_cited_text_events(
-    text: &str,
-    buffer: &mut String,
-    held_whitespace: &mut String,
-    hits: &[MagpieSearchHit],
-    next_content_index: &mut u32,
-    current_non_tool_block_type: &mut Option<&'static str>,
-    current_non_tool_block_index: &mut Option<u32>,
-    open_tool_block_indices: &mut HashSet<u32>,
-) -> Vec<String> {
-    if hits.is_empty() {
-        return non_tool_block_events(
-            "text",
-            text,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-        );
-    }
-    if buffer.len().saturating_add(text.len()) > 64 * 1024 {
-        // A provider can stream a very long line without a newline. Preserve
-        // it as ordinary text rather than retaining unbounded citation state.
-        let mut pending = std::mem::take(held_whitespace);
-        pending.push_str(&std::mem::take(buffer));
-        let mut events = non_tool_block_events(
-            "text",
-            &pending,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-        );
-        events.extend(non_tool_block_events(
-            "text",
-            text,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-        ));
-        return events;
-    }
-    buffer.push_str(text);
-    let mut events = Vec::new();
-    while let Some(end) = buffer.find('\n') {
-        let raw_line = buffer.drain(..=end).collect::<String>();
-        if raw_line.trim().is_empty() {
-            if held_whitespace.len().saturating_add(raw_line.len()) <= 64 * 1024 {
-                held_whitespace.push_str(&raw_line);
-            }
-            continue;
-        }
-        let mut line = std::mem::take(held_whitespace);
-        line.push_str(&raw_line);
-        events.extend(cited_text_line_events(
-            &line,
-            hits,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-            open_tool_block_indices,
-        ));
-    }
-    events
-}
-
-fn flush_search_cited_text(
-    buffer: &mut String,
-    held_whitespace: &mut String,
-    hits: &[MagpieSearchHit],
-    next_content_index: &mut u32,
-    current_non_tool_block_type: &mut Option<&'static str>,
-    current_non_tool_block_index: &mut Option<u32>,
-    open_tool_block_indices: &mut HashSet<u32>,
-) -> Vec<String> {
-    if hits.is_empty() {
-        return Vec::new();
-    }
-    if buffer.is_empty() {
-        // Magpie holds trailing whitespace rather than sending a standalone
-        // whitespace-only Anthropic text block, which clients reject.
-        held_whitespace.clear();
-        return Vec::new();
-    }
-    let line = std::mem::take(buffer);
-    let line = std::mem::take(held_whitespace) + &line;
-    cited_text_line_events(
-        &line,
-        hits,
-        next_content_index,
-        current_non_tool_block_type,
-        current_non_tool_block_index,
-        open_tool_block_indices,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn converted_block_events(
-    block_type: &'static str,
-    text: &str,
-    next_content_index: &mut u32,
-    current_non_tool_block_type: &mut Option<&'static str>,
-    current_non_tool_block_index: &mut Option<u32>,
-    open_tool_block_indices: &mut HashSet<u32>,
-    search_citation_hits: &[MagpieSearchHit],
-    search_citation_buffer: &mut String,
-    search_citation_held_whitespace: &mut String,
-) -> Vec<String> {
-    if block_type == "text" {
-        search_cited_text_events(
-            text,
-            search_citation_buffer,
-            search_citation_held_whitespace,
-            search_citation_hits,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-            open_tool_block_indices,
-        )
-    } else {
-        let mut events = flush_search_cited_text(
-            search_citation_buffer,
-            search_citation_held_whitespace,
-            search_citation_hits,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-            open_tool_block_indices,
-        );
-        events.extend(non_tool_block_events(
-            block_type,
-            text,
-            next_content_index,
-            current_non_tool_block_type,
-            current_non_tool_block_index,
-        ));
-        events
-    }
 }
 
 fn default_anthropic_usage_json() -> Value {
@@ -739,10 +366,6 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
         let mut pending_message_delta: Option<(Option<String>, Option<Value>)> = None;
         let mut stream_ended_with_error = false;
         let mut latest_usage: Option<Value> = None;
-        let mut search_card_count = 0_u32;
-        let mut search_citation_hits = Vec::<MagpieSearchHit>::new();
-        let mut search_citation_buffer = String::new();
-        let mut search_citation_held_whitespace = String::new();
         let mut current_non_tool_block_type: Option<&'static str> = None;
         let mut current_non_tool_block_index: Option<u32> = None;
         let mut inline_think = InlineThinkSplitter::default();
@@ -781,32 +404,16 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                         [("thinking", thinking), ("text", text)]
                                     {
                                         if let Some(delta) = &delta {
-                                            for sse_data in converted_block_events(
+                                            for sse_data in non_tool_block_events(
                                                 block_type,
                                                 delta,
                                                 &mut next_content_index,
                                                 &mut current_non_tool_block_type,
                                                 &mut current_non_tool_block_index,
-                                                &mut open_tool_block_indices,
-                                                &search_citation_hits,
-                                                &mut search_citation_buffer,
-                                                &mut search_citation_held_whitespace,
                                             ) {
                                                 yield Ok(Bytes::from(sse_data));
                                             }
                                         }
-                                    }
-
-                                    for sse_data in flush_search_cited_text(
-                                        &mut search_citation_buffer,
-                                        &mut search_citation_held_whitespace,
-                                        &search_citation_hits,
-                                        &mut next_content_index,
-                                        &mut current_non_tool_block_type,
-                                        &mut current_non_tool_block_index,
-                                        &mut open_tool_block_indices,
-                                    ) {
-                                        yield Ok(Bytes::from(sse_data));
                                     }
 
                                     // [DONE] 边界：补关仍开着的块。finish_reason 缺失
@@ -848,80 +455,6 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                         current_model = Some(chunk.model.clone());
                                     }
 
-                                    if let Some(card) = chunk.magpie_search {
-                                        let query = card.query.trim();
-                                        let has_hit =
-                                            card.hits.iter().any(|hit| is_http_search_url(&hit.url));
-                                        if (!query.is_empty() || has_hit) && search_card_count < 100 {
-                                            if !has_sent_message_start {
-                                                let event = json!({
-                                                    "type":"message_start",
-                                                    "message":{
-                                                        "id":message_id.clone().unwrap_or_default(),
-                                                        "type":"message",
-                                                        "role":"assistant",
-                                                        "model":current_model.clone().unwrap_or_default(),
-                                                        "content":[],
-                                                        "usage":{"input_tokens":0,"output_tokens":0}
-                                                    }
-                                                });
-                                                yield Ok(Bytes::from(format!(
-                                                    "event: message_start\ndata: {}\n\n",
-                                                    serde_json::to_string(&event).unwrap_or_default()
-                                                )));
-                                                has_sent_message_start = true;
-                                            }
-                                            for sse_data in open_block_stop_events(
-                                                &mut current_non_tool_block_index,
-                                                &mut current_non_tool_block_type,
-                                                &mut open_tool_block_indices,
-                                            ) {
-                                                yield Ok(Bytes::from(sse_data));
-                                            }
-                                            for sse_data in flush_search_cited_text(
-                                                &mut search_citation_buffer,
-                                                &mut search_citation_held_whitespace,
-                                                &search_citation_hits,
-                                                &mut next_content_index,
-                                                &mut current_non_tool_block_type,
-                                                &mut current_non_tool_block_index,
-                                                &mut open_tool_block_indices,
-                                            ) {
-                                                yield Ok(Bytes::from(sse_data));
-                                            }
-                                            let citation_hits = card
-                                                .hits
-                                                .iter()
-                                                .filter(|hit| is_http_search_url(&hit.url))
-                                                .cloned()
-                                                .collect::<Vec<_>>();
-                                            let card_events = magpie_search_card_events(
-                                                card,
-                                                &mut next_content_index,
-                                            );
-                                            if !card_events.is_empty() {
-                                                for sse_data in card_events {
-                                                    yield Ok(Bytes::from(sse_data));
-                                                }
-                                                search_card_count += 1;
-                                                let remaining_citation_slots =
-                                                    1_000_usize.saturating_sub(search_citation_hits.len());
-                                                search_citation_hits.extend(
-                                                    citation_hits.into_iter().take(remaining_citation_slots),
-                                                );
-                                                if let Some((_, usage_json)) =
-                                                    pending_message_delta.as_mut()
-                                                {
-                                                    *usage_json =
-                                                        anthropic_usage_with_search_count(
-                                                            usage_json.clone(),
-                                                            search_card_count,
-                                                        );
-                                                }
-                                            }
-                                        }
-                                    }
-
                                     let chunk_usage_json =
                                         chunk.usage.as_ref().and_then(|usage| {
                                             if !usage.has_any_tokens() && latest_usage.is_some() {
@@ -930,10 +463,6 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 Some(build_anthropic_usage_json(usage))
                                             }
                                         });
-                                    let chunk_usage_json = anthropic_usage_with_search_count(
-                                        chunk_usage_json,
-                                        search_card_count,
-                                    );
                                     if let Some(usage_json) = &chunk_usage_json {
                                         latest_usage = Some(usage_json.clone());
                                         if let Some((_, pending_usage)) = pending_message_delta.as_mut() {
@@ -995,16 +524,12 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                             .as_ref()
                                             .filter(|r| !r.is_empty())
                                         {
-                                            for sse_data in converted_block_events(
+                                            for sse_data in non_tool_block_events(
                                                 "thinking",
                                                 reasoning,
                                                 &mut next_content_index,
                                                 &mut current_non_tool_block_type,
                                                 &mut current_non_tool_block_index,
-                                                &mut open_tool_block_indices,
-                                                &search_citation_hits,
-                                                &mut search_citation_buffer,
-                                                &mut search_citation_held_whitespace,
                                             ) {
                                                 yield Ok(Bytes::from(sse_data));
                                             }
@@ -1034,16 +559,12 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 [("thinking", thinking), ("text", text)]
                                             {
                                                 if let Some(delta) = &delta {
-                                                    for sse_data in converted_block_events(
+                                                    for sse_data in non_tool_block_events(
                                                         block_type,
                                                         delta,
                                                         &mut next_content_index,
                                                         &mut current_non_tool_block_type,
                                                         &mut current_non_tool_block_index,
-                                                        &mut open_tool_block_indices,
-                                                        &search_citation_hits,
-                                                        &mut search_citation_buffer,
-                                                        &mut search_citation_held_whitespace,
                                                     ) {
                                                         yield Ok(Bytes::from(sse_data));
                                                     }
@@ -1062,31 +583,16 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                     [("thinking", thinking), ("text", text)]
                                                 {
                                                     if let Some(delta) = &delta {
-                                                        for sse_data in converted_block_events(
+                                                        for sse_data in non_tool_block_events(
                                                             block_type,
                                                             delta,
                                                             &mut next_content_index,
                                                             &mut current_non_tool_block_type,
                                                             &mut current_non_tool_block_index,
-                                                            &mut open_tool_block_indices,
-                                                            &search_citation_hits,
-                                                            &mut search_citation_buffer,
-                                                            &mut search_citation_held_whitespace,
                                                         ) {
                                                             yield Ok(Bytes::from(sse_data));
                                                         }
                                                     }
-                                                }
-                                                for sse_data in flush_search_cited_text(
-                                                    &mut search_citation_buffer,
-                                                    &mut search_citation_held_whitespace,
-                                                    &search_citation_hits,
-                                                    &mut next_content_index,
-                                                    &mut current_non_tool_block_type,
-                                                    &mut current_non_tool_block_index,
-                                                    &mut open_tool_block_indices,
-                                                ) {
-                                                    yield Ok(Bytes::from(sse_data));
                                                 }
 
                                                 if let Some(index) = current_non_tool_block_index.take() {
@@ -1270,32 +776,16 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                                                 [("thinking", thinking), ("text", text)]
                                             {
                                                 if let Some(delta) = &delta {
-                                                    for sse_data in converted_block_events(
+                                                    for sse_data in non_tool_block_events(
                                                         block_type,
                                                         delta,
                                                         &mut next_content_index,
                                                         &mut current_non_tool_block_type,
                                                         &mut current_non_tool_block_index,
-                                                        &mut open_tool_block_indices,
-                                                        &search_citation_hits,
-                                                        &mut search_citation_buffer,
-                                                        &mut search_citation_held_whitespace,
                                                     ) {
                                                         yield Ok(Bytes::from(sse_data));
                                                     }
                                                 }
-                                            }
-
-                                            for sse_data in flush_search_cited_text(
-                                                &mut search_citation_buffer,
-                                                &mut search_citation_held_whitespace,
-                                                &search_citation_hits,
-                                                &mut next_content_index,
-                                                &mut current_non_tool_block_type,
-                                                &mut current_non_tool_block_index,
-                                                &mut open_tool_block_indices,
-                                            ) {
-                                                yield Ok(Bytes::from(sse_data));
                                             }
 
                                             if let Some(index) = current_non_tool_block_index.take() {
@@ -1404,31 +894,16 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
                     let (thinking, text) = inline_think.flush();
                     for (block_type, delta) in [("thinking", thinking), ("text", text)] {
                         if let Some(delta) = &delta {
-                            for sse_data in converted_block_events(
+                            for sse_data in non_tool_block_events(
                                 block_type,
                                 delta,
                                 &mut next_content_index,
                                 &mut current_non_tool_block_type,
                                 &mut current_non_tool_block_index,
-                                &mut open_tool_block_indices,
-                                &search_citation_hits,
-                                &mut search_citation_buffer,
-                                &mut search_citation_held_whitespace,
                             ) {
                                 yield Ok(Bytes::from(sse_data));
                             }
                         }
-                    }
-                    for sse_data in flush_search_cited_text(
-                        &mut search_citation_buffer,
-                        &mut search_citation_held_whitespace,
-                        &search_citation_hits,
-                        &mut next_content_index,
-                        &mut current_non_tool_block_type,
-                        &mut current_non_tool_block_index,
-                        &mut open_tool_block_indices,
-                    ) {
-                        yield Ok(Bytes::from(sse_data));
                     }
                     let error_event = json!({
                         "type": "error",
@@ -1450,32 +925,16 @@ fn convert_openai_sse_stream<E: std::error::Error + Send + 'static>(
         let (thinking, text) = inline_think.flush();
         for (block_type, delta) in [("thinking", thinking), ("text", text)] {
             if let Some(delta) = &delta {
-                for sse_data in converted_block_events(
+                for sse_data in non_tool_block_events(
                     block_type,
                     delta,
                     &mut next_content_index,
                     &mut current_non_tool_block_type,
                     &mut current_non_tool_block_index,
-                    &mut open_tool_block_indices,
-                    &search_citation_hits,
-                    &mut search_citation_buffer,
-                    &mut search_citation_held_whitespace,
                 ) {
                     yield Ok(Bytes::from(sse_data));
                 }
             }
-        }
-
-        for sse_data in flush_search_cited_text(
-            &mut search_citation_buffer,
-            &mut search_citation_held_whitespace,
-            &search_citation_hits,
-            &mut next_content_index,
-            &mut current_non_tool_block_type,
-            &mut current_non_tool_block_index,
-            &mut open_tool_block_indices,
-        ) {
-            yield Ok(Bytes::from(sse_data));
         }
 
         // 流自然结束但未收到 [DONE] 时，确保发送缓存的 message_delta 和 message_stop。
@@ -1591,105 +1050,6 @@ mod tests {
                 serde_json::from_str::<Value>(data).ok()
             })
             .collect()
-    }
-
-    #[tokio::test]
-    async fn converts_magpie_search_cards_and_reported_count_to_anthropic_blocks() {
-        let input = concat!(
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[],\"magpie_search\":{\"query\":\"Rust SSE\",\"hits\":[{\"title\":\"Rust book\",\"url\":\"https://doc.rust-lang.org/book/\",\"page_age\":\"today\",\"cited_text\":\"The Rust programming language book.\"},{\"title\":\"Drop invalid\",\"url\":\"\"}]}}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"delta\":{\"content\":\"See https://doc.rust-lang.org/book/ for details.\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":4,\"magpie_searches\":2}}\n\n",
-            "data: [DONE]\n\n"
-        );
-        let events = collect_anthropic_events(input).await;
-        let blocks = events
-            .iter()
-            .filter(|event| event_type(event) == Some("content_block_start"))
-            .collect::<Vec<_>>();
-        let search_index = blocks
-            .iter()
-            .position(|event| event["content_block"]["type"] == "server_tool_use")
-            .expect("search block");
-        let search = &blocks[search_index]["content_block"];
-        assert_eq!(search["name"], "web_search");
-        let search_input_delta = events
-            .iter()
-            .find(|event| {
-                event_type(event) == Some("content_block_delta")
-                    && event["index"] == blocks[search_index]["index"]
-                    && event["delta"]["type"] == "input_json_delta"
-            })
-            .expect("search query input delta");
-        let search_input: Value = serde_json::from_str(
-            search_input_delta["delta"]["partial_json"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(search_input["query"], "Rust SSE");
-        let search_id = search["id"].as_str().unwrap();
-        let search_suffix = search_id.strip_prefix("srvtoolu_").unwrap();
-        assert_eq!(search_suffix.len(), 24);
-        assert!(search_suffix
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()));
-        let result = blocks.get(search_index + 1).expect("paired search result");
-        assert_eq!(result["content_block"]["type"], "web_search_tool_result");
-        assert_eq!(
-            result["content_block"]["content"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            result["content_block"]["content"][0]["url"],
-            "https://doc.rust-lang.org/book/"
-        );
-        assert_eq!(result["content_block"]["content"][0]["page_age"], "today");
-        let answer_index = blocks
-            .iter()
-            .position(|event| event["content_block"]["type"] == "text")
-            .expect("answer text block");
-        assert!(search_index < answer_index);
-        assert_eq!(
-            blocks[answer_index]["content_block"]["citations"][0]["type"],
-            "web_search_result_location"
-        );
-        assert_eq!(
-            blocks[answer_index]["content_block"]["citations"][0]["cited_text"],
-            "The Rust programming language book."
-        );
-        let delta = events
-            .iter()
-            .find(|event| event_type(event) == Some("message_delta"))
-            .expect("message delta");
-        assert_eq!(delta["usage"]["server_tool_use"]["web_search_requests"], 2);
-    }
-
-    #[test]
-    fn magpie_citations_require_the_complete_result_url() {
-        let hits = [MagpieSearchHit {
-            title: "Example".into(),
-            url: "https://example.test/path".into(),
-            page_age: String::new(),
-            cited_text: "Snippet".into(),
-        }];
-        assert_eq!(
-            search_citations_for_line("https://example.test/path.", &hits).len(),
-            1
-        );
-        assert!(search_citations_for_line("https://example.test/path.evil", &hits).is_empty());
-        assert_eq!(
-            search_citations_for_line(
-                "bad https://example.test/path.evil then https://example.test/path.",
-                &hits
-            )
-            .len(),
-            1
-        );
-        assert_eq!(
-            search_citations_for_line("说明：https://example.test/path。", &hits).len(),
-            1
-        );
     }
 
     fn event_type(event: &Value) -> Option<&str> {

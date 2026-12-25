@@ -61,7 +61,6 @@ import { useImportExport } from "@/hooks/useImportExport";
 import { useAppDisplayOrder } from "@/hooks/useAppDisplayOrder";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 
 const DEFAULT_APP_CONFIG: DirectoryAppId = DIRECTORY_APPS[0].app;
 
@@ -86,7 +85,6 @@ interface SettingsPageProps {
   onOpenApps: () => void;
   /** 本地路由 →「正在使用路由的应用」的「前往」 */
   onOpenApp: (app: AppId) => void;
-  magpiePackageInstallSource?: { packageName: string; version: string } | null;
 }
 
 /**
@@ -99,7 +97,6 @@ export function SettingsPage({
   onImportSuccess,
   onOpenApps,
   onOpenApp,
-  magpiePackageInstallSource,
 }: SettingsPageProps) {
   const { t, i18n } = useTranslation();
   const {
@@ -547,12 +544,7 @@ export function SettingsPage({
           />
         );
       case "routing":
-        return (
-          <RoutingSection
-            onOpenApp={onOpenApp}
-            magpiePackageInstallSource={magpiePackageInstallSource}
-          />
-        );
+        return <RoutingSection onOpenApp={onOpenApp} />;
       case "network":
         return (
           <>
@@ -736,7 +728,6 @@ export function SettingsPage({
               className={showAppConfigNav ? "app-config-body" : undefined}
             >
               {renderSection()}
-              <MagpiePanelSlots slot="settings" className="mt-6" />
             </SettingsBody>
           )}
         </div>

@@ -13,7 +13,6 @@ import { ProviderIconBox } from "@/components/ProviderIconBox";
 import { HoverTip } from "@/components/ui/hover-tip";
 import UsageFooter from "@/components/UsageFooter";
 import SubscriptionQuotaFooter from "@/components/SubscriptionQuotaFooter";
-import ProviderPluginQuotaFooter from "@/components/ProviderPluginQuotaFooter";
 import CopilotCliQuotaFooter from "@/components/CopilotCliQuotaFooter";
 import CopilotQuotaFooter from "@/components/CopilotQuotaFooter";
 import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
@@ -637,19 +636,7 @@ export function ProviderCard({
           {/* 额度列宽度随密度变化（见 QuotaLines 与 --w-quota-*） */}
           <div className="max-w-[calc(var(--w-quota-text,136px)+var(--w-quota-pace,56px)+var(--w-quota-reset,52px)+20px)] text-end">
             <div className="flex items-center justify-end gap-1">
-              {provider.meta?.gatewayPluginId &&
-              Array.isArray(provider.settingsConfig.pluginCapabilities) &&
-              provider.settingsConfig.pluginCapabilities.includes("quota") ? (
-                <ProviderPluginQuotaFooter
-                  provider={provider}
-                  appId={appId}
-                  inline
-                  isCurrent={isCurrent}
-                  autoQueryInterval={
-                    provider.meta?.usage_script?.autoQueryInterval ?? 5
-                  }
-                />
-              ) : copilotCliQuotaEnabled ? (
+              {copilotCliQuotaEnabled ? (
                 <CopilotCliQuotaFooter
                   meta={provider.meta}
                   isCurrent={isCurrent}
@@ -770,13 +757,7 @@ export function ProviderCard({
             </div>
           </div>
           <ProviderCardActions
-            providerId={provider.id}
             providerName={provider.name}
-            magpiePluginId={provider.meta?.gatewayPluginId}
-            magpiePageEnabled={
-              Array.isArray(provider.settingsConfig.pluginCapabilities) &&
-              provider.settingsConfig.pluginCapabilities.includes("page")
-            }
             presentation={presentation}
             onEdit={() => onEdit(provider)}
             onDelete={() => onDelete(provider)}

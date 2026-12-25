@@ -216,8 +216,7 @@ pub async fn handle_streaming(
     } else {
         None
     };
-    let strip_magpie_search = ctx.strip_magpie_search_cards && stream_content_encoding.is_none();
-    if force_response_model.is_some() || strip_magpie_search {
+    if force_response_model.is_some() {
         strip_entity_headers_for_rebuilt_body(&mut response_headers);
     }
 
@@ -229,7 +228,7 @@ pub async fn handle_streaming(
     }
 
     // 创建字节流
-    let stream = strip_magpie_search_sse(response.bytes_stream(), strip_magpie_search);
+    let stream = response.bytes_stream();
 
     // 创建使用量收集器；关闭 usage logging 时不要在流式热路径上解析每个 SSE event。
     let usage_collector = create_usage_collector(ctx, state, status.as_u16(), parser_config);
@@ -255,87 +254,6 @@ pub async fn handle_streaming(
     }
 }
 
-async fn run_magpie_response_hooks(
-    ctx: &RequestContext,
-    status: http::StatusCode,
-    mut reply: Option<Value>,
-    finish: bool,
-    allow_middleware_rewrite: bool,
-) -> Option<Value> {
-    if ctx.magpie_gateway_runs.is_empty() {
-        return reply;
-    }
-    for run in &ctx.magpie_gateway_runs {
-        if let Some(current_reply) = reply.clone() {
-            let context = serde_json::json!({
-                "status": status.as_u16(),
-                "success": status.is_success(),
-                "protocol": ctx.app_type.as_str(),
-                "model": ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
-                "session": ctx.session_id,
-                "agent": ctx.app_type_str,
-                "request": ctx.magpie_gateway_request.as_ref().filter(|request| {
-                    serde_json::to_vec(request)
-                        .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
-                }),
-            });
-            if let Ok(Ok(result)) = tokio::time::timeout(
-                // Magpie async gateway hooks allow up to 30s per plugin.
-                // Middleware itself has a shorter 5s response-hook deadline.
-                Duration::from_secs(31),
-                run.host.call(
-                    "plugin.gateway.onResponse",
-                    serde_json::json!({
-                        "requestId": run.request_id,
-                        "payload": current_reply,
-                        "context": context,
-                    }),
-                ),
-            )
-            .await
-            {
-                if allow_middleware_rewrite {
-                    if let Some(results) = result.get("results").and_then(Value::as_array) {
-                        if let Some(current_reply) = reply.as_mut() {
-                            apply_magpie_middleware_response_results(current_reply, results);
-                        }
-                    }
-                }
-            }
-        }
-        if finish {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(1),
-                run.host.call(
-                    "plugin.gateway.finish",
-                    serde_json::json!({ "requestId": run.request_id }),
-                ),
-            )
-            .await;
-        }
-    }
-    reply
-}
-
-fn apply_magpie_middleware_response_results(body: &mut Value, results: &[Value]) -> bool {
-    let mut changed = false;
-    for hook_result in results {
-        if hook_result.get("kind").and_then(Value::as_str) != Some("middleware")
-            || hook_result.get("defined").and_then(Value::as_bool) != Some(true)
-        {
-            continue;
-        }
-        let Some(value) = hook_result.get("value").filter(|value| value.is_object()) else {
-            continue;
-        };
-        if serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 4 * 1024 * 1024) {
-            changed |= value != body;
-            *body = value.clone();
-        }
-    }
-    changed
-}
-
 /// 处理非流式响应
 pub async fn handle_non_streaming(
     response: ProxyResponse,
@@ -346,18 +264,6 @@ pub async fn handle_non_streaming(
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
     let (response, mut terminal_hook) = response.take_success_terminal_hook();
-    let middleware_response_eligible = {
-        let headers = response.headers();
-        let uncompressed = headers
-            .get(http::header::CONTENT_ENCODING)
-            .and_then(|value| value.to_str().ok())
-            .is_none_or(|value| value.eq_ignore_ascii_case("identity"));
-        let json = headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.to_ascii_lowercase().contains("json"));
-        uncompressed && json
-    };
     // 整包超时：仅在故障转移开启且配置值非零时生效
     let body_timeout =
         if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
@@ -365,22 +271,8 @@ pub async fn handle_non_streaming(
         } else {
             Duration::ZERO
         };
-    let (mut response_headers, status, mut body_bytes) =
-        match read_decoded_body(response, ctx.tag, body_timeout).await {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                run_magpie_response_hooks(ctx, http::StatusCode::BAD_GATEWAY, None, true, false)
-                    .await;
-                return Err(error);
-            }
-        };
-    if ctx.strip_magpie_search_cards {
-        let (cleaned, changed) = strip_magpie_search_json_body(body_bytes);
-        body_bytes = cleaned;
-        if changed {
-            strip_entity_headers_for_rebuilt_body(&mut response_headers);
-        }
-    }
+    let (mut response_headers, status, body_bytes) =
+        read_decoded_body(response, ctx.tag, body_timeout).await?;
     if terminal_hook.is_some()
         && status.is_success()
         && terminal_json_response_succeeded(&body_bytes)
@@ -507,39 +399,6 @@ pub async fn handle_non_streaming(
         }
     }
 
-    if !ctx.magpie_gateway_runs.is_empty() {
-        let reply = serde_json::from_slice::<Value>(&body_bytes).ok();
-        let reply = reply.filter(|reply| {
-            serde_json::to_vec(reply).is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
-        });
-        let rewritten = run_magpie_response_hooks(
-            ctx,
-            status,
-            reply.clone(),
-            true,
-            middleware_response_eligible,
-        )
-        .await;
-        if middleware_response_eligible && rewritten != reply {
-            if let Some(rewritten) = rewritten {
-                match serde_json::to_vec(&rewritten) {
-                    Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 => {
-                        body_bytes = Bytes::from(bytes);
-                        strip_entity_headers_for_rebuilt_body(&mut response_headers);
-                    }
-                    Ok(_) => log::warn!(
-                        "[{}] Magpie middleware response exceeds 4 MiB; keeping original response",
-                        ctx.tag
-                    ),
-                    Err(error) => log::warn!(
-                        "[{}] Could not serialize Magpie middleware response: {error}",
-                        ctx.tag
-                    ),
-                }
-            }
-        }
-    }
-
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
     for (key, value) in response_headers.iter() {
@@ -565,425 +424,11 @@ pub async fn process_response(
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
     let response = if is_sse_response(&response, request_is_stream) {
-        let response =
-            handle_streaming(response, ctx, state, parser_config, connection_guard).await;
-        if ctx.magpie_gateway_runs.is_empty() {
-            Ok(response)
-        } else {
-            let status = response.status();
-            Ok(finish_magpie_runs_after_stream(
-                response,
-                ctx.magpie_gateway_runs.clone(),
-                serde_json::json!({
-                    "status": status.as_u16(),
-                    "success": status.is_success(),
-                    "protocol": ctx.app_type.as_str(),
-                    "model": ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
-                    "session": ctx.session_id,
-                    "agent": ctx.app_type_str,
-                    "streaming": true,
-                    "request": ctx.magpie_gateway_request.as_ref().filter(|request| {
-                        serde_json::to_vec(request)
-                            .is_ok_and(|bytes| bytes.len() <= 1024 * 1024)
-                    }),
-                }),
-            ))
-        }
+        Ok(handle_streaming(response, ctx, state, parser_config, connection_guard).await)
     } else {
         handle_non_streaming(response, ctx, state, parser_config, connection_guard).await
     }?;
     ctx.restore_response(response)
-}
-
-fn find_sse_frame_boundary_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
-    let mut at = 0;
-    while at < bytes.len() {
-        let first_end = match bytes[at] {
-            b'\n' => at + 1,
-            b'\r' if bytes.get(at + 1) == Some(&b'\n') => at + 2,
-            b'\r' => at + 1,
-            _ => {
-                at += 1;
-                continue;
-            }
-        };
-        if first_end == bytes.len() {
-            return None;
-        }
-        let second_end = match bytes[first_end] {
-            b'\n' => first_end + 1,
-            b'\r' if bytes.get(first_end + 1) == Some(&b'\n') => first_end + 2,
-            b'\r' => first_end + 1,
-            _ => {
-                at = first_end;
-                continue;
-            }
-        };
-        return Some((at, second_end));
-    }
-    None
-}
-
-/// Remove Magpie's private Chat stream card extension while preserving all
-/// unrelated SSE bytes, including their original line endings.
-fn strip_magpie_search_sse_frame(frame: &[u8]) -> Option<Vec<u8>> {
-    let Ok(text) = std::str::from_utf8(frame) else {
-        return Some(frame.to_vec());
-    };
-    let data = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(|line| line.strip_prefix(' ').unwrap_or(line))
-        .collect::<Vec<_>>();
-    if data.is_empty() {
-        return Some(frame.to_vec());
-    }
-    let Ok(mut value) = serde_json::from_str::<Value>(&data.join("\n")) else {
-        return Some(frame.to_vec());
-    };
-    let Some(object) = value.as_object_mut() else {
-        return Some(frame.to_vec());
-    };
-    if object.remove("magpie_search").is_none() {
-        return Some(frame.to_vec());
-    }
-    let has_choices = value
-        .get("choices")
-        .and_then(Value::as_array)
-        .is_some_and(|choices| !choices.is_empty());
-    let has_usage = value.get("usage").is_some_and(|usage| !usage.is_null());
-    let has_error = value.get("error").is_some_and(|error| !error.is_null());
-    if !has_choices && !has_usage && !has_error {
-        return None;
-    }
-
-    let mut metadata = Vec::new();
-    for line in text.lines() {
-        if !line.starts_with("data:") {
-            metadata.push(line);
-        }
-    }
-    let mut output = metadata.join("\n");
-    if !output.is_empty() {
-        output.push('\n');
-    }
-    output.push_str("data: ");
-    output.push_str(&serde_json::to_string(&value).unwrap_or_default());
-    Some(output.into_bytes())
-}
-
-fn strip_magpie_search_json_body(body: Bytes) -> (Bytes, bool) {
-    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
-        return (body, false);
-    };
-    let Some(object) = value.as_object_mut() else {
-        return (body, false);
-    };
-    if object.remove("magpie_search").is_none() {
-        return (body, false);
-    }
-    let cleaned = serde_json::to_vec(&value).map(Bytes::from).unwrap_or(body);
-    (cleaned, true)
-}
-
-fn strip_magpie_search_sse(
-    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
-    enabled: bool,
-) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    async_stream::stream! {
-        tokio::pin!(stream);
-        let mut pending = Vec::<u8>::new();
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(bytes) => {
-                    if !enabled {
-                        yield Ok(bytes);
-                        continue;
-                    }
-                    pending.extend_from_slice(&bytes);
-                    while let Some((frame_end, delimiter_end)) = find_sse_frame_boundary_bytes(&pending) {
-                        let delimiter = pending[frame_end..delimiter_end].to_vec();
-                        let frame = pending.drain(..frame_end).collect::<Vec<_>>();
-                        let _ = pending.drain(..delimiter_end - frame_end);
-                        if let Some(mut sanitized) = strip_magpie_search_sse_frame(&frame) {
-                            sanitized.extend_from_slice(&delimiter);
-                            yield Ok(Bytes::from(sanitized));
-                        }
-                    }
-                    if pending.len() > MAX_PENDING_SSE_BYTES {
-                        // Preserve oversized/undelimited upstream data and let
-                        // the normal response path enforce its own SSE budget.
-                        yield Ok(Bytes::from(std::mem::take(&mut pending)));
-                    }
-                }
-                Err(error) => {
-                    if !enabled {
-                        yield Err(error);
-                        return;
-                    }
-                    if !pending.is_empty() {
-                        yield Ok(Bytes::from(std::mem::take(&mut pending)));
-                    }
-                    yield Err(error);
-                    return;
-                }
-            }
-        }
-        if enabled && !pending.is_empty() {
-            if let Some(frame) = strip_magpie_search_sse_frame(&pending) {
-                yield Ok(Bytes::from(frame));
-            }
-        }
-    }
-}
-
-fn finish_magpie_runs_after_stream(
-    response: Response,
-    runs: Vec<super::handler_context::MagpieGatewayRun>,
-    base_context: Value,
-) -> Response {
-    if runs.is_empty() {
-        return response;
-    }
-    let (mut parts, body) = response.into_parts();
-    parts.headers.remove(http::header::CONTENT_LENGTH);
-    let status = parts.status;
-    let stream = async_stream::stream! {
-        let mut incoming = body.into_data_stream();
-        let mut pending = Vec::<u8>::new();
-        let mut context = base_context;
-        let mut completed_reply = MagpieStreamReply::default();
-        context["status"] = serde_json::json!(status.as_u16());
-        context["success"] = serde_json::json!(status.is_success());
-        while let Some(item) = incoming.next().await {
-            match item {
-                Ok(bytes) => {
-                    pending.extend_from_slice(&bytes);
-                    while let Some((end, next)) = sse_frame_boundary(&pending) {
-                        let frame = pending.drain(..end).collect::<Vec<_>>();
-                        let _separator = pending.drain(..next - end).collect::<Vec<_>>();
-                        if let Some(frame) = magpie_event_frame(frame, &runs, &context).await {
-                            completed_reply.observe(&frame);
-                            let mut output = frame;
-                            output.extend_from_slice(b"\n\n");
-                            yield Ok::<Bytes, std::io::Error>(Bytes::from(output));
-                        }
-                    }
-                    if pending.len() > 64 * 1024 {
-                        // An oversized/undelimited event is passed through rather
-                        // than buffered without bound or handed to a plugin.
-                        completed_reply.truncated = true;
-                        yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
-                    }
-                },
-                Err(error) => {
-                    context["success"] = serde_json::Value::Bool(false);
-                    yield Err(std::io::Error::other(error.to_string()));
-                },
-            }
-        }
-        if !pending.is_empty() {
-            completed_reply.truncated = true;
-            yield Ok::<Bytes, std::io::Error>(Bytes::from(std::mem::take(&mut pending)));
-        }
-        let reply = completed_reply.into_value();
-        for run in runs {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(31),
-                run.host.call(
-                    "plugin.gateway.onResponse",
-                    serde_json::json!({
-                        "requestId":run.request_id,
-                        "payload":reply.clone(),
-                        "context":context.clone(),
-                    }),
-                ),
-            )
-            .await;
-            let _ = run.host.call("plugin.gateway.finish", serde_json::json!({ "requestId": run.request_id })).await;
-        }
-    };
-    Response::from_parts(parts, axum::body::Body::from_stream(stream))
-}
-
-const MAX_MAGPIE_STREAM_REPLY_BYTES: usize = 512 * 1024;
-const MAX_MAGPIE_STREAM_REPLY_EVENTS: usize = 128;
-
-/// Bounded completion data for Magpie's asynchronous `onResponse` hook.
-/// OpenAI Responses streams expose the exact completed response object. Other
-/// SSE dialects receive the parsed client-facing event sequence, capped by
-/// both bytes and event count.
-#[derive(Default)]
-struct MagpieStreamReply {
-    events: Vec<Value>,
-    bytes: usize,
-    completed: Option<Value>,
-    truncated: bool,
-}
-
-impl MagpieStreamReply {
-    fn observe(&mut self, frame: &[u8]) {
-        let Ok(text) = std::str::from_utf8(frame) else {
-            self.truncated = true;
-            return;
-        };
-        let data = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|line| line.strip_prefix(' ').unwrap_or(line))
-            .collect::<Vec<_>>();
-        if data.is_empty() {
-            return;
-        }
-        let joined = data.join("\n");
-        if joined.trim() == "[DONE]" {
-            return;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&joined) else {
-            self.truncated = true;
-            return;
-        };
-        if !value.is_object() {
-            self.truncated = true;
-            return;
-        }
-        let serialized = match serde_json::to_vec(&value) {
-            Ok(serialized) => serialized,
-            Err(_) => {
-                self.truncated = true;
-                return;
-            }
-        };
-        if value.get("type").and_then(Value::as_str) == Some("response.completed") {
-            if let Some(response) = value.get("response").filter(|value| value.is_object()) {
-                if serde_json::to_vec(response)
-                    .is_ok_and(|bytes| bytes.len() <= MAX_MAGPIE_STREAM_REPLY_BYTES)
-                {
-                    self.completed = Some(response.clone());
-                } else {
-                    self.truncated = true;
-                }
-            }
-        }
-        if self.events.len() >= MAX_MAGPIE_STREAM_REPLY_EVENTS
-            || self.bytes.saturating_add(serialized.len()) > MAX_MAGPIE_STREAM_REPLY_BYTES
-        {
-            self.truncated = true;
-            return;
-        }
-        self.bytes += serialized.len();
-        self.events.push(value);
-    }
-
-    fn into_value(self) -> Value {
-        if let Some(completed) = self.completed {
-            return completed;
-        }
-        serde_json::json!({
-            "type": "magpie.stream",
-            "events": self.events,
-            "truncated": self.truncated,
-        })
-    }
-}
-
-fn sse_frame_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
-    for index in 0..bytes.len().saturating_sub(1) {
-        if bytes[index..].starts_with(b"\n\n") {
-            return Some((index, index + 2));
-        }
-        if bytes[index..].starts_with(b"\r\n\r\n") {
-            return Some((index, index + 4));
-        }
-    }
-    None
-}
-
-async fn magpie_event_frame(
-    frame: Vec<u8>,
-    runs: &[super::handler_context::MagpieGatewayRun],
-    base_context: &Value,
-) -> Option<Vec<u8>> {
-    let text = String::from_utf8(frame.clone()).ok()?;
-    let mut event_name = "message".to_owned();
-    let mut data_lines = Vec::new();
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("event:") {
-            event_name = value.trim().to_owned();
-        } else if let Some(value) = line.strip_prefix("data:") {
-            data_lines.push(value.strip_prefix(' ').unwrap_or(value));
-        }
-    }
-    if data_lines.is_empty() {
-        return Some(frame);
-    }
-    let Ok(mut payload) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
-        return Some(frame);
-    };
-    if !payload.is_object() {
-        return Some(frame);
-    }
-    let mut drop_event = false;
-    let mut changed = false;
-    for run in runs {
-        let mut context = base_context.clone();
-        context["event"] = Value::String(event_name.clone());
-        let result = tokio::time::timeout(
-            Duration::from_secs(1),
-            run.host.call(
-                "plugin.gateway.onEvent",
-                serde_json::json!({
-                    "requestId":run.request_id,
-                    "payload":payload,
-                    "context":context,
-                }),
-            ),
-        )
-        .await;
-        let Ok(Ok(result)) = result else { continue };
-        let Some(results) = result.get("results").and_then(Value::as_array) else {
-            continue;
-        };
-        for result in results {
-            if result.get("defined").and_then(Value::as_bool) != Some(true) {
-                continue;
-            }
-            let Some(value) = result.get("value") else {
-                continue;
-            };
-            if value.is_null() {
-                drop_event = true;
-                break;
-            }
-            if value.is_object()
-                && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 64 * 1024)
-            {
-                changed |= value != &payload;
-                payload = value.clone();
-            }
-        }
-        if drop_event {
-            break;
-        }
-    }
-    if drop_event {
-        return None;
-    }
-    if !changed {
-        return Some(frame);
-    }
-    let serialized = serde_json::to_string(&payload).ok()?;
-    let mut output = String::new();
-    for line in text.lines() {
-        if line.starts_with("data:") {
-            continue;
-        }
-        output.push_str(line);
-        output.push('\n');
-    }
-    output.push_str("data: ");
-    output.push_str(&serialized);
-    Some(output.into_bytes())
 }
 
 // ============================================================================
@@ -1348,8 +793,7 @@ pub(crate) fn create_usage_collector(
     status_code: u16,
     parser_config: &UsageParserConfig,
 ) -> Option<SseUsageCollector> {
-    let collect_usage = usage_collection_enabled(state, ctx.gateway_key_id.as_deref());
-    if !collect_usage && ctx.magpie_gateway_runs.is_empty() {
+    if !usage_collection_enabled(state, ctx.gateway_key_id.as_deref()) {
         return None;
     }
 
@@ -1378,59 +822,13 @@ pub(crate) fn create_usage_collector(
     let gateway_key_id = ctx.gateway_key_id.clone();
     let diagnostics = ctx.diagnostics.clone();
     let usage_request_id = ctx.usage_request_id.clone();
-    let magpie_runs = ctx.magpie_gateway_runs.clone();
-    let safe_account_kind = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.auth_binding.as_ref())
-        .and_then(|binding| binding.auth_provider.clone());
 
     Some(SseUsageCollector::new(
         start_time,
         parser_config.stream_event_filter,
         move |events, first_token_ms| {
             let fast = super::usage::codex_pricing::stream_fast(&events, requested_fast);
-            let usage = stream_parser(&events);
-            let model = model_extractor(&events, &fallback_model);
-            let latency_ms = start_time.elapsed().as_millis() as u64;
-            let safe_usage_row = serde_json::json!({
-                "time": chrono::Utc::now().timestamp(),
-                "operation": "chat",
-                "agent": app_type_str,
-                "provider": provider_id.clone(),
-                "account": safe_account_kind.clone(),
-                "model": model.clone(),
-                "requested": request_model.clone(),
-                "served": model.clone(),
-                "tokens": {
-                    "input": usage.as_ref().map_or(0, |usage| usage.input_tokens),
-                    "output": usage.as_ref().map_or(0, |usage| usage.output_tokens),
-                    "cacheRead": usage.as_ref().map_or(0, |usage| usage.cache_read_tokens),
-                    "cacheCreation": usage.as_ref().map_or(0, |usage| usage.cache_creation_tokens),
-                },
-                "ms": latency_ms,
-                "status": status_code,
-                "kind": "stream",
-                "rejected": !(200..300).contains(&status_code),
-                "tries": 1,
-            });
-            if !magpie_runs.is_empty() {
-                let runs = magpie_runs.clone();
-                tokio::spawn(async move {
-                    for run in runs {
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(2),
-                            run.host.call(
-                                "plugin.gateway.usage",
-                                serde_json::json!({"row": safe_usage_row}),
-                            ),
-                        )
-                        .await;
-                    }
-                });
-            }
-            if let Some(usage) = usage {
+            if let Some(usage) = stream_parser(&events) {
                 let model = model_extractor(&events, &fallback_model);
                 let latency_ms = start_time.elapsed().as_millis() as u64;
 
@@ -1521,8 +919,7 @@ fn spawn_log_usage(
     status_code: u16,
     is_streaming: bool,
 ) {
-    let collect_usage = usage_collection_enabled(state, ctx.gateway_key_id.as_deref());
-    if !collect_usage && ctx.magpie_gateway_runs.is_empty() {
+    if !usage_collection_enabled(state, ctx.gateway_key_id.as_deref()) {
         return;
     }
 
@@ -1543,75 +940,29 @@ fn spawn_log_usage(
     let gateway_key_id = ctx.gateway_key_id.clone();
     let diagnostics = ctx.diagnostics.clone();
     let usage_request_id = ctx.usage_request_id.clone();
-    let magpie_runs = ctx.magpie_gateway_runs.clone();
-    let requested = request_model.clone();
-    let served = model.clone();
-    let safe_account_kind = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.auth_binding.as_ref())
-        .and_then(|binding| binding.auth_provider.clone());
-    let safe_usage_row = serde_json::json!({
-        "time": chrono::Utc::now().timestamp(),
-        "operation": "chat",
-        "agent": app_type_str.clone(),
-        "provider": provider_id.clone(),
-        "account": safe_account_kind,
-        "model": served,
-        "requested": requested,
-        "served": model.clone(),
-        "tokens": {
-            "input": usage.input_tokens,
-            "output": usage.output_tokens,
-            "cacheRead": usage.cache_read_tokens,
-            "cacheCreation": usage.cache_creation_tokens,
-        },
-        "ms": latency_ms,
-        "status": status_code,
-        "kind": if is_streaming { "stream" } else { "request" },
-        "rejected": !(200..300).contains(&status_code),
-        "tries": 1,
-    });
 
     tokio::spawn(async move {
-        if collect_usage {
-            log_usage_internal(
-                &state,
-                &provider_id,
-                rates,
-                fast,
-                &app_type_str,
-                &model,
-                &request_model,
-                &outbound_model,
-                reasoning_effort.as_deref(),
-                usage,
-                latency_ms,
-                None,
-                is_streaming,
-                status_code,
-                Some(session_id),
-                gateway_key_id,
-                diagnostics,
-                usage_request_id,
-            )
-            .await;
-        }
-        // Magpie's `onUsage` receives a deliberately small allowlist. No
-        // request/response body, session ID, request ID, headers, credentials
-        // or error text crosses this boundary. The callback runs off the
-        // response path and has its own deadline.
-        for run in magpie_runs {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                run.host.call(
-                    "plugin.gateway.usage",
-                    serde_json::json!({ "row": &safe_usage_row }),
-                ),
-            )
-            .await;
-        }
+        log_usage_internal(
+            &state,
+            &provider_id,
+            rates,
+            fast,
+            &app_type_str,
+            &model,
+            &request_model,
+            &outbound_model,
+            reasoning_effort.as_deref(),
+            usage,
+            latency_ms,
+            None,
+            is_streaming,
+            status_code,
+            Some(session_id),
+            gateway_key_id,
+            diagnostics,
+            usage_request_id,
+        )
+        .await;
     });
 }
 
@@ -2446,109 +1797,6 @@ mod tests {
     use rust_decimal::Decimal;
     use std::str::FromStr;
     use std::sync::Arc;
-
-    #[tokio::test]
-    async fn magpie_search_passthrough_filter_drops_only_cards_and_removes_mixed_fields() {
-        let input = concat!(
-            "data: {\"id\":\"c1\",\"choices\":[],\"magpie_search\":{\"query\":\"q\",\"hits\":[]}}\r\n\r\n",
-            "event: chunk\r\ndata: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"answer\"}}],\"magpie_search\":{\"query\":\"q\",\"hits\":[]}}\r\n\r\n",
-            "data: [DONE]\n\n"
-        );
-        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(input))]);
-        let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
-        let output = String::from_utf8(output.concat()).unwrap();
-        assert!(!output.contains("\"magpie_search\""));
-        assert!(!output.contains("\"choices\":[]"));
-        assert!(output.contains("\"content\":\"answer\""));
-        assert!(output.contains("data: [DONE]\n\n"));
-
-        let no_cards = "event: message\r\ndata: {\"text\":\"unchanged\"}\r\n\r\n";
-        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(no_cards))]);
-        let output: Vec<Bytes> = strip_magpie_search_sse(stream, true)
-            .collect::<Vec<_>>()
-            .await
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(String::from_utf8(output.concat()).unwrap(), no_cards);
-    }
-
-    #[test]
-    fn magpie_search_whole_chat_response_removes_only_the_private_extension() {
-        let original = Bytes::from_static(
-            br#"{"id":"c1","choices":[{"message":{"content":"ok"}}],"magpie_search":{"query":"q","hits":[]}}"#,
-        );
-        let (cleaned, changed) = strip_magpie_search_json_body(original);
-        assert!(changed);
-        let value: Value = serde_json::from_slice(&cleaned).unwrap();
-        assert!(value.get("magpie_search").is_none());
-        assert_eq!(value["choices"][0]["message"]["content"], "ok");
-    }
-
-    #[test]
-    fn magpie_stream_reply_uses_response_completed_object() {
-        let mut reply = MagpieStreamReply::default();
-        reply.observe(
-            b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}",
-        );
-        reply.observe(
-            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"text\":\"hi\"}]}}",
-        );
-        assert_eq!(
-            reply.into_value(),
-            serde_json::json!({"id":"r1","output":[{"text":"hi"}]})
-        );
-    }
-
-    #[test]
-    fn magpie_stream_reply_bounds_generic_event_collection() {
-        let mut reply = MagpieStreamReply::default();
-        for index in 0..=MAX_MAGPIE_STREAM_REPLY_EVENTS {
-            let event = serde_json::json!({"type":"message.delta","index":index});
-            let frame = format!("data: {event}");
-            reply.observe(frame.as_bytes());
-        }
-        let reply = reply.into_value();
-        assert_eq!(reply["type"], "magpie.stream");
-        assert_eq!(
-            reply["events"].as_array().unwrap().len(),
-            MAX_MAGPIE_STREAM_REPLY_EVENTS
-        );
-        assert_eq!(reply["truncated"], true);
-    }
-
-    #[test]
-    fn magpie_middleware_response_results_rewrite_in_order_and_ignore_gateway_hooks() {
-        let mut body = serde_json::json!({"text":"original"});
-        let changed = apply_magpie_middleware_response_results(
-            &mut body,
-            &[
-                serde_json::json!({
-                    "kind":"gateway",
-                    "defined":true,
-                    "value":{"text":"gateway-observation"}
-                }),
-                serde_json::json!({
-                    "kind":"middleware",
-                    "defined":true,
-                    "value":{"text":"first"}
-                }),
-                serde_json::json!({
-                    "kind":"middleware",
-                    "defined":true,
-                    "value":{"text":"second"}
-                }),
-            ],
-        );
-
-        assert!(changed);
-        assert_eq!(body["text"], "second");
-    }
 
     #[tokio::test]
     async fn gateway_usage_collection_stays_enabled_when_diagnostics_are_disabled() {
@@ -3635,7 +2883,7 @@ mod tests {
         log_usage_internal(
             &state,
             "provider",
-            rust_decimal::Decimal::ONE.into(),
+            rust_decimal::Decimal::ONE,
             false,
             "claude",
             "m",
@@ -3837,7 +3085,7 @@ mod tests {
                 log_usage_internal(
                     &state,
                     "relay",
-                    rust_decimal::Decimal::ONE.into(),
+                    rust_decimal::Decimal::ONE,
                     false,
                     "agy",
                     "model",

@@ -17,10 +17,10 @@
     },
     {
       "type": "new",
-      "zh": "Provider/Tools/Hooks/Agent/Page 已适配",
-      "zh-TW": "Provider/Tools/Hooks/Agent/Page 已適配",
-      "en": "Presets update; Magpie Provider, tools, hooks, Agents, Pages and privacy extensions are adapted",
-      "ja": "Provider/Tools/Hooks/Agent/Page に対応"
+      "zh": "预设换上 GLM-5.4、Step 5、Qwen4 Max 等新模型",
+      "zh-TW": "預設換上 GLM-5.4、Step 5、Qwen4 Max 等新模型",
+      "en": "Presets move to GLM-5.4, Step 5, Qwen4 Max and other new models",
+      "ja": "プリセットを GLM-5.4、Step 5、Qwen4 Max などの新モデルに更新"
     },
     {
       "type": "fix",

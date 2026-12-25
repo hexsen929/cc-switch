@@ -60,7 +60,7 @@ fn should_sync_hermes_mcp() -> bool {
 /// - `stdio`: output `command`, `args`, `env` (strip `type` field)
 /// - `sse`/`http`: output `url`, `headers` (strip `type` field)
 /// - Always add `enabled: true`
-pub(crate) fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
+fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
     let obj = spec
         .as_object()
         .ok_or_else(|| AppError::McpValidation("MCP spec must be a JSON object".into()))?;

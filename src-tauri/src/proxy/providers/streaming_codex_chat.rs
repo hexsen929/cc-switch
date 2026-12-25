@@ -75,8 +75,6 @@ struct ChatToResponsesState {
     latest_usage: Option<Value>,
     service_tier: Option<String>,
     finish_reason: Option<String>,
-    search_cards: u32,
-    reported_searches: u32,
     saw_refusal: bool,
     tool_context: CodexToolContext,
     /// 本回合因缺少合法函数名而被丢弃的工具调用数（见 `finalize_tools`）。
@@ -101,8 +99,6 @@ impl Default for ChatToResponsesState {
             latest_usage: None,
             service_tier: None,
             finish_reason: None,
-            search_cards: 0,
-            reported_searches: 0,
             saw_refusal: false,
             tool_context: CodexToolContext::default(),
             dropped_tool_calls: 0,
@@ -204,17 +200,6 @@ impl ChatToResponsesState {
 
         events.extend(self.ensure_response_started());
 
-        if let Some(count) = chunk
-            .pointer("/usage/magpie_searches")
-            .and_then(Value::as_u64)
-        {
-            self.reported_searches = self.reported_searches.max(count.min(100) as u32);
-        }
-
-        if let Some(card) = chunk.get("magpie_search") {
-            events.extend(self.push_magpie_search_card(card));
-        }
-
         if let Some(tier) = chunk
             .get("service_tier")
             .and_then(Value::as_str)
@@ -282,120 +267,6 @@ impl ChatToResponsesState {
             self.finish_reason = Some(finish_reason.to_string());
         }
 
-        events
-    }
-
-    fn push_magpie_search_card(&mut self, card: &Value) -> Vec<Bytes> {
-        if self.tool_context.is_compaction_request() || self.search_cards >= 100 {
-            return Vec::new();
-        }
-        let Some(card) = card.as_object() else {
-            return Vec::new();
-        };
-        let query = card
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(2_000)
-            .collect::<String>();
-        let mut seen = BTreeSet::new();
-        let sources = card
-            .get("hits")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .take(100)
-            .filter_map(|hit| {
-                let url = hit.get("url").and_then(Value::as_str)?.trim();
-                if url.len() > 4_096 {
-                    return None;
-                }
-                let parsed = url::Url::parse(url).ok()?;
-                if !matches!(parsed.scheme(), "http" | "https") || !seen.insert(url.to_owned()) {
-                    return None;
-                }
-                Some(json!({"type":"url", "url":url}))
-            })
-            .collect::<Vec<_>>();
-        if query.is_empty() && sources.is_empty() {
-            return Vec::new();
-        }
-
-        let mut events = self.flush_inline_think_at_boundary();
-        events.extend(self.finalize_reasoning());
-        events.extend(self.finalize_text());
-        events.extend(self.finalize_tools());
-        self.reasoning = ReasoningItemState::default();
-        self.text = TextItemState::default();
-
-        let output_index = self.next_output_index();
-        let item_id = format!(
-            "ws_{}",
-            uuid::Uuid::new_v4()
-                .simple()
-                .to_string()
-                .chars()
-                .take(24)
-                .collect::<String>()
-        );
-        let item = json!({
-            "id": item_id.clone(),
-            "type": "web_search_call",
-            "status": "completed",
-            "action": {
-                "type": "search",
-                "query": query.clone(),
-                "queries": [query],
-                "sources": sources
-            }
-        });
-        events.push(sse::output_item_added(output_index, &item));
-        events.push(sse::sse_event(
-            "response.web_search_call.completed",
-            json!({
-                "type":"response.web_search_call.completed",
-                "output_index":output_index,
-                "item_id":item_id
-            }),
-        ));
-        events.push(sse::output_item_done(output_index, &item));
-        self.output_items.push((output_index, item));
-        self.search_cards = self.search_cards.saturating_add(1).min(100);
-        events
-    }
-
-    fn append_unreported_search_cards(&mut self) -> Vec<Bytes> {
-        let missing = self.reported_searches.saturating_sub(self.search_cards);
-        let mut events = Vec::new();
-        for _ in 0..missing.min(100) {
-            let output_index = self.next_output_index();
-            let item = json!({
-                "id": format!(
-                    "ws_{}",
-                    uuid::Uuid::new_v4()
-                        .simple()
-                        .to_string()
-                        .chars()
-                        .take(24)
-                        .collect::<String>()
-                ),
-                "type": "web_search_call",
-                "status": "completed"
-            });
-            events.push(sse::output_item_added(output_index, &item));
-            events.push(sse::sse_event(
-                "response.web_search_call.completed",
-                json!({
-                    "type":"response.web_search_call.completed",
-                    "output_index":output_index,
-                    "item_id":item["id"]
-                }),
-            ));
-            events.push(sse::output_item_done(output_index, &item));
-            self.output_items.push((output_index, item));
-        }
         events
     }
 
@@ -718,8 +589,6 @@ impl ChatToResponsesState {
         if self.tool_context.is_compaction_request() {
             return self.finish_compaction(events);
         }
-
-        events.extend(self.append_unreported_search_cards());
 
         let (status, incomplete_reason) = chat_response_status(self.finish_reason.as_deref());
 
@@ -1288,60 +1157,6 @@ mod tests {
                 serde_json::from_str(data).ok()
             })
             .collect()
-    }
-
-    #[tokio::test]
-    async fn translates_magpie_search_cards_before_the_answer_and_fills_reported_count() {
-        let output = collect(vec![
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[],\"magpie_search\":{\"query\":\"Rust SSE\",\"hits\":[{\"title\":\"Rust book\",\"url\":\"https://doc.rust-lang.org/book/\"},{\"title\":\"Drop invalid\",\"url\":\"\"}]}}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Here is the answer.\"},\"finish_reason\":null}]}\n\n",
-            "data: {\"id\":\"chatcmpl_search\",\"model\":\"search-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":4,\"magpie_searches\":2}}\n\n",
-            "data: [DONE]\n\n",
-        ])
-        .await;
-        let events = parse_sse_events(&output);
-        let search_done = events
-            .iter()
-            .find(|event| {
-                event["type"] == "response.output_item.done"
-                    && event["item"]["type"] == "web_search_call"
-                    && event["item"]["action"]["query"] == "Rust SSE"
-            })
-            .expect("rich search item");
-        assert_eq!(
-            search_done["item"]["action"]["sources"],
-            json!([{"type":"url","url":"https://doc.rust-lang.org/book/"}])
-        );
-        let first_search_index = search_done["output_index"].as_u64().unwrap();
-        let answer_done = events
-            .iter()
-            .find(|event| {
-                event["type"] == "response.output_item.done" && event["item"]["type"] == "message"
-            })
-            .expect("answer message");
-        assert!(first_search_index < answer_done["output_index"].as_u64().unwrap());
-        let completed = events
-            .iter()
-            .find(|event| event["type"] == "response.completed")
-            .expect("completed response");
-        assert_eq!(
-            completed["response"]["output"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|item| item["type"] == "web_search_call")
-                .count(),
-            2,
-            "usage.magpie_searches fills the count beyond the rich stream card",
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event["type"] == "response.web_search_call.completed")
-                .count(),
-            2
-        );
     }
 
     fn assert_message_phase_matches_output(output: &str, expected: Option<&str>) -> Value {

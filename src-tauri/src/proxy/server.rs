@@ -443,16 +443,6 @@ impl ProxyServer {
                 crate::search_mcp::MCP_PATH,
                 post(crate::search_mcp::handle_mcp).get(crate::search_mcp::handle_get),
             )
-            .route(
-                crate::proxy::plugin_tools_mcp::MCP_PATH,
-                post(crate::proxy::plugin_tools_mcp::handle_mcp)
-                    .get(crate::proxy::plugin_tools_mcp::handle_get),
-            )
-            .route(
-                "/mcp/cc-switch/plugin-tools/:app",
-                post(crate::proxy::plugin_tools_mcp::handle_mcp)
-                    .get(crate::proxy::plugin_tools_mcp::handle_get),
-            )
             .route(crate::mailbox::MCP_PATH, post(crate::mailbox::handle_mcp))
             // Claude API (支持带前缀和不带前缀两种格式)
             .route("/v1/messages", post(handlers::handle_messages))

@@ -964,16 +964,6 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     if cache_creation > 0 {
         usage_json["cache_creation_input_tokens"] = json!(cache_creation);
     }
-    let magpie_searches = usage
-        .get("magpie_searches")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(100);
-    if magpie_searches > 0 {
-        usage_json["server_tool_use"] = json!({
-            "web_search_requests":magpie_searches
-        });
-    }
 
     let result = json!({
         "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
@@ -2149,22 +2139,6 @@ mod tests {
         assert_eq!(result["usage"]["input_tokens"], 20);
         assert_eq!(result["usage"]["output_tokens"], 50);
         assert_eq!(result["usage"]["cache_read_input_tokens"], 80);
-    }
-
-    #[test]
-    fn test_openai_to_anthropic_preserves_magpie_search_count_for_billing() {
-        let input = json!({
-            "id":"chatcmpl-search-count",
-            "model":"search-model",
-            "choices":[{
-                "message":{"role":"assistant","content":"Search result."},
-                "finish_reason":"stop"
-            }],
-            "usage":{"prompt_tokens":12,"completion_tokens":4,"magpie_searches":2}
-        });
-        let result = openai_to_anthropic(input).unwrap();
-        assert_eq!(result["usage"]["server_tool_use"]["web_search_requests"], 2);
-        assert!(result["usage"].get("magpie_searches").is_none());
     }
 
     #[test]

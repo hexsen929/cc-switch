@@ -4,7 +4,6 @@ import { Loader2 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { MagpiePanelSlots } from "@/components/proxy/MagpiePanelSlots";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   PresetStepContext,
@@ -634,9 +633,6 @@ export function AddProviderDialog({
             </div>
           ) : (
             form
-          )}
-          {step === "form" && !waitingForClaudeBase && (
-            <MagpiePanelSlots slot="provider" className="mt-5" />
           )}
         </div>
       </PresetStepContext.Provider>

@@ -11235,7 +11235,7 @@ impl ProviderService {
                 return Ok(());
             };
             if crate::mode::current::is_proxy(&app_type) {
-                return Self::resync_proxy_for_saved_row(state, &app_type, &provider).map(|_| ());
+                return Self::resync_proxy_for_saved_row(state, &app_type, &provider);
             }
             if crate::mode::current::provider_for(
                 &state.db,

@@ -1,12 +1,10 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { APP_IDS } from "@/config/appSpecs";
 import { writeInstalledAppsCache } from "@/hooks/useAppDisplayOrder";
-import type { MagpiePreparedPagePlugin } from "@/lib/api/magpiePackageHtml";
-import { MAGPIE_PAGE_ORDER_STORAGE_KEY } from "@/lib/magpiePageOrder";
 import type { Settings, VisibleApps } from "@/types";
 import { createTestQueryClient } from "../../utils/testQueryClient";
 
@@ -41,7 +39,6 @@ vi.mock("@/hooks/useSidebarStatus", () => ({
 const renderSidebar = (
   settings: Partial<Settings>,
   visibleApps: VisibleApps = DEFAULT_VISIBLE_APPS,
-  magpiePagePlugins: MagpiePreparedPagePlugin[] = [],
 ) => {
   const client = createTestQueryClient();
   client.setQueryDefaults(["settings"], { staleTime: Infinity });
@@ -57,7 +54,6 @@ const renderSidebar = (
         onSelectPage={vi.fn()}
         onSelectSettingsSection={vi.fn()}
         onExitSettings={vi.fn()}
-        magpiePagePlugins={magpiePagePlugins}
       />
     </QueryClientProvider>,
   );
@@ -70,7 +66,6 @@ describe("Sidebar app ordering", () => {
 
   afterEach(() => {
     localStorage.removeItem("cc-switch-sidebar-collapsed");
-    localStorage.removeItem(MAGPIE_PAGE_ORDER_STORAGE_KEY);
   });
 
   it("matches AppsPage order: installed visible apps first in appOrder, then uninstalled visible apps", () => {
@@ -149,52 +144,5 @@ describe("Sidebar app ordering", () => {
       "claude",
       ...baseOrder.filter((id) => id !== "claude"),
     ]);
-  });
-
-  it("moves standalone Magpie Pages and persists their local order", () => {
-    const pagePlugin = (pluginId: string, title: string) =>
-      ({
-        pluginId,
-        contentSha256: pluginId,
-        extensions: {
-          hasHostEntry: false,
-          page: {
-            title,
-            titles: {},
-            file: { relative: "page/index.html" },
-            keepAlive: false,
-          },
-          panels: [],
-          actions: [],
-          permissions: [],
-        },
-      }) satisfies MagpiePreparedPagePlugin;
-    renderSidebar({}, DEFAULT_VISIBLE_APPS, [
-      pagePlugin("first", "First page"),
-      pagePlugin("second", "Second page"),
-    ]);
-
-    const getPageButtons = () =>
-      screen
-        .getAllByRole("button")
-        .filter((button) =>
-          ["First page", "Second page"].includes(button.textContent ?? ""),
-        );
-    expect(getPageButtons().map((button) => button.textContent)).toEqual([
-      "First page",
-      "Second page",
-    ]);
-    fireEvent.click(
-      screen.getAllByRole("button", {
-        name: "providerPlugins.magpiePageMoveDown",
-      })[0],
-    );
-    expect(getPageButtons().map((button) => button.textContent)).toEqual([
-      "Second page",
-      "First page",
-    ]);
-    expect(
-      JSON.parse(localStorage.getItem(MAGPIE_PAGE_ORDER_STORAGE_KEY) ?? "[]"),
-    ).toEqual(["second", "first"]);
   });
 });

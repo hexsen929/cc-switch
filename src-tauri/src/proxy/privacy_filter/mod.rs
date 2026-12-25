@@ -186,40 +186,7 @@ impl Filter {
         text: &'t str,
         placeholders: &Placeholders,
     ) -> (std::borrow::Cow<'t, str>, usize) {
-        self.redact_cow_with_plugin_spans(text, placeholders, &[])
-    }
-
-    fn redact_cow_with_plugin_spans<'t>(
-        &self,
-        text: &'t str,
-        placeholders: &Placeholders,
-        plugin_spans: &[super::magpie_privacy_manager::PluginPrivacySpan],
-    ) -> (std::borrow::Cow<'t, str>, usize) {
-        let mut replacements: Vec<(usize, usize, String, bool)> = self
-            .detect(text)
-            .into_iter()
-            .map(|span| {
-                (
-                    span.start,
-                    span.end,
-                    placeholders.label(span.kind).to_owned(),
-                    false,
-                )
-            })
-            .collect();
-        replacements.extend(
-            plugin_spans
-                .iter()
-                .filter(|span| {
-                    span.start < span.end
-                        && span.end <= text.len()
-                        && text.is_char_boundary(span.start)
-                        && text.is_char_boundary(span.end)
-                        && !span.placeholder.is_empty()
-                })
-                .map(|span| (span.start, span.end, span.placeholder.clone(), true)),
-        );
-        replacements.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
+        let merged = self.detect(text);
 
         // merged 已按起点升序且互不重叠，单遍重建。替换结果和原文一样的命中（例如第二遍过滤时
         // 「密码是 [密钥]」里的 [密钥] 又被上下文规则按密钥命中）不改写、不计数。只比较这一处
@@ -227,14 +194,14 @@ impl Filter {
         let mut out: Option<String> = None;
         let mut prev = 0;
         let mut count = 0;
-        for (start, end, replacement, _) in &replacements {
-            if *start < prev || replacement == &text[*start..*end] {
+        for s in &merged {
+            if placeholders.label(s.kind) == &text[s.start..s.end] {
                 continue;
             }
             let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
-            out.push_str(&text[prev..*start]);
-            out.push_str(replacement);
-            prev = *end;
+            out.push_str(&text[prev..s.start]);
+            out.push_str(placeholders.label(s.kind));
+            prev = s.end;
             count += 1;
         }
         match out {
@@ -311,47 +278,13 @@ impl ReversibleMask {
     /// Repeated appearances of the same original value reuse its token.
     /// Capacity is checked before mutating the mapping so callers can fail
     /// closed without sending an unmasked body upstream.
-    #[allow(dead_code)] // Convenience API retained for built-in-only callers.
     pub fn redact_text(
         &self,
         text: &str,
         placeholders: &Placeholders,
     ) -> Result<(String, usize), ReversibleMaskError> {
-        self.redact_text_with_plugin_spans(text, placeholders, &[])
-    }
-
-    pub fn redact_text_with_plugin_spans(
-        &self,
-        text: &str,
-        placeholders: &Placeholders,
-        plugin_spans: &[super::magpie_privacy_manager::PluginPrivacySpan],
-    ) -> Result<(String, usize), ReversibleMaskError> {
         self.touch()?;
-        let mut spans: Vec<(usize, usize, String, bool)> = global()
-            .detect(text)
-            .into_iter()
-            .map(|span| {
-                (
-                    span.start,
-                    span.end,
-                    placeholders.label(span.kind).to_owned(),
-                    false,
-                )
-            })
-            .collect();
-        spans.extend(
-            plugin_spans
-                .iter()
-                .filter(|span| {
-                    span.start < span.end
-                        && span.end <= text.len()
-                        && text.is_char_boundary(span.start)
-                        && text.is_char_boundary(span.end)
-                        && !span.placeholder.is_empty()
-                })
-                .map(|span| (span.start, span.end, span.placeholder.clone(), true)),
-        );
-        spans.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
+        let spans = global().detect(text);
         if spans.is_empty() {
             return Ok((text.to_owned(), 0));
         }
@@ -379,16 +312,11 @@ impl ReversibleMask {
         let mut pending = HashMap::<String, String>::new();
         let mut replacements = Vec::new();
         let mut added_bytes = 0usize;
-        let mut previous_end = 0usize;
-        for (start, end, placeholder, plugin_span) in spans {
-            if start < previous_end {
-                continue;
-            }
-            previous_end = end;
-            let original = &text[start..end];
+        for span in spans {
+            let original = &text[span.start..span.end];
             // Existing one-way placeholders are already masked and must stay
             // idempotent across the forwarder's several filtering passes.
-            if placeholder == original {
+            if placeholders.label(span.kind) == original {
                 continue;
             }
             // Our own opaque token may look like a high-entropy secret to a
@@ -406,16 +334,12 @@ impl ReversibleMask {
                 .or_else(|| pending.get(original))
                 .cloned()
                 .unwrap_or_else(|| {
-                    let token = if plugin_span {
-                        placeholder.clone()
-                    } else {
-                        format!("[CCSWITCH_SECRET_{}]", uuid::Uuid::new_v4().simple())
-                    };
+                    let token = format!("[CCSWITCH_SECRET_{}]", uuid::Uuid::new_v4().simple());
                     added_bytes = added_bytes.saturating_add(original.len() + token.len());
                     pending.insert(original.to_owned(), token.clone());
                     token
                 });
-            replacements.push((start, end, token));
+            replacements.push((span.start, span.end, token));
         }
 
         if map.entries.len().saturating_add(pending.len()) > REVERSIBLE_ENTRY_LIMIT
@@ -469,7 +393,6 @@ impl ReversibleMask {
         Ok(output)
     }
 
-    #[allow(dead_code)] // Convenience API retained for built-in-only callers.
     pub fn redact_request_body(
         &self,
         body: &mut Value,
@@ -481,34 +404,6 @@ impl ReversibleMask {
             placeholders,
             tool_results,
             reversible: Some(self),
-            plugin_spans: &HashMap::new(),
-            failure: Mutex::new(None),
-        };
-        let count = redact_body(&redactor, body);
-        if let Some(error) = redactor
-            .failure
-            .lock()
-            .map_err(|_| ReversibleMaskError::Unavailable)?
-            .take()
-        {
-            return Err(error);
-        }
-        Ok(count)
-    }
-
-    pub fn redact_request_body_with_plugin_spans(
-        &self,
-        body: &mut Value,
-        placeholders: &Placeholders,
-        tool_results: bool,
-        plugin_spans: &HashMap<String, Vec<super::magpie_privacy_manager::PluginPrivacySpan>>,
-    ) -> Result<usize, ReversibleMaskError> {
-        let redactor = Redactor {
-            filter: global(),
-            placeholders,
-            tool_results,
-            reversible: Some(self),
-            plugin_spans,
             failure: Mutex::new(None),
         };
         let count = redact_body(&redactor, body);
@@ -570,17 +465,11 @@ pub struct ReversibleRestorer {
     max_token_len: usize,
 }
 
-impl Drop for ReversibleRestorer {
-    fn drop(&mut self) {
-        for (token, original) in &mut self.replacements {
-            token.zeroize();
-            original.zeroize();
-        }
-        self.pending.zeroize();
-    }
-}
-
 impl ReversibleRestorer {
+    pub fn is_empty(&self) -> bool {
+        self.replacements.is_empty()
+    }
+
     pub fn push(&mut self, chunk: &[u8], final_chunk: bool) -> Bytes {
         if self.replacements.is_empty() {
             return Bytes::copy_from_slice(chunk);
@@ -753,7 +642,6 @@ struct Redactor<'a> {
     /// 是否同时脱敏工具结果
     tool_results: bool,
     reversible: Option<&'a ReversibleMask>,
-    plugin_spans: &'a HashMap<String, Vec<super::magpie_privacy_manager::PluginPrivacySpan>>,
     failure: Mutex<Option<ReversibleMaskError>>,
 }
 
@@ -768,189 +656,14 @@ pub fn redact_request_body(
     placeholders: &Placeholders,
     tool_results: bool,
 ) -> usize {
-    redact_request_body_with_plugin_spans(body, placeholders, tool_results, &HashMap::new())
-}
-
-pub fn redact_request_body_with_plugin_spans(
-    body: &mut Value,
-    placeholders: &Placeholders,
-    tool_results: bool,
-    plugin_spans: &HashMap<String, Vec<super::magpie_privacy_manager::PluginPrivacySpan>>,
-) -> usize {
     let r = Redactor {
         filter: global(),
         placeholders,
         tool_results,
         reversible: None,
-        plugin_spans,
         failure: Mutex::new(None),
     };
     redact_body(&r, body)
-}
-
-/// Collect exactly the plain-text leaves the built-in request redactor can
-/// inspect. Plugin helpers receive these values only, so they never inspect
-/// model metadata, tool schemas, signatures or image payloads.
-pub fn collect_request_texts(body: &Value, tool_results: bool) -> Vec<String> {
-    fn collect_content(value: &Value, tool_results: bool, output: &mut Vec<String>) {
-        match value {
-            Value::String(text) => output.push(text.clone()),
-            Value::Array(blocks) => {
-                for block in blocks {
-                    let Some(kind) = block.get("type").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    match kind {
-                        "text" | "input_text" | "output_text" => {
-                            if let Some(text) = block.get("text").and_then(Value::as_str) {
-                                output.push(text.to_owned());
-                            }
-                        }
-                        "tool_result" if tool_results => {
-                            if let Some(content) = block.get("content") {
-                                collect_content(content, tool_results, output);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    fn collect_json_strings(value: &Value, output: &mut Vec<String>) {
-        match value {
-            Value::String(text) => output.push(text.clone()),
-            Value::Array(values) => values
-                .iter()
-                .for_each(|value| collect_json_strings(value, output)),
-            Value::Object(values) => values
-                .values()
-                .for_each(|value| collect_json_strings(value, output)),
-            _ => {}
-        }
-    }
-
-    let mut output = Vec::new();
-    let Some(object) = body.as_object() else {
-        return output;
-    };
-    for key in ["generateContentRequest", "generate_content_request"] {
-        if let Some(inner) = object.get(key) {
-            output.extend(collect_request_texts(inner, tool_results));
-        }
-    }
-    if let Some(system) = object.get("system") {
-        collect_content(system, tool_results, &mut output);
-    }
-    if let Some(messages) = object.get("messages").and_then(Value::as_array) {
-        for message in messages {
-            if is_model_message(message)
-                || (!tool_results
-                    && matches!(
-                        message.get("role").and_then(Value::as_str),
-                        Some("tool" | "function")
-                    ))
-            {
-                continue;
-            }
-            if let Some(content) = message.get("content") {
-                collect_content(content, tool_results, &mut output);
-            }
-        }
-    }
-    if let Some(instructions) = object.get("instructions").and_then(Value::as_str) {
-        output.push(instructions.to_owned());
-    }
-    if let Some(input) = object.get("input") {
-        match input {
-            Value::String(text) => output.push(text.clone()),
-            Value::Array(items) => {
-                for item in items {
-                    if is_model_message(item) {
-                        continue;
-                    }
-                    match item.get("type").and_then(Value::as_str) {
-                        None | Some("message") => {
-                            if let Some(content) = item.get("content") {
-                                collect_content(content, tool_results, &mut output);
-                            }
-                        }
-                        Some(
-                            "function_call_output"
-                            | "custom_tool_call_output"
-                            | "tool_search_output",
-                        ) if tool_results => {
-                            if let Some(text) = item.get("output") {
-                                collect_content(text, tool_results, &mut output);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(contents) = object.get("contents").and_then(Value::as_array) {
-        for content in contents {
-            if is_model_message(content) {
-                continue;
-            }
-            if let Some(parts) = content.get("parts").and_then(Value::as_array) {
-                for part in parts {
-                    if part.get("thought").and_then(Value::as_bool) == Some(true)
-                        || part.get("thoughtSignature").is_some()
-                        || part.get("thought_signature").is_some()
-                    {
-                        continue;
-                    }
-                    if let Some(text) = part.get("text").and_then(Value::as_str) {
-                        output.push(text.to_owned());
-                    }
-                    if tool_results {
-                        for key in ["functionResponse", "function_response"] {
-                            if let Some(response) =
-                                part.get(key).and_then(|value| value.get("response"))
-                            {
-                                collect_json_strings(response, &mut output);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for key in ["systemInstruction", "system_instruction"] {
-        if let Some(instruction) = object.get(key) {
-            if let Some(parts) = instruction.get("parts").and_then(Value::as_array) {
-                for part in parts {
-                    if part.get("thought").and_then(Value::as_bool) == Some(true)
-                        || part.get("thoughtSignature").is_some()
-                        || part.get("thought_signature").is_some()
-                    {
-                        continue;
-                    }
-                    if let Some(text) = part.get("text").and_then(Value::as_str) {
-                        output.push(text.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(prompt) = object.get("prompt").and_then(Value::as_str) {
-        output.push(prompt.to_owned());
-    }
-    if let Some(commands) = object.get("commands").and_then(Value::as_object) {
-        for calls in commands.values().filter_map(Value::as_array) {
-            for call in calls {
-                if let Some(query) = call.get("q").and_then(Value::as_str) {
-                    output.push(query.to_owned());
-                }
-            }
-        }
-    }
-    output
 }
 
 fn redact_body(r: &Redactor, body: &mut Value) -> usize {
@@ -1017,25 +730,8 @@ fn redact_string(r: &Redactor, v: &mut Value) -> usize {
     let Value::String(s) = v else {
         return 0;
     };
-    let plugin_spans = r.plugin_spans.get(s).map(Vec::as_slice).unwrap_or_default();
-    if plugin_spans.iter().any(|span| {
-        span.start >= span.end
-            || span.end > s.len()
-            || !s.is_char_boundary(span.start)
-            || !s.is_char_boundary(span.end)
-    }) {
-        if let Ok(mut failure) = r.failure.lock() {
-            failure.get_or_insert(ReversibleMaskError::Unavailable);
-        }
-        return 0;
-    }
     if let Some(reversible) = r.reversible {
-        let result = if plugin_spans.is_empty() {
-            reversible.redact_text(s, r.placeholders)
-        } else {
-            reversible.redact_text_with_plugin_spans(s, r.placeholders, plugin_spans)
-        };
-        match result {
+        match reversible.redact_text(s, r.placeholders) {
             Ok((redacted, count)) => {
                 *s = redacted;
                 count
@@ -1048,9 +744,7 @@ fn redact_string(r: &Redactor, v: &mut Value) -> usize {
             }
         }
     } else {
-        let (redacted, count) =
-            r.filter
-                .redact_cow_with_plugin_spans(s, r.placeholders, plugin_spans);
+        let (redacted, count) = r.filter.redact_cow(s, r.placeholders);
         if let std::borrow::Cow::Owned(redacted) = redacted {
             *s = redacted;
         }
@@ -1208,7 +902,5 @@ fn redact_json_strings(r: &Redactor, v: &mut Value) -> usize {
     }
 }
 
-#[cfg(test)]
-mod magpie_plugin_span_tests;
 #[cfg(test)]
 mod tests;

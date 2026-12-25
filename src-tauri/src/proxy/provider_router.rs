@@ -193,31 +193,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn apply_magpie_order(providers: &mut [Provider], order: &[serde_json::Value]) -> bool {
-    if order.len() != providers.len() {
-        return false;
-    }
-    let mut indices = Vec::with_capacity(order.len());
-    let mut seen = std::collections::BTreeSet::new();
-    for value in order {
-        let Some(index) = value.as_u64().and_then(|index| usize::try_from(index).ok()) else {
-            return false;
-        };
-        if index >= providers.len() || !seen.insert(index) {
-            return false;
-        }
-        indices.push(index);
-    }
-    if seen.len() != providers.len() {
-        return false;
-    }
-    let old = providers.to_vec();
-    for (slot, index) in indices.into_iter().enumerate() {
-        providers[slot] = old[index].clone();
-    }
-    true
-}
-
 /// 读取单个候选 Provider 的额度视图（只读，复用托盘用量来源分类，不做任何失效/网络）。
 ///
 /// 复用 [`crate::tray::tray_usage_source`] 按账号、客户端订阅或脚本分类，
@@ -349,114 +324,6 @@ impl ProviderRouter {
             account_cooldowns: Mutex::new(HashMap::new()),
             app_handle,
         }
-    }
-
-    /// Apply one installed Magpie middleware strategy to the filtered route
-    /// candidates. Plugin output is accepted only as a complete permutation.
-    /// Any launch, timeout or validation failure leaves the existing order in
-    /// place, so third-party strategy errors never block routing.
-    async fn apply_magpie_strategy(
-        &self,
-        app_type: &AppType,
-        selector: &str,
-        providers: &mut [Provider],
-    ) -> bool {
-        let Some(selector) = selector.strip_prefix("plugin:") else {
-            return false;
-        };
-        let Some((plugin_id, strategy_name)) = selector.split_once('/') else {
-            return false;
-        };
-        if plugin_id.is_empty()
-            || strategy_name.is_empty()
-            || strategy_name.contains('/')
-            || providers.len() < 2
-        {
-            return false;
-        }
-        let Ok(registry) = self.db.get_provider_plugin_registry() else {
-            return false;
-        };
-        let Some(plugin) = registry.plugins.get(plugin_id).filter(|plugin| {
-            plugin.enabled
-                && plugin.granted_permissions.process_execution
-                && plugin.granted_permissions.gateway_hooks
-                && plugin
-                    .bundle
-                    .manifest
-                    .capabilities
-                    .contains(&super::provider_plugins::ProviderPluginCapability::GatewayHooks)
-                && plugin
-                    .bundle
-                    .manifest
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|runtime| runtime.package.is_some())
-        }) else {
-            return false;
-        };
-        let Ok(host) = super::provider_plugin_rpc::ProviderPluginRuntimeManager::global()
-            .host_for(plugin_id, plugin)
-            .await
-        else {
-            return false;
-        };
-        let now = now_ms();
-        let views = self.collect_quota_views(app_type.as_str(), providers);
-        let seats = providers
-            .iter()
-            .map(|provider| {
-                let view = views.get(&provider.id);
-                let used = view
-                    .map(|view| ((1.0 - view.remaining_fraction) * 100.0).clamp(0.0, 100.0));
-                let soon = view
-                    .and_then(|view| view.ms_until_reset)
-                    .map(|reset| vec![now.saturating_add(reset).max(0)])
-                    .unwrap_or_default();
-                serde_json::json!({
-                    "key": provider.id,
-                    "account": provider.category.as_deref() == Some("official")
-                        || provider
-                            .meta
-                            .as_ref()
-                            .is_some_and(|meta| meta.auth_binding.is_some()),
-                    "known": view.is_some(),
-                    "learns": false,
-                    "used": used.unwrap_or(0.0),
-                    "weekLow": false,
-                    "soon": soon,
-                    "unreached": 0,
-                    "lapse": 0,
-                    "lapsing": 0.0,
-                    "pace": view.map(|view| {
-                        let hours = view.ms_until_reset.unwrap_or(0).max(0) as f64 / 3_600_000.0;
-                        if hours > 0.0 { view.remaining_fraction / hours } else { 0.0 }
-                    }).unwrap_or(0.0),
-                    "weight": 1,
-                    "resting": false,
-                    "spent": view.is_some_and(|view| view.remaining_fraction <= QUOTA_EXHAUSTED_EPS),
-                    "tokens": 0.0,
-                })
-            })
-            .collect::<Vec<_>>();
-        let params = serde_json::json!({
-            "name": format!("{plugin_id}/{strategy_name}"),
-            "pool": app_type.as_str(),
-            "seats": seats,
-        });
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            host.call("plugin.gateway.strategy.order", params),
-        )
-        .await;
-        let Ok(Ok(result)) = result else {
-            log::warn!("[{app_type}] Magpie routing strategy {plugin_id}/{strategy_name} failed or timed out; preserving current order");
-            return false;
-        };
-        let Some(order) = result.get("order").and_then(serde_json::Value::as_array) else {
-            return false;
-        };
-        apply_magpie_order(providers, order)
     }
 
     /// 对候选 Provider 列表应用路由策略（就地重排）。
@@ -851,41 +718,20 @@ impl ProviderRouter {
                 note(&result[0], "sticky");
                 log::debug!("[{app_type}] 会话粘性命中，主路由固定为 {}", result[0].id);
             } else {
-                let raw_strategy = self
+                let strategy = self
                     .db
                     .get_provider_routing_strategy(app_type.as_str())
-                    .unwrap_or_else(|_| "order".to_owned());
-                if raw_strategy.starts_with("plugin:") {
-                    if self
-                        .apply_magpie_strategy(app_type, &raw_strategy, &mut result)
-                        .await
-                    {
-                        note(&result[0], "pluginStrategy");
-                        log::debug!(
-                            "[{app_type}] Magpie middleware strategy applied to {} candidates",
-                            result.len()
-                        );
-                    } else {
-                        let reason = self.apply_routing_strategy(
-                            app_type.as_str(),
-                            RoutingStrategy::Order,
-                            &mut result,
-                        );
-                        note(&result[0], reason);
-                    }
-                } else {
-                    let strategy = RoutingStrategy::from_str_or_default(&raw_strategy);
-                    if strategy != RoutingStrategy::Order {
-                        log::debug!(
-                            "[{app_type}] 路由策略 {} 作用于 {} 个候选",
-                            strategy.as_str(),
-                            result.len()
-                        );
-                    }
-                    let reason =
-                        self.apply_routing_strategy(app_type.as_str(), strategy, &mut result);
-                    note(&result[0], reason);
+                    .map(|raw| RoutingStrategy::from_str_or_default(&raw))
+                    .unwrap_or_default();
+                if strategy != RoutingStrategy::Order {
+                    log::debug!(
+                        "[{app_type}] 路由策略 {} 作用于 {} 个候选",
+                        strategy.as_str(),
+                        result.len()
+                    );
                 }
+                let reason = self.apply_routing_strategy(app_type.as_str(), strategy, &mut result);
+                note(&result[0], reason);
             }
         }
 
@@ -1048,61 +894,6 @@ impl ProviderRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn magpie_strategy_requires_a_full_unique_permutation_and_reorders() {
-        let mut providers = vec![
-            Provider::with_id("a".into(), "A".into(), serde_json::json!({}), None),
-            Provider::with_id("b".into(), "B".into(), serde_json::json!({}), None),
-            Provider::with_id("c".into(), "C".into(), serde_json::json!({}), None),
-        ];
-        assert!(apply_magpie_order(
-            &mut providers,
-            &[
-                serde_json::json!(2),
-                serde_json::json!(0),
-                serde_json::json!(1)
-            ],
-        ));
-        assert_eq!(
-            providers
-                .iter()
-                .map(|provider| provider.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["c", "a", "b"]
-        );
-        let original = providers
-            .iter()
-            .map(|provider| provider.id.clone())
-            .collect::<Vec<_>>();
-        for invalid in [
-            vec![
-                serde_json::json!(0),
-                serde_json::json!(0),
-                serde_json::json!(2),
-            ],
-            vec![serde_json::json!(0), serde_json::json!(1)],
-            vec![
-                serde_json::json!(0),
-                serde_json::json!(1),
-                serde_json::json!(3),
-            ],
-            vec![
-                serde_json::json!(0),
-                serde_json::json!(1),
-                serde_json::json!("2"),
-            ],
-        ] {
-            assert!(!apply_magpie_order(&mut providers, &invalid));
-            assert_eq!(
-                providers
-                    .iter()
-                    .map(|provider| provider.id.clone())
-                    .collect::<Vec<_>>(),
-                original
-            );
-        }
-    }
 
     #[test]
     fn retry_after_accepts_seconds_and_http_dates_with_a_one_hour_cap() {

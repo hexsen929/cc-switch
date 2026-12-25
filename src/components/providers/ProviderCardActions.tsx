@@ -1,5 +1,4 @@
 import type * as React from "react";
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -19,7 +18,6 @@ import {
   PowerOff,
   Route,
   SquareTerminal,
-  Puzzle,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,19 +36,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { toast } from "@/lib/toast";
-import {
-  magpiePackageHtmlApi,
-  type MagpieProviderActions,
-} from "@/lib/api/magpiePackageHtml";
-import { MagpiePackageViewer } from "@/components/proxy/MagpiePackageViewer";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import type {
   CardButton,
   CardMenuItem,
@@ -80,10 +65,7 @@ const BUTTON_ICON: Record<string, LucideIcon> = {
 };
 
 interface ProviderCardActionsProps {
-  providerId?: string;
   providerName: string;
-  magpiePluginId?: string;
-  magpiePageEnabled?: boolean;
   presentation: CardPresentation;
   onEdit: () => void;
   onDelete: () => void;
@@ -105,10 +87,7 @@ interface ProviderCardActionsProps {
  * 按钮一律纯图标 + HoverTip；有禁用原因时改由 DisabledReason 的说明卡报原因。
  */
 export function ProviderCardActions({
-  providerId,
   providerName,
-  magpiePluginId,
-  magpiePageEnabled = false,
   presentation,
   onEdit,
   onDelete,
@@ -120,42 +99,8 @@ export function ProviderCardActions({
   openTerminalIsolated,
   openTerminalDisabledReason,
 }: ProviderCardActionsProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { status, buttons, move, menuItems = [] } = presentation;
-  const [magpieActions, setMagpieActions] =
-    useState<MagpieProviderActions | null>(null);
-  const [activeMagpieAction, setActiveMagpieAction] = useState<
-    MagpieProviderActions["actions"][number] | null
-  >(null);
-  useEffect(() => {
-    let active = true;
-    setMagpieActions(null);
-    if (!magpiePluginId || !magpiePageEnabled)
-      return () => {
-        active = false;
-      };
-    void magpiePackageHtmlApi
-      .providerActions(magpiePluginId)
-      .then((result) => {
-        if (active) setMagpieActions(result);
-      })
-      .catch(() => {
-        if (active) setMagpieActions(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [magpiePluginId, magpiePageEnabled]);
-  const titleForAction = (action: MagpieProviderActions["actions"][number]) => {
-    const language = i18n.resolvedLanguage ?? i18n.language;
-    const baseLanguage = language.split("-")[0];
-    return (
-      action.titles[language] ??
-      action.titles[baseLanguage] ??
-      action.title ??
-      action.id
-    );
-  };
 
   return (
     <div className="flex shrink-0 items-center gap-2">
@@ -265,22 +210,7 @@ export function ProviderCardActions({
           {menuItems.map((item) => (
             <ModeMenuItem key={item.key} item={item} />
           ))}
-          {menuItems.length > 0 && magpieActions?.actions.length ? (
-            <DropdownMenuSeparator />
-          ) : null}
-          {magpieActions?.actions.map((action) => (
-            <DropdownMenuItem
-              key={`magpie:${magpieActions.pluginId}:${action.id}`}
-              disabled={!magpieActions.extensions.page || !providerId}
-              onSelect={() => setActiveMagpieAction(action)}
-            >
-              <Puzzle className="mr-2 h-3.5 w-3.5" />
-              {titleForAction(action)}
-            </DropdownMenuItem>
-          ))}
-          {(menuItems.length > 0 || magpieActions?.actions.length) && (
-            <DropdownMenuSeparator />
-          )}
+          {menuItems.length > 0 && <DropdownMenuSeparator />}
           {onDuplicate && (
             <DropdownMenuItem onSelect={onDuplicate}>
               {t("provider.duplicate")}
@@ -314,43 +244,6 @@ export function ProviderCardActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {magpiePluginId && magpieActions && activeMagpieAction && (
-        <Dialog
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setActiveMagpieAction(null);
-          }}
-        >
-          <DialogContent className="max-w-5xl p-0" zIndex="top">
-            <DialogHeader>
-              <DialogTitle>{titleForAction(activeMagpieAction)}</DialogTitle>
-              <DialogDescription>
-                {t("providerPlugins.magpieActionContext", {
-                  defaultValue:
-                    "此插件动作只会收到所选 Provider 的 ID 和名称。",
-                })}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="min-h-0 px-5 pb-5">
-              <MagpiePackageViewer
-                pluginId={magpiePluginId}
-                extensions={magpieActions.extensions}
-                action={{
-                  id: activeMagpieAction.id,
-                  provider: { id: providerId ?? "", name: providerName },
-                }}
-                onActionResult={(success) => {
-                  if (success) {
-                    toast.success(t("providerPlugins.magpieActionComplete"));
-                  } else {
-                    toast.error(t("providerPlugins.magpieActionFailed"));
-                  }
-                }}
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
     </div>
   );
 }

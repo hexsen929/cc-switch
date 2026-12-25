@@ -62,9 +62,6 @@ export function AutoFailoverConfigPanel({
   // Provider 级路由策略（Fork 扩展）独立存储于 forkdb，与上面的代理配置分开读写
   const [routingStrategy, setRoutingStrategy] =
     useState<ProviderRoutingStrategy>("order");
-  const [magpieStrategies, setMagpieStrategies] = useState<
-    Awaited<ReturnType<typeof proxyApi.listMagpieRoutingStrategies>>
-  >([]);
   const [routingSaving, setRoutingSaving] = useState(false);
 
   useEffect(() => {
@@ -81,21 +78,6 @@ export function AutoFailoverConfigPanel({
       active = false;
     };
   }, [appType]);
-
-  useEffect(() => {
-    let active = true;
-    proxyApi
-      .listMagpieRoutingStrategies()
-      .then((strategies) => {
-        if (active) setMagpieStrategies(strategies);
-      })
-      .catch(() => {
-        if (active) setMagpieStrategies([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleStrategyChange = async (next: ProviderRoutingStrategy) => {
     if (next === routingStrategy || routingSaving) return;
@@ -398,39 +380,21 @@ export function AutoFailoverConfigPanel({
             )}
           </p>
           <div className="flex flex-wrap gap-2">
-            {[
-              ...PROVIDER_ROUTING_STRATEGIES.map((strategy) => ({
-                selector: strategy,
-                label: t(`proxy.routingStrategy.option.${strategy}`, strategy),
-              })),
-              ...magpieStrategies.map((strategy) => ({
-                selector: strategy.selector,
-                label: `${strategy.pluginId} · ${strategy.name}`,
-              })),
-            ].map(({ selector, label }) => (
+            {PROVIDER_ROUTING_STRATEGIES.map((strategy) => (
               <Button
-                key={selector}
-                variant={routingStrategy === selector ? "solid" : "neutral"}
+                key={strategy}
+                variant={routingStrategy === strategy ? "solid" : "neutral"}
                 size="regular"
-                onClick={() => handleStrategyChange(selector)}
+                onClick={() => handleStrategyChange(strategy)}
                 disabled={isDisabled || routingSaving}
               >
-                {label}
+                {t(`proxy.routingStrategy.option.${strategy}`, strategy)}
               </Button>
             ))}
           </div>
-          {routingStrategy.startsWith("plugin:") ? (
-            <p className="text-xs text-fg-2">
-              {t(
-                "proxy.routingStrategy.magpiePluginHint",
-                "This installed Magpie middleware chooses the provider order for this request. If it fails or returns an invalid order, the saved provider queue is used.",
-              )}
-            </p>
-          ) : (
-            <p className="text-xs text-fg-2">
-              {t(`proxy.routingStrategy.desc.${routingStrategy}`, "")}
-            </p>
-          )}
+          <p className="text-xs text-fg-2">
+            {t(`proxy.routingStrategy.desc.${routingStrategy}`, "")}
+          </p>
 
           {/* 会话粘性开关（Fork 扩展） */}
           <div className="mt-1 flex items-start justify-between gap-3 border-t border-white/10 pt-3">
