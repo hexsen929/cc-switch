@@ -1245,7 +1245,7 @@ async fn handle_claude_virtual_tool_stream(
                     &state,
                     &provider_id,
                     rates,
-                    false,
+                    super::usage::codex_pricing::SpeedTier::Standard,
                     "claude",
                     &model,
                     &request_model,

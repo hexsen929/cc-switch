@@ -229,6 +229,11 @@ fn quota_view_for_provider(
                 quota_view_from_subscription(quota, now_ms)
             })
             .flatten(),
+        crate::tray::TrayUsageSource::KimiAccount(account_id) => usage_cache
+            .with_kimi_account(&account_id, |quota| {
+                quota_view_from_subscription(quota, now_ms)
+            })
+            .flatten(),
         crate::tray::TrayUsageSource::Subscription => usage_cache
             .with_subscription(app, |quota| quota_view_from_subscription(quota, now_ms))
             .flatten(),

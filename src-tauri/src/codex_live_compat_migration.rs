@@ -121,7 +121,11 @@ mod tests {
                     &|target| {
                         // Model the real commit rules without opening a DB or
                         // resolving settings.json from a user's home directory.
-                        assert!(target.is_empty());
+                        assert!(target.pointer.is_none());
+                        assert!(target.state.is_none());
+                        assert!(target.written.is_none());
+                        assert!(target.stack.is_none());
+                        assert!(target.extra.is_empty());
                         if let Some(pointer) = &target.pointer {
                             *self.pointer.borrow_mut() = pointer.clone();
                         }

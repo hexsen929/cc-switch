@@ -505,6 +505,7 @@ fn project_config_for_test(target: &str, current: &str) -> String {
         nested: projection.nested,
         exclusive: projection.exclusive,
         outgoing: Vec::new(),
+        keep: Vec::new(),
         route,
         catalog: false,
         retired: Vec::new(),

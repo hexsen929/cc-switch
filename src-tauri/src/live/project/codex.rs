@@ -1407,6 +1407,7 @@ mod tests {
             nested: Vec::new(),
             exclusive: Vec::new(),
             outgoing: Vec::new(),
+            keep: Vec::new(),
             route: RouteWrite::Default,
             catalog: false,
             retired: Vec::new(),

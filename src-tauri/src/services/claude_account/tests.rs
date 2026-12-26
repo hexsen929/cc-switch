@@ -209,7 +209,7 @@ fn finishing_fixture(
 ) -> (String, u64, identity::Identity) {
     let (generation, _) = manager.begin_login_generation();
     let local_id = layout::new_local_id();
-    let dir = layout::config_dir(manager.data_dir(), &local_id);
+    let dir = layout::config_dir(manager.data_dir.as_path(), &local_id);
     create_private_dir(&dir).unwrap();
     // The fixture never needs the platform keychain or a real Claude process.
     std::fs::write(dir.join(".credentials.json"), "{}").unwrap();
