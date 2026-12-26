@@ -23,7 +23,7 @@ use std::{
     borrow::Cow,
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, OnceLock,
     },
     time::Duration,
@@ -313,8 +313,8 @@ pub async fn handle_non_streaming(
                 spawn_log_usage(
                     state,
                     ctx,
-                    super::usage::codex_pricing::response_tier(&json_value)
-                        .unwrap_or(ctx.requested_fast),
+                    super::usage::codex_pricing::response_speed(&json_value)
+                        .unwrap_or(ctx.requested_speed),
                     usage,
                     &model,
                     &ctx.request_model,
@@ -332,7 +332,7 @@ pub async fn handle_non_streaming(
                 spawn_log_usage(
                     state,
                     ctx,
-                    false,
+                    super::usage::codex_pricing::SpeedTier::Standard,
                     TokenUsage::default(),
                     &model,
                     &ctx.request_model,
@@ -353,7 +353,7 @@ pub async fn handle_non_streaming(
             spawn_log_usage(
                 state,
                 ctx,
-                false,
+                super::usage::codex_pricing::SpeedTier::Standard,
                 TokenUsage::default(),
                 ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
                 &ctx.request_model,
@@ -483,6 +483,57 @@ struct SseUsageCollectorInner {
     /// 观察的流是不是转换层合成的（上游格式与客户端格式不同）。
     converted_stream: bool,
     finished: AtomicBool,
+    /// Gemini streams only: what arrived so far, and whether the upstream then closed.
+    thought_stream: Option<Arc<ThoughtOnlyStream>>,
+}
+
+/// Spots a Gemini stream that closed after thoughts alone: no answer, tool call,
+/// finishReason, block or error. agy retries exactly these; an answer without
+/// finishReason is accepted as complete, so it must not be reported.
+#[derive(Default)]
+struct ThoughtOnlyStream {
+    /// 0 = nothing parsed, 1 = only thoughts, 2 = anything else.
+    seen: AtomicU8,
+    ended: AtomicBool,
+}
+
+impl ThoughtOnlyStream {
+    fn observe(&self, data: &str) {
+        if self.seen.load(Ordering::Relaxed) == 2 {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+        let candidates = value.get("candidates").and_then(Value::as_array);
+        let candidates = candidates.map_or(&[][..], Vec::as_slice);
+        let mut parts = candidates
+            .iter()
+            .filter_map(|c| c.pointer("/content/parts")?.as_array())
+            .flatten()
+            .peekable();
+        // Some gateways send null or "" placeholders for these fields.
+        let given = |field: Option<&Value>| {
+            field
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty() && text != "FINISH_REASON_UNSPECIFIED")
+        };
+        let concluded = json_value_non_empty(value.get("error"))
+            || given(value.pointer("/promptFeedback/blockReason"))
+            || candidates.iter().any(|c| given(c.get("finishReason")));
+        let has_parts = parts.peek().is_some();
+        let only_thoughts = parts
+            .all(|part| part["thought"].as_bool() == Some(true) && part["functionCall"].is_null());
+        if concluded || !only_thoughts {
+            self.seen.store(2, Ordering::Relaxed);
+        } else if has_parts {
+            self.seen.fetch_max(1, Ordering::Relaxed);
+        }
+    }
+
+    fn ended_early(&self) -> bool {
+        self.ended.load(Ordering::Relaxed) && self.seen.load(Ordering::Relaxed) == 1
+    }
 }
 
 impl SseUsageCollector {
@@ -525,7 +576,22 @@ impl SseUsageCollector {
                 should_collect,
                 converted_stream,
                 finished: AtomicBool::new(false),
+                thought_stream: None,
             }),
+        }
+    }
+
+    fn with_thought_stream(mut self, stream: Option<Arc<ThoughtOnlyStream>>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.thought_stream = stream;
+        }
+        self
+    }
+
+    /// The upstream closed the stream itself (not an error, a timeout or the client).
+    fn upstream_ended(&self) {
+        if let Some(stream) = &self.inner.thought_stream {
+            stream.ended.store(true, Ordering::Relaxed);
         }
     }
 
@@ -542,6 +608,9 @@ impl SseUsageCollector {
     /// usage 的事件，上游的开头事件不带 usage 时，首个被收下的就是结尾的
     /// completed，生成时长被压到几毫秒，TPS 随之虚高。
     pub fn observe_data(&self, event_name: Option<&str>, data: &str) {
+        if let Some(stream) = &self.inner.thought_stream {
+            stream.observe(data);
+        }
         if self.inner.first_output_time.get().is_some() {
             return;
         }
@@ -813,7 +882,7 @@ pub(crate) fn create_usage_collector(
     // claude-desktop 的行错记到 claude 名下，导致供应商计价覆盖解析不到。
     let app_type_str = ctx.app_type_str;
     let start_time = ctx.start_time;
-    let requested_fast = ctx.requested_fast;
+    let requested_speed = ctx.requested_speed;
     let stream_parser = parser_config.stream_parser;
     let model_extractor = parser_config.model_extractor;
     let session_id = ctx.session_id.clone();
@@ -822,22 +891,17 @@ pub(crate) fn create_usage_collector(
     let diagnostics = ctx.diagnostics.clone();
     let usage_request_id = ctx.usage_request_id.clone();
 
-    let agy_genai = app_type_str == "agy" && parser_config.app_type_str == "gemini";
-    let mut filter = parser_config.stream_event_filter;
-    if agy_genai {
-        // Gemini may send only {"error": ...} after the HTTP 200 headers.
-        filter = Some(|data| {
-            super::handler_config::gemini_stream_usage_event_filter(data)
-                || data.contains("\"error\"")
-        });
-    }
+    // Gemini may send only {"error": ...} after the HTTP 200 headers.
+    let gemini_protocol = parser_config.app_type_str == "gemini";
+    let thought_stream = gemini_protocol.then(Arc::<ThoughtOnlyStream>::default);
+    let ended_early = thought_stream.clone();
 
-    Some(SseUsageCollector::new(
+    let collector = SseUsageCollector::new(
         start_time,
-        filter,
+        parser_config.stream_event_filter,
         move |events, first_token_ms| {
-            let fast = super::usage::codex_pricing::stream_fast(&events, requested_fast);
-            let stream_error = if agy_genai {
+            let speed = super::usage::codex_pricing::stream_speed(&events, requested_speed);
+            let stream_error = if gemini_protocol {
                 events.iter().rev().find_map(|event| {
                     let code = event.pointer("/error/code")?.as_u64()?;
                     (400..=599).contains(&code).then_some(code as u16)
@@ -845,11 +909,21 @@ pub(crate) fn create_usage_collector(
             } else {
                 None
             };
+            let stream_error = stream_error
+                .map(|code| (code, format!("SSE {code}")))
+                .or_else(|| {
+                    let early = ended_early.as_ref().is_some_and(|s| s.ended_early());
+                    early.then(|| (502, "SSE ended without finishReason".to_string()))
+                });
             let parsed_usage = stream_parser(&events);
             if parsed_usage.is_none() {
                 log::debug!("流式响应缺少 usage 统计，使用零用量继续记录网关账本与 SSE 错误");
             }
             let usage = parsed_usage.unwrap_or_default();
+            // Gemini CLI session logs are matched to proxy rows by tokens, and only to
+            // successful ones: a row with usage must stay a success or it is counted twice.
+            let stream_error =
+                stream_error.filter(|_| app_type_str == "agy" || !usage.has_billable_tokens());
             let model = model_extractor(&events, &fallback_model);
             let latency_ms = start_time.elapsed().as_millis() as u64;
             let state = state.clone();
@@ -867,7 +941,7 @@ pub(crate) fn create_usage_collector(
                     &state,
                     &provider_id,
                     rates,
-                    fast,
+                    speed,
                     app_type_str,
                     &model,
                     &request_model,
@@ -887,7 +961,8 @@ pub(crate) fn create_usage_collector(
                 .await;
             });
         },
-    ))
+    );
+    Some(collector.with_thought_stream(thought_stream))
 }
 
 /// 异步记录使用量
@@ -895,7 +970,7 @@ pub(crate) fn create_usage_collector(
 fn spawn_log_usage(
     state: &ProxyState,
     ctx: &RequestContext,
-    fast: bool,
+    speed: super::usage::codex_pricing::SpeedTier,
     usage: TokenUsage,
     model: &str,
     request_model: &str,
@@ -929,7 +1004,7 @@ fn spawn_log_usage(
             &state,
             &provider_id,
             rates,
-            fast,
+            speed,
             &app_type_str,
             &model,
             &request_model,
@@ -976,7 +1051,7 @@ async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
     rates: crate::provider::BillingRates,
-    fast: bool,
+    speed: super::usage::codex_pricing::SpeedTier,
     app_type: &str,
     model: &str,
     request_model: &str,
@@ -991,7 +1066,7 @@ async fn log_usage_internal(
     gateway_key_id: Option<String>,
     diagnostics: Option<super::diagnostics::DiagnosticHandle>,
     request_id: Option<String>,
-    stream_error: Option<u16>,
+    stream_error: Option<(u16, String)>,
 ) {
     use super::usage::logger::UsageLogger;
 
@@ -1066,7 +1141,7 @@ async fn log_usage_internal(
         let logger = UsageLogger::new(&db)
             .with_diagnostic_logging(diagnostic_logging)
             .with_reasoning_effort(reasoning_effort.as_deref())
-            .with_fast(fast)
+            .with_speed(speed)
             .with_stream_error(stream_error);
         let pricing_model_source = logger.resolve_pricing_model_source(&app_type);
         let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
@@ -1676,6 +1751,9 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                     break;
                 }
                 None => {
+                    if let Some(c) = collector.as_ref().filter(|_| sse.dropped_oversized_events() == 0) {
+                        c.upstream_ended();
+                    }
                     if inspect_sse_events && !sse.pending().trim().is_empty() {
                         let tail = sse.take_tail();
                         if let Err(error) = observe_sse_event(
@@ -2212,7 +2290,7 @@ mod tests {
                 &state,
                 "snapshot",
                 rates,
-                false,
+                Default::default(),
                 "claude",
                 "resp-model",
                 "resp-model",
@@ -2971,7 +3049,7 @@ mod tests {
             &state,
             "provider-1",
             rust_decimal::Decimal::ONE.into(),
-            false,
+            Default::default(),
             app_type,
             "resp-model",
             "req-model",
@@ -3029,7 +3107,7 @@ mod tests {
                 &state,
                 "packy",
                 rust_decimal::Decimal::ONE.into(),
-                false,
+                Default::default(),
                 "agy",
                 "gemini-4-argon",
                 "gemini-4-argon",
@@ -3155,7 +3233,7 @@ mod tests {
             &state,
             "provider-3",
             rust_decimal::Decimal::ONE.into(),
-            false,
+            Default::default(),
             app_type,
             "resp-model",
             "req-model",
@@ -3258,7 +3336,7 @@ mod tests {
                 &state,
                 "provider-busy",
                 rust_decimal::Decimal::ONE.into(),
-                false,
+                Default::default(),
                 app_type,
                 "resp-model",
                 "req-model",
@@ -3330,11 +3408,21 @@ mod tests {
         let error = "data: {\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"private\"}}\n\n";
         let usage =
             "data: {\"usageMetadata\":{\"promptTokenCount\":10,\"totalTokenCount\":13}}\n\n";
-        for (step, tail, status, input) in [
-            (1, error.to_owned(), 429, 0),
-            (3, format!("{usage}{error}"), 429, 10),
-            (5, usage.to_owned(), 200, 10),
-            (7, String::new(), 200, 0),
+        let stop = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n";
+        let early = Some("HTTP 200 / SSE ended without finishReason");
+        for (step, tail, status, input, reason) in [
+            (1, error.to_owned(), 429, 0, Some("HTTP 200 / SSE 429")),
+            (
+                3,
+                format!("{usage}{error}"),
+                429,
+                10,
+                Some("HTTP 200 / SSE 429"),
+            ),
+            (5, format!("{stop}{usage}"), 200, 10, None),
+            (7, stop.to_owned(), 200, 0, None),
+            (9, usage.to_owned(), 502, 10, early),
+            (11, String::new(), 502, 0, early),
         ] {
             let id = format!("agy:s:{step}");
             ctx.usage_request_id = Some(id.clone());
@@ -3367,11 +3455,29 @@ mod tests {
             .await
             .expect("missing agy stream log");
             assert_eq!((row.status_code, row.input_tokens), (status, input));
-            assert_eq!(
-                row.error_message.as_deref(),
-                (status == 429).then_some("HTTP 200 / SSE 429")
-            );
+            assert_eq!(row.error_message.as_deref(), reason);
         }
+
+        // The client hanging up mid-thought is not the upstream ending early.
+        ctx.usage_request_id = Some("agy:s:13".into());
+        let endless = futures::stream::iter([Ok(Bytes::from(thought))])
+            .chain(futures::stream::pending::<Result<Bytes, std::io::Error>>());
+        let response = ProxyResponse::streamed(http::StatusCode::OK, HeaderMap::new(), endless);
+        let response = handle_streaming(response, &ctx, &state, &GEMINI_PARSER_CONFIG, None).await;
+        let mut body = response.into_body().into_data_stream();
+        body.next().await.unwrap().unwrap();
+        drop(body);
+        let row = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(row) = db.get_request_detail("agy:s:13").unwrap() {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("missing cancelled agy stream log");
+        assert_eq!((row.status_code, row.error_message), (200, None));
     }
 
     /// Gemini `alt=sse` 流式响应（Antigravity 等 Gemini 客户端）经透传流后，

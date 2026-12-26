@@ -35,6 +35,7 @@ mod repo;
 mod skills_sh;
 mod sync;
 mod update;
+mod update_fetch;
 mod zip_install;
 
 // ========== Skills state coordination ==========
@@ -667,6 +668,7 @@ pub struct SkillService {
     credential_epoch: AtomicU64,
     /// 按主机存的访问令牌（#9666），读私有仓库用。读钥匙串会起子进程，经 spawn_blocking 调。
     repo_tokens: Arc<RepoTokenStore>,
+    update_fetch: update_fetch::UpdateFetchState,
 }
 
 /// host / owner / name / branch（branch 是配置值，哨兵 HEAD/空串会归一为解析后的真实分支）
@@ -764,6 +766,7 @@ impl SkillService {
             platform_cache: Mutex::new(HashMap::new()),
             credential_epoch: AtomicU64::new(0),
             repo_tokens: Arc::new(RepoTokenStore::system()),
+            update_fetch: Default::default(),
         }
     }
 

@@ -97,7 +97,6 @@ pub use claude::{
     ClaudeAdapter,
 };
 pub(crate) use codex::codex_card_review_request_model;
-pub(crate) use codex::has_explicit_codex_third_party_upstream;
 pub use codex::CodexAdapter;
 pub use codex::{
     apply_codex_chat_upstream_model, apply_codex_upstream_model, codex_provider_upstream_model,
@@ -108,6 +107,9 @@ pub use codex::{
     resolve_codex_chat_reasoning_config, should_convert_codex_responses_to_anthropic,
     should_convert_codex_responses_to_chat, should_convert_codex_responses_to_gemini_native,
     strip_codex_hosted_web_search, strip_codex_openai_only_request_fields,
+};
+pub(crate) use codex::{
+    codex_configuration_update_effort, has_explicit_codex_third_party_upstream,
 };
 pub use gemini::GeminiAdapter;
 

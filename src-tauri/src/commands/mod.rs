@@ -149,3 +149,5 @@ pub use sync_support::*;
 // Shared CLI policy for native runtime callers outside the commands module.
 pub(crate) use misc::tool_discovery::{agy_installation_is_runnable, CliLookupError};
 pub(crate) use misc::tool_process::{locate_cli_for_cc_switch_typed, CommandDeadline};
+#[cfg(target_os = "windows")]
+pub(crate) use misc::windows_shell_compatible_path;
