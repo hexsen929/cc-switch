@@ -35,7 +35,9 @@
     "notSet": "Ayarlanmadı",
     "collapse": "Daralt",
     "more": "Diğer",
-    "retry": "Yeniden dene"
+    "retry": "Yeniden dene",
+    "settings": "Ayarlar",
+    "enabled": "Etkin"
   },
   "firstRunNotice": {
     "title": "CC Switch’e hoş geldiniz",
@@ -5519,7 +5521,8 @@
       "cardSubtitle": "Resmi hesap · Web ve Desktop ortak",
       "expiredChip": "Oturum süresi doldu",
       "editDisabled": "Bu hesabın modellerini DeepSeek Harness kendisi sağlar; düzenlenecek bir şey yok.",
-      "managedHint": "Hesap Yetkilendirme Merkezi'nde yönetilir; oturumu kapatınca bu kart kendiliğinden kaybolur."
+      "managedHint": "Hesap Yetkilendirme Merkezi'nde yönetilir; oturumu kapatınca bu kart kendiliğinden kaybolur.",
+      "manageAccounts": "DeepSeek hesabını yönet"
     },
     "deleteSessionHint": "Geçmişin tutarlı kalması için bu oturumu DeepSeek Harness içinde silin."
   },

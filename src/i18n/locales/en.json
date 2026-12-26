@@ -35,7 +35,9 @@
     "notSet": "Not Set",
     "collapse": "Collapse",
     "more": "More",
-    "retry": "Retry"
+    "retry": "Retry",
+    "settings": "Settings",
+    "enabled": "Enabled"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -5616,7 +5618,8 @@
       "cardSubtitle": "Official account · shared by Web and Desktop",
       "expiredChip": "Sign-in expired",
       "editDisabled": "DeepSeek Harness provides this account's models itself; there is nothing to edit.",
-      "managedHint": "This account is managed in the Auth Center; the card disappears after you sign out."
+      "managedHint": "This account is managed in the Auth Center; the card disappears after you sign out.",
+      "manageAccounts": "Manage DeepSeek account"
     },
     "deleteSessionHint": "Delete this session in DeepSeek Harness to keep its history consistent."
   },

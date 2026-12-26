@@ -35,7 +35,9 @@
     "notSet": "Nicht festgelegt",
     "collapse": "Einklappen",
     "more": "Mehr",
-    "retry": "Erneut versuchen"
+    "retry": "Erneut versuchen",
+    "settings": "Einstellungen",
+    "enabled": "Aktiviert"
   },
   "firstRunNotice": {
     "title": "Willkommen bei CC Switch",
@@ -5616,7 +5618,8 @@
       "cardSubtitle": "Offizielles Konto · von Web und Desktop gemeinsam genutzt",
       "expiredChip": "Anmeldung abgelaufen",
       "editDisabled": "DeepSeek Harness stellt die Modelle dieses Kontos selbst bereit; es gibt nichts zu bearbeiten.",
-      "managedHint": "Dieses Konto wird in der Kontoverwaltung verwaltet; die Karte verschwindet nach der Abmeldung."
+      "managedHint": "Dieses Konto wird in der Kontoverwaltung verwaltet; die Karte verschwindet nach der Abmeldung.",
+      "manageAccounts": "DeepSeek-Konto verwalten"
     },
     "deleteSessionHint": "Löschen Sie diese Sitzung in DeepSeek Harness, damit der Verlauf konsistent bleibt."
   },
@@ -5763,7 +5766,6 @@
     "captureOn": "Enabled",
     "unavailable": "No diagnostics remain for this request. Historical and imported session records are not captured.",
     "response": "Upstream response",
-    "servedModel": "Tatsächlich verwendetes Upstream-Modell",
     "servedModel": "Actual upstream model",
     "truncated": "Preview truncated at the capture limit.",
     "attemptsTruncated": "Additional attempts were omitted from this preview.",

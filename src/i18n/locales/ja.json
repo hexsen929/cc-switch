@@ -35,7 +35,9 @@
     "notSet": "未設定",
     "collapse": "折りたたむ",
     "more": "その他",
-    "retry": "再試行"
+    "retry": "再試行",
+    "settings": "設定",
+    "enabled": "有効"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -5616,7 +5618,8 @@
       "cardSubtitle": "公式アカウント · Web と Desktop で共有",
       "expiredChip": "ログイン無効",
       "editDisabled": "このアカウントのモデルは DeepSeek Harness が自動で提供するため、編集は不要です。",
-      "managedHint": "アカウントは認証センターで管理します。ログアウトするとこのカードは自動で消えます。"
+      "managedHint": "アカウントは認証センターで管理します。ログアウトするとこのカードは自動で消えます。",
+      "manageAccounts": "DeepSeek アカウントを管理"
     },
     "deleteSessionHint": "履歴の整合性を保つため、DeepSeek Harness でこのセッションを削除してください。"
   },

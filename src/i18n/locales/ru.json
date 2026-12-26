@@ -35,7 +35,9 @@
     "notSet": "Не задано",
     "collapse": "Свернуть",
     "more": "Ещё",
-    "retry": "Повторить"
+    "retry": "Повторить",
+    "settings": "Настройки",
+    "enabled": "Включено"
   },
   "firstRunNotice": {
     "title": "Добро пожаловать в CC Switch",
@@ -5616,7 +5618,8 @@
       "cardSubtitle": "Официальный аккаунт · общий для Web и Desktop",
       "expiredChip": "Вход истёк",
       "editDisabled": "DeepSeek Harness сам предоставляет модели этого аккаунта; редактировать здесь нечего.",
-      "managedHint": "Этот аккаунт управляется в разделе «Аккаунты»; карточка исчезнет после выхода."
+      "managedHint": "Этот аккаунт управляется в разделе «Аккаунты»; карточка исчезнет после выхода.",
+      "manageAccounts": "Управление аккаунтом DeepSeek"
     },
     "deleteSessionHint": "Удалите эту сессию в DeepSeek Harness, чтобы её история оставалась согласованной."
   },
@@ -5754,7 +5757,6 @@
   },
   "requestDiagnostics": {
     "response": "Upstream response",
-    "servedModel": "Фактическая модель провайдера",
     "servedModel": "Actual upstream model",
     "phases": {
       "content": "First content",

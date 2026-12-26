@@ -314,7 +314,14 @@ describe("CI backend scope", () => {
       "save-if": false,
     });
     expect(clippy.env).toEqual(backend.env);
-    expect(run(clippy.steps)).toBe(run(backend.steps));
+    const normalizeClippyRun = (command: string) =>
+      command.replace(
+        /\s+2>&1 \| tee \"\$RUNNER_TEMP\/backend-clippy\.log\"$/,
+        "",
+      );
+    expect(normalizeClippyRun(run(clippy.steps))).toBe(
+      normalizeClippyRun(run(backend.steps)),
+    );
     expect(workflow.jobs["ci-gate"].needs).toContain("backend-windows-clippy");
   });
 

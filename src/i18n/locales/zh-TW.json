@@ -35,7 +35,9 @@
     "notSet": "未設定",
     "collapse": "收合",
     "more": "更多",
-    "retry": "重試"
+    "retry": "重試",
+    "settings": "設定",
+    "enabled": "已啟用"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -5616,7 +5618,8 @@
       "cardSubtitle": "官方帳號 · Web 和 Desktop 共用",
       "expiredChip": "登入已失效",
       "editDisabled": "帳號下的模型由 DeepSeek Harness 自動提供，無需編輯。",
-      "managedHint": "帳號在授權中心管理：登出後這張卡會自動消失。"
+      "managedHint": "帳號在授權中心管理：登出後這張卡會自動消失。",
+      "manageAccounts": "管理 DeepSeek 帳號"
     },
     "deleteSessionHint": "請在 DeepSeek Harness 中刪除此工作階段，以保持原生歷史記錄一致。"
   },

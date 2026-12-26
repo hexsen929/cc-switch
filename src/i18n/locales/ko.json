@@ -35,7 +35,9 @@
     "notSet": "설정되지 않음",
     "collapse": "접기",
     "more": "더 보기",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "settings": "설정",
+    "enabled": "활성화됨"
   },
   "firstRunNotice": {
     "title": "CC Switch에 오신 것을 환영합니다",
@@ -5617,7 +5619,8 @@
       "cardSubtitle": "공식 계정 · Web과 Desktop에서 함께 사용",
       "expiredChip": "로그인 만료",
       "editDisabled": "DeepSeek Harness가 이 계정으로 사용할 수 있는 모델을 자동으로 제공하므로 편집할 필요가 없습니다.",
-      "managedHint": "이 계정은 인증 센터에서 관리합니다. 로그아웃하면 이 카드가 사라집니다."
+      "managedHint": "이 계정은 인증 센터에서 관리합니다. 로그아웃하면 이 카드가 사라집니다.",
+      "manageAccounts": "DeepSeek 계정 관리"
     }
   },
   "autoUpdate": {
@@ -5754,7 +5757,6 @@
   },
   "requestDiagnostics": {
     "response": "Upstream response",
-    "servedModel": "실제 업스트림 모델",
     "servedModel": "Actual upstream model",
     "phases": {
       "content": "First content",
