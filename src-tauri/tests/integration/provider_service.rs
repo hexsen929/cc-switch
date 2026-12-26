@@ -4251,7 +4251,7 @@ fn saving_the_current_codex_official_card_keeps_the_model_picked_in_codex() {
     // 不经编辑器的保存、改会话历史开关时的重写也一样。
     let (row, _) = open_codex_official_editor(&state, "official-a");
     ProviderService::update(&state, AppType::Codex, None, row).expect("plain update");
-    assert!(cc_switch_lib::reapply_current_codex_official_live(&state).expect("reapply"));
+    assert!(cc_switch_lib::reapply_current_codex_session_routing(&state).expect("reapply"));
     assert_eq!(read_live(), picked.replace("on-request", "never"));
 
     // 改了模型：存进行、写进 live；删掉推理档位和子代理模型：从 live 删。

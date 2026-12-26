@@ -17,7 +17,6 @@ const paths = [
   "dsh.account.expiredChip",
   "dsh.account.help",
   "dsh.account.managedHint",
-  "dsh.account.presetDescription",
   "dsh.account.presetName",
   "dsh.account.shared",
   "dsh.account.signInFailed",
