@@ -8526,6 +8526,25 @@ mod stack_tests {
         ProxyState::for_test(Arc::new(Database::memory().expect("memory db")))
     }
 
+    fn run_on_large_stack<T>(name: &'static str, future: T)
+    where
+        T: std::future::Future<Output = ()> + Send + 'static,
+    {
+        std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(future)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     fn post(path: &str, model: &str) -> axum::extract::Request {
         axum::http::Request::builder()
             .method("POST")
@@ -9146,8 +9165,15 @@ mod stack_tests {
     /// - verifies multi-turn streaming tool call + `thoughtSignature` shadow replay
     /// - verifies mid-conversation `developer` message stays in place (prefix-cache byte stability)
     /// - verifies `usageMetadata.cachedContentTokenCount` -> `usage.input_tokens_details.cached_tokens`
-    #[tokio::test]
-    async fn e2e_codex_gemini_native_streaming_replay_and_buffered_responses() {
+    #[test]
+    fn e2e_codex_gemini_native_streaming_replay_and_buffered_responses() {
+        run_on_large_stack(
+            "codex-gemini-native-e2e-test",
+            e2e_codex_gemini_native_streaming_replay_and_buffered_responses_inner(),
+        );
+    }
+
+    async fn e2e_codex_gemini_native_streaming_replay_and_buffered_responses_inner() {
         use axum::{extract::State as AxumState, routing::post, Router};
         use std::sync::{Arc, Mutex};
 
@@ -9477,9 +9503,16 @@ mod stack_tests {
     }
 
     /// #8911：聚合里换了模型，Codex 先用上一轮的模型压缩；那家不可用时改发给会话新选的模型。
-    #[tokio::test]
+    #[test]
     #[serial_test::serial]
-    async fn failed_switch_compaction_is_rerouted_to_the_newly_selected_model() {
+    fn failed_switch_compaction_is_rerouted_to_the_newly_selected_model() {
+        run_on_large_stack(
+            "switch-compaction-reroute-test",
+            failed_switch_compaction_is_rerouted_to_the_newly_selected_model_inner(),
+        );
+    }
+
+    async fn failed_switch_compaction_is_rerouted_to_the_newly_selected_model_inner() {
         use axum::{extract::State as AxumState, Router};
         use std::sync::Mutex;
 
