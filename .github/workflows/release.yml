@@ -370,9 +370,8 @@ jobs:
   macos-binary:
     name: Build macOS binary (${{ matrix.target }})
     needs: whats-new-check
-    # Avoid the ARM runner pool's repeated acquisition failures. Xcode and the
-    # target-specific Rust toolchain build both Apple architectures on Intel.
-    runs-on: macos-15-intel
+    # Build both Apple targets from the standard macos-15 hosted runner.
+    runs-on: macos-15
     environment: release
     strategy:
       # The second macOS job repeatedly expired while the first held a runner.
@@ -438,7 +437,7 @@ jobs:
   # 已经过了 release 的批准，这里再挂会在半路要求第二次批准。secret 都是仓库级的。
   macos-release:
     name: Bundle macOS release
-    runs-on: macos-15-intel
+    runs-on: macos-15
     needs: macos-binary
 
     steps:
