@@ -1366,6 +1366,7 @@ fn update_settings_inner(
     Ok(())
 }
 
+#[cfg(test)]
 fn replace_general_settings(current: &mut AppSettings, mut incoming: AppSettings) {
     // A clear/save can commit after the frontend snapshot was captured. Rebase
     // the dedicated sync backends at publication, while the settings write lock is
@@ -1378,6 +1379,7 @@ fn replace_general_settings(current: &mut AppSettings, mut incoming: AppSettings
 
 /// Publish ordinary UI settings without replaying stale WebDAV/S3 configurations.
 /// Dedicated sync commands and snapshot/import paths keep their own semantics.
+#[cfg(test)]
 pub fn update_general_settings(new_settings: AppSettings) -> Result<(), AppError> {
     mutate_settings(|current| replace_general_settings(current, new_settings))
 }
