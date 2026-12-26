@@ -370,8 +370,8 @@ jobs:
   macos-binary:
     name: Build macOS binary (${{ matrix.target }})
     needs: whats-new-check
-    # Build both Apple targets from the standard macos-15 hosted runner.
-    runs-on: macos-15
+    # Build both Apple targets from the standard macos-26 hosted runner.
+    runs-on: macos-26
     environment: release
     strategy:
       # The second macOS job repeatedly expired while the first held a runner.
@@ -437,7 +437,7 @@ jobs:
   # 已经过了 release 的批准，这里再挂会在半路要求第二次批准。secret 都是仓库级的。
   macos-release:
     name: Bundle macOS release
-    runs-on: macos-15
+    runs-on: macos-26
     needs: macos-binary
 
     steps:

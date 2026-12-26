@@ -503,8 +503,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pin Windows; use the macos-15 pool after repeated Intel runner acquisition cancellations.
-        os: [ubuntu-22.04, windows-2025, macos-15]
+        # Pin Windows; use the macos-26 pool after repeated Intel runner acquisition cancellations.
+        os: [ubuntu-22.04, windows-2025, macos-26]
     steps:
       - name: Determine backend check scope
         id: scope
