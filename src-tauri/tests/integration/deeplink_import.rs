@@ -150,8 +150,9 @@ fn claude_prompt_append_content_is_imported_as_separate_instruction_file() {
     let db = Arc::new(Database::memory().expect("create memory db"));
     let state = AppState::new(db.clone());
 
-    let prompt_id =
-        import_prompt_from_deeplink(&state, request).expect("import prompt from deeplink");
+    let prompt_id = import_prompt_from_deeplink(&state, request)
+        .expect("import prompt from deeplink")
+        .id;
     let prompt = db
         .get_prompts(&AppType::Claude)
         .expect("get prompts")
