@@ -6235,7 +6235,8 @@
       "editDisabled": "DeepSeek Harness가 이 계정으로 사용할 수 있는 모델을 자동으로 제공하므로 편집할 필요가 없습니다.",
       "managedHint": "이 계정은 인증 센터에서 관리합니다. 로그아웃하면 이 카드가 사라집니다.",
       "manageAccounts": "DeepSeek 계정 관리"
-    }
+    },
+    "sharedProvidersNote": "네이티브 지원 공급자는 DSH CLI와 데스크톱 앱에서 공유됩니다."
   },
   "autoUpdate": {
     "toggle": "업데이트 자동 다운로드",

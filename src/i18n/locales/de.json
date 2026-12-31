@@ -6235,7 +6235,8 @@
       "managedHint": "Dieses Konto wird in der Kontoverwaltung verwaltet; die Karte verschwindet nach der Abmeldung.",
       "manageAccounts": "DeepSeek-Konto verwalten"
     },
-    "deleteSessionHint": "Löschen Sie diese Sitzung in DeepSeek Harness, damit der Verlauf konsistent bleibt."
+    "deleteSessionHint": "Löschen Sie diese Sitzung in DeepSeek Harness, damit der Verlauf konsistent bleibt.",
+    "sharedProvidersNote": "Anbieter mit nativer Unterstützung werden zwischen DSH-CLI und Desktop-App geteilt."
   },
   "autoUpdate": {
     "toggle": "Updates automatisch herunterladen",

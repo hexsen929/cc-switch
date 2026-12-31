@@ -6235,7 +6235,8 @@
       "managedHint": "Esta conta é gerenciada na Central de Contas; o cartão desaparece depois que você sai.",
       "manageAccounts": "Manage DeepSeek account"
     },
-    "deleteSessionHint": "Exclua esta sessão no DeepSeek Harness para manter seu histórico consistente."
+    "deleteSessionHint": "Exclua esta sessão no DeepSeek Harness para manter seu histórico consistente.",
+    "sharedProvidersNote": "Provedores com suporte nativo são compartilhados entre a CLI e o aplicativo desktop do DSH."
   },
   "autoUpdate": {
     "toggle": "Baixar atualizações automaticamente",

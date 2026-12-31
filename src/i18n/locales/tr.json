@@ -6168,7 +6168,8 @@
       "managedHint": "Hesap Yetkilendirme Merkezi'nde yönetilir; oturumu kapatınca bu kart kendiliğinden kaybolur.",
       "manageAccounts": "DeepSeek hesabını yönet"
     },
-    "deleteSessionHint": "Geçmişin tutarlı kalması için bu oturumu DeepSeek Harness içinde silin."
+    "deleteSessionHint": "Geçmişin tutarlı kalması için bu oturumu DeepSeek Harness içinde silin.",
+    "sharedProvidersNote": "Yerel destekli sağlayıcılar DSH CLI ve masaüstü uygulaması arasında paylaşılır."
   },
   "workbuddy": {
     "deleteSessionHint": "Oturum listesi ve geçmişin birlikte güncellenmesi için oturumu WorkBuddy içinden silin.",

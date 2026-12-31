@@ -6235,7 +6235,8 @@
       "managedHint": "This account is managed in the Auth Center; the card disappears after you sign out.",
       "manageAccounts": "Manage DeepSeek account"
     },
-    "deleteSessionHint": "Delete this session in DeepSeek Harness to keep its history consistent."
+    "deleteSessionHint": "Delete this session in DeepSeek Harness to keep its history consistent.",
+    "sharedProvidersNote": "Providers with native support are shared between the DSH CLI and desktop app."
   },
   "autoUpdate": {
     "toggle": "Download updates automatically",

@@ -6235,7 +6235,8 @@
       "managedHint": "アカウントは認証センターで管理します。ログアウトするとこのカードは自動で消えます。",
       "manageAccounts": "DeepSeek アカウントを管理"
     },
-    "deleteSessionHint": "履歴の整合性を保つため、DeepSeek Harness でこのセッションを削除してください。"
+    "deleteSessionHint": "履歴の整合性を保つため、DeepSeek Harness でこのセッションを削除してください。",
+    "sharedProvidersNote": "ネイティブ対応のプロバイダーは DSH CLI とデスクトップアプリで共有されます。"
   },
   "autoUpdate": {
     "toggle": "アップデートを自動でダウンロード",

@@ -1261,6 +1261,9 @@ describe("SessionManagerPage", () => {
       expect(launch).toHaveBeenCalledWith({
         command: "codex resume codex-session-1",
         cwd: "/mock/codex",
+        providerId: "codex",
+        sessionId: "codex-session-1",
+        sourcePath: "/mock/codex/session-1.jsonl",
       }),
     );
     expect(toastSuccessMock).toHaveBeenCalled();

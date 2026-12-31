@@ -6235,7 +6235,8 @@
       "managedHint": "帳號在授權中心管理：登出後這張卡會自動消失。",
       "manageAccounts": "管理 DeepSeek 帳號"
     },
-    "deleteSessionHint": "請在 DeepSeek Harness 中刪除此工作階段，以保持原生歷史記錄一致。"
+    "deleteSessionHint": "請在 DeepSeek Harness 中刪除此工作階段，以保持原生歷史記錄一致。",
+    "sharedProvidersNote": "原生支援的供應商會在 DSH CLI 與桌面版之間共用。"
   },
   "autoUpdate": {
     "toggle": "自動下載更新",
