@@ -24,6 +24,7 @@ import {
   type ZoomLevel,
 } from "@/lib/interfacePrefs";
 import { TerminalSelect } from "@/components/settings/TerminalSettings";
+import { FeatureToggles } from "@/components/settings/FeatureToggles";
 import {
   setSkipDesktopRestartConfirm,
   useSkipDesktopRestartConfirm,
@@ -266,6 +267,8 @@ export function GeneralSection({
           />
         </SettingsCard>
       </SettingsBlock>
+
+      <FeatureToggles />
 
       <SettingsBlock title={t("settings.general.updates")}>
         <SettingsCard>

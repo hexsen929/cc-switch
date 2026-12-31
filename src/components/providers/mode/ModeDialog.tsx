@@ -64,6 +64,8 @@ interface ModeDialogProps {
   app: AppId;
   state: ModeDialogState | null;
   active: AppMode;
+  /** 路由功能开着；关着时「需要路由」框的主按钮会先打开它 */
+  routingOn: boolean;
   providers: Provider[];
   /** 直连那家：回到直连后默认落到它 */
   directId: string | null;
@@ -357,15 +359,13 @@ function EnterBody({
       </div>
 
       {showSubagent && subagent && (
-        <div className="space-y-2 border-t border-border pt-4">
-          <p className="text-caption text-fg-2">
-            {t("mode.dialog.stackSubagentLead")}
-          </p>
+        <div className="border-t border-border pt-4">
           <StackSubagentFields
             models={subagentModels}
             value={subagent}
             onChange={setSubagent}
             disabled={busy}
+            modelHelpNote={t("mode.dialog.stackSubagentHelpNote")}
           />
         </div>
       )}
@@ -565,6 +565,7 @@ function ExitBody({
 
 function NeedsRouteBody({
   app,
+  routingOn,
   state,
   providers,
   onClose,
@@ -649,7 +650,11 @@ function NeedsRouteBody({
           onClick={() => void route()}
         >
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {t("mode.dialog.routeAndUse")}
+          {t(
+            routingOn
+              ? "mode.dialog.routeAndUse"
+              : "mode.dialog.turnOnRouteAndUse",
+          )}
         </Button>
       </div>
     </div>

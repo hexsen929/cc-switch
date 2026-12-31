@@ -3,7 +3,7 @@
 //! Handles importing prompt configurations via ccswitch:// URLs.
 
 use super::utils::decode_base64_param;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkImported};
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::services::PromptService;
@@ -15,7 +15,7 @@ use std::str::FromStr;
 pub fn import_prompt_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
-) -> Result<String, AppError> {
+) -> Result<DeepLinkImported, AppError> {
     // Verify this is a prompt request
     if request.resource != "prompt" {
         return Err(AppError::InvalidInput(format!(
@@ -23,6 +23,7 @@ pub fn import_prompt_from_deeplink(
             request.resource
         )));
     }
+    crate::scope::Feature::Prompts.require()?;
 
     // Extract required fields
     let app_str = request
@@ -91,35 +92,34 @@ pub fn import_prompt_from_deeplink(
     // A disabled import is data only and must not rewrite the current live prompt file.
     state.db.save_prompt(&app_type, &prompt)?;
 
-    // If enabled flag is set, enable this prompt (which will disable others)
+    // If enabled flag is set, enable this prompt (which will disable others).
+    // Keep the imported record when activation fails so the user can retry it.
+    let mut activation_error = None;
     if should_enable {
-        if let Err(error) = PromptService::enable_prompt(state, app_type.clone(), &id) {
-            if let Err(delete_error) = state.db.delete_prompt(&app_type, &id) {
-                log::error!("启用 Deep Link Prompt 失败后清理 Prompt 记录失败: {delete_error}");
+        match PromptService::enable_prompt(state, app_type.clone(), &id) {
+            Ok(_) => log::info!("Successfully imported and enabled prompt '{name}' for {app_str}"),
+            Err(error) => {
+                log::error!(
+                    "Imported prompt '{name}' for {app_str} but failed to enable it: {error}"
+                );
+                activation_error = Some(error.to_string());
             }
-            return Err(error);
         }
-    }
-
-    if let Some(append_content) = append_content {
-        if let Err(error) = crate::claude_append_instructions::import_legacy_content(
-            state.db.as_ref(),
-            &format!("deeplink-{id}"),
-            &append_content,
-            should_enable,
-        ) {
-            if let Err(delete_error) = state.db.delete_prompt(&app_type, &id) {
-                log::error!("导入 Claude 追加指令失败后清理 Prompt 记录失败: {delete_error}");
-            }
-            return Err(error);
-        }
-    }
-
-    if should_enable {
-        log::info!("Successfully imported and enabled prompt '{name}' for {app_str}");
     } else {
         log::info!("Successfully imported prompt '{name}' for {app_str} (disabled)");
     }
 
-    Ok(id)
+    if let Some(append_content) = append_content {
+        crate::claude_append_instructions::import_legacy_content(
+            state.db.as_ref(),
+            &format!("deeplink-{id}"),
+            &append_content,
+            should_enable && activation_error.is_none(),
+        )?;
+    }
+
+    Ok(DeepLinkImported {
+        id,
+        activation_error,
+    })
 }

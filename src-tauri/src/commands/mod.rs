@@ -18,6 +18,7 @@ mod failover;
 mod fork_failover;
 mod fork_proxy;
 mod global_proxy;
+mod grokbuild_desktop_account;
 mod hermes;
 mod import_export;
 mod kimi_oauth;
@@ -43,6 +44,8 @@ mod settings;
 mod shell_wrapper;
 pub mod skill;
 mod skill_tools;
+mod stepcode;
+mod stepcode_account;
 mod stream_check;
 mod subscription;
 mod sync_support;
@@ -81,6 +84,7 @@ pub use failover::*;
 pub use fork_failover::*;
 pub use fork_proxy::*;
 pub use global_proxy::*;
+pub use grokbuild_desktop_account::*;
 pub use hermes::*;
 pub use import_export::*;
 pub use kimi_oauth::*;
@@ -105,6 +109,8 @@ pub use settings::*;
 pub use shell_wrapper::*;
 pub use skill::*;
 pub use skill_tools::*;
+pub(crate) use stepcode::*;
+pub use stepcode_account::*;
 pub use stream_check::*;
 pub use subscription::*;
 pub use terminal_launch::*;
@@ -138,6 +144,8 @@ where
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) use misc::tool_discovery::{cached_login_shell_path, merge_path_segments};
+#[cfg(target_os = "windows")]
+pub(crate) use misc::tool_process::run_in_tool_wsl_distro;
 pub(crate) use misc::tool_process::{
     detected_tool_command, is_safe_tool_command_arg, locate_detected_tool,
     run_detected_tool_command_with_timeout, terminate_child_tree, AGY_CONFIG_DIR_ENV,

@@ -109,7 +109,7 @@ pub use codex::{
     strip_codex_hosted_web_search, strip_codex_openai_only_request_fields,
 };
 pub(crate) use codex::{
-    codex_configuration_update_effort, has_explicit_codex_third_party_upstream,
+    codex_configuration_update_effort, has_explicit_codex_third_party_upstream, is_origin_only_url,
 };
 pub use gemini::GeminiAdapter;
 
@@ -154,7 +154,7 @@ pub fn get_adapter(app_type: &AppType) -> Option<Box<dyn ProviderAdapter>> {
         | AppType::Copilot
         | AppType::WorkBuddy
         | AppType::Codebuddy => return None,
-        AppType::ZCode | AppType::Qoder => return None,
+        AppType::ZCode | AppType::Qoder | AppType::StepCode => return None,
     })
 }
 

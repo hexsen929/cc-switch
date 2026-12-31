@@ -11,7 +11,9 @@ use crate::prompt_files::{
     ensure_claude_managed_import, prompt_file_path, read_live_prompt_content,
     remove_claude_managed_import,
 };
+use crate::prompt_files::{prompt_file_path, validate_prompt_content, warn_if_prompt_shadowed};
 use crate::provider::{Provider, ProviderPromptOverrideMode};
+use crate::scope::Feature;
 use crate::services::pi_prompt_files::PiAgentsFileGuard;
 use crate::shared_instructions::{
     compose_prompt, lock_projection, matches_legacy_prompt, strip_managed_block,
@@ -303,6 +305,10 @@ impl PromptService {
         state: &AppState,
         app: AppType,
     ) -> Result<IndexMap<String, Prompt>, AppError> {
+        // 功能关着或应用停用着不读应用的文件；重新打开后第一次读列表时再回填。
+        if !Feature::Prompts.enabled_for(&app) {
+            return state.db.get_prompts(&app);
+        }
         if matches!(app, AppType::Pi) {
             return get_pi_prompts(state);
         }
@@ -338,12 +344,13 @@ impl PromptService {
         mut prompt: Prompt,
     ) -> Result<(), AppError> {
         prompt.content = strip_managed_block(&prompt.content)?;
+        Feature::Prompts.require_for(&app)?;
         if matches!(app, AppType::Pi) {
             return upsert_pi_prompt(state, id, prompt);
         }
 
-        if app == AppType::Mcode {
-            return upsert_mcode_prompt(state, id, prompt, &prompt_file_path(&app)?);
+        if matches!(app, AppType::Mcode | AppType::StepCode) {
+            return upsert_atomic_prompt(state, &app, id, prompt, &prompt_file_path(&app)?);
         }
         let _projection_guard = lock_projection()?;
         validate_prompt_content(&app, &prompt.content)?;
@@ -382,14 +389,11 @@ impl PromptService {
     }
 
     pub fn delete_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
+        Feature::Prompts.require_for(&app)?;
         if matches!(app, AppType::Pi) {
             return delete_pi_prompt(state, id);
         }
-        let _guard = if app == AppType::Mcode {
-            Some(crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK))
-        } else {
-            None
-        };
+        let _guard = prompt_write_lock(&app).map(crate::sync_utils::lock_file_operation);
         let _projection_guard = lock_projection()?;
         let prompts = Self::get_prompts(state, app.clone())?;
 
@@ -415,11 +419,12 @@ impl PromptService {
     }
 
     pub fn enable_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
+        Feature::Prompts.require_for(&app)?;
         if matches!(app, AppType::Pi) {
             return enable_pi_prompt(state, id);
         }
-        if app == AppType::Mcode {
-            return enable_mcode_prompt(state, id, &prompt_file_path(&app)?);
+        if matches!(app, AppType::Mcode | AppType::StepCode) {
+            return enable_atomic_prompt(state, &app, id, &prompt_file_path(&app)?);
         }
         let _projection_guard = lock_projection()?;
 
@@ -588,14 +593,18 @@ impl PromptService {
     pub fn sync_to_live(state: &AppState, app: AppType) -> Result<(), AppError> {
         // Pi derives activation from its native AGENTS.md; its persisted prompt
         // rows are intentionally disabled and must not drive generic projection.
-        if matches!(app, AppType::ClaudeDesktop | AppType::Pi) {
+        // 停用的应用（`crate::scope`）不写提示词文件，重新启用时走 `resume_for_app`。
+        if matches!(app, AppType::ClaudeDesktop | AppType::Pi)
+            || !Feature::Prompts.enabled_for(&app)
+        {
             return Ok(());
         }
 
         let prompts = saved_prompts(state, &app)?;
         let warning = duplicate_enabled_prompt_warning(&prompts);
         let provider = Self::get_current_provider_for_app(state, &app)?;
-
+        let target_path = prompt_file_path(&app)?;
+        warn_if_prompt_shadowed(&app, &target_path);
         // Restore payloads contain the prompt rows, but not the live prompt
         // files. If the restored state has no effective prompt, leave the
         // existing local file untouched instead of treating that absence as
@@ -616,7 +625,10 @@ impl PromptService {
         state: &AppState,
         app: AppType,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::ClaudeDesktop | AppType::Pi) {
+        // 功能关着或应用停用着，连备份要读的目标文件也不碰
+        if matches!(app, AppType::ClaudeDesktop | AppType::Pi)
+            || !Feature::Prompts.enabled_for(&app)
+        {
             return Ok(());
         }
 
@@ -657,10 +669,24 @@ impl PromptService {
         Self::sync_to_live(state, app)
     }
 
+    /// 应用重新启用时调。文件还在就以它为准：停用期间手改的内容读回启用的那条，不拿库里的
+    /// 旧内容盖它（和重新打开提示词功能一致）；文件不在才按库里启用的那条写一份。
+    pub fn resume_for_app(state: &AppState, app: AppType) -> Result<(), AppError> {
+        if matches!(app, AppType::ClaudeDesktop | AppType::Pi)
+            || !Feature::Prompts.enabled_for(&app)
+        {
+            return Ok(());
+        }
+        if prompt_file_path(&app)?.exists() {
+            return Self::get_prompts(state, app).map(|_| ());
+        }
+        Self::sync_to_live(state, app)
+    }
+
     /// Best-effort projection for every Prompt-capable application.
     pub fn sync_all_to_live(state: &AppState) -> Result<(), AppError> {
         let mut failures = Vec::new();
-        for app in AppType::all() {
+        for app in Feature::Prompts.apps() {
             if matches!(app, AppType::ClaudeDesktop) {
                 continue;
             }
@@ -677,6 +703,40 @@ impl PromptService {
                 "部分应用 Prompt 同步失败: {}",
                 failures.join("; ")
             )))
+        }
+    }
+
+    /// 库里一条提示词都没有时，把这些应用现有的提示词文件各导成一条。启动时调，重新打开
+    /// 提示词功能时也调。只读客户端文件；功能关着或应用停用的自动跳过。
+    pub fn import_when_empty(state: &AppState) {
+        if !state.db.is_prompts_table_empty().unwrap_or(false) {
+            return;
+        }
+        log::info!("Prompts table empty, importing from live configurations...");
+        for app in [
+            AppType::Claude,
+            AppType::Codex,
+            AppType::Gemini,
+            AppType::GrokBuild,
+            AppType::OpenCode,
+            AppType::OpenClaw,
+            AppType::Hermes,
+            AppType::Pi,
+            AppType::Mcode,
+            AppType::WorkBuddy,
+            AppType::Codebuddy,
+            AppType::StepCode,
+        ] {
+            if !Feature::Prompts.enabled_for(&app) {
+                continue;
+            }
+            match Self::import_from_file_on_first_launch(state, app.clone()) {
+                Ok(count) if count > 0 => {
+                    log::info!("✓ Imported {count} prompt(s) for {}", app.as_str());
+                }
+                Ok(_) => log::debug!("○ No prompt file found for {}", app.as_str()),
+                Err(e) => log::warn!("✗ Failed to import prompt for {}: {e}", app.as_str()),
+            }
         }
     }
 
@@ -747,17 +807,80 @@ impl PromptService {
 }
 
 pub(crate) static MCODE_PROMPT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STEPCODE_PROMPT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn upsert_mcode_prompt(
+fn prompt_write_lock(app: &AppType) -> Option<&'static std::sync::Mutex<()>> {
+    match app {
+        AppType::Mcode => Some(&MCODE_PROMPT_LOCK),
+        AppType::StepCode => Some(&STEPCODE_PROMPT_LOCK),
+        _ => None,
+    }
+}
+
+fn save_prompts_in_transaction(
+    db: &crate::database::Database,
+    app: &AppType,
+    prompts: &IndexMap<String, Prompt>,
+) -> Result<(), AppError> {
+    if *app == AppType::Mcode {
+        return db.save_mcode_prompts(prompts);
+    }
+    let mut conn = crate::database::lock_recovering(&db.conn)?;
+    let transaction = conn
+        .transaction()
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    for prompt in prompts.values() {
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO prompts (
+                    id, app_type, name, content, description, enabled, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![
+                    prompt.id,
+                    app,
+                    prompt.name,
+                    prompt.content,
+                    prompt.description,
+                    prompt.enabled,
+                    prompt.created_at,
+                    prompt.updated_at,
+                ],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+    }
+    transaction
+        .commit()
+        .map_err(|e| AppError::Database(e.to_string()))
+}
+
+fn write_and_commit_prompt(
+    app: &AppType,
+    target_path: &Path,
+    content: &str,
+    commit: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    validate_prompt_content(app, content)?;
+    warn_if_prompt_shadowed(app, target_path);
+    crate::mcode_config::write_and_commit(
+        target_path,
+        || write_text_file(target_path, content),
+        commit,
+    )
+}
+
+fn upsert_atomic_prompt(
     state: &AppState,
+    app: &AppType,
     id: &str,
     prompt: Prompt,
     target_path: &Path,
 ) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK);
+    let _guard = prompt_write_lock(app).map(crate::sync_utils::lock_file_operation);
     let _projection_guard = lock_projection()?;
-    validate_prompt_content(&AppType::Mcode, &prompt.content)?;
-    let prompts = saved_prompts(state, &AppType::Mcode)?;
+    let mut prompt = prompt;
+    prompt.content = strip_managed_block(&prompt.content)?;
+    validate_prompt_content(app, &prompt.content)?;
+    let prompts = saved_prompts(state, app)?;
     let clear_live = !prompt.enabled
         && prompts.get(id).is_some_and(|previous| previous.enabled)
         && !prompts
@@ -765,30 +888,43 @@ fn upsert_mcode_prompt(
             .any(|(key, prompt)| key != id && prompt.enabled)
         && target_path.exists();
     if !prompt.enabled && !clear_live {
-        return state.db.save_prompt(&AppType::Mcode, &prompt);
+        return state.db.save_prompt(app, &prompt);
     }
     if let Some(existing) = read_optional_text_file(target_path)? {
         strip_managed_block(&existing)?;
     }
-    let content = compose_prompt(
-        &AppType::Mcode,
-        if clear_live { "" } else { &prompt.content },
-    )?;
-    crate::mcode_config::write_and_commit(
-        target_path,
-        || write_text_file(target_path, &content),
-        || state.db.save_prompt(&AppType::Mcode, &prompt),
-    )
+    let content = compose_prompt(app, if clear_live { "" } else { &prompt.content })?;
+    write_and_commit_prompt(app, target_path, &content, || {
+        state.db.save_prompt(app, &prompt)
+    })
+}
+
+fn upsert_mcode_prompt(
+    state: &AppState,
+    id: &str,
+    prompt: Prompt,
+    target_path: &Path,
+) -> Result<(), AppError> {
+    upsert_atomic_prompt(state, &AppType::Mcode, id, prompt, target_path)
 }
 
 fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK);
+    enable_atomic_prompt(state, &AppType::Mcode, id, target_path)
+}
+
+fn enable_atomic_prompt(
+    state: &AppState,
+    app: &AppType,
+    id: &str,
+    target_path: &Path,
+) -> Result<(), AppError> {
+    let _guard = prompt_write_lock(app).map(crate::sync_utils::lock_file_operation);
     let _projection_guard = lock_projection()?;
-    let mut prompts = saved_prompts(state, &AppType::Mcode)?;
+    let mut prompts = saved_prompts(state, app)?;
     let target = prompts
         .get(id)
         .ok_or_else(|| AppError::InvalidInput(format!("提示词 {id} 不存在")))?;
-    validate_prompt_content(&AppType::Mcode, &target.content)?;
+    validate_prompt_content(app, &target.content)?;
 
     let live_content = match std::fs::read_to_string(target_path) {
         Ok(content) => content,
@@ -827,12 +963,10 @@ fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result
     for (key, prompt) in &mut prompts {
         prompt.enabled = key == id;
     }
-    let content = compose_prompt(&AppType::Mcode, &prompts[id].content)?;
-    crate::mcode_config::write_and_commit(
-        target_path,
-        || write_text_file(target_path, &content),
-        || state.db.save_mcode_prompts(&prompts),
-    )
+    let content = compose_prompt(app, &prompts[id].content)?;
+    write_and_commit_prompt(app, target_path, &content, || {
+        save_prompts_in_transaction(&state.db, app, &prompts)
+    })
 }
 
 fn pi_active_prompt_id(

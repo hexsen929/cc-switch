@@ -264,6 +264,7 @@ mod tests {
             enabled: true,
             filter_tool_results: true,
             restore_reversible: false,
+            ..Default::default()
         })
         .unwrap();
         assert!(db.get_privacy_filter_config().unwrap().enabled);
@@ -274,6 +275,7 @@ mod tests {
                 enabled: true,
                 filter_tool_results: true,
                 restore_reversible: false,
+                ..Default::default()
             })
             .unwrap();
             assert!(db.get_privacy_filter_config().unwrap().enabled);

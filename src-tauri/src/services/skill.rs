@@ -24,6 +24,7 @@ use crate::error::format_skill_error;
 use crate::provider::Provider;
 
 mod repo_source;
+use crate::scope::Feature;
 use crate::services::skill_repo_tokens::{RepoTokenList, RepoTokenStore};
 use repo_source::RepoSource;
 
@@ -919,6 +920,9 @@ impl SkillService {
             AppType::Omp => {
                 return Ok(crate::omp_config::get_omp_agent_dir()?.join("skills"));
             }
+            AppType::StepCode => {
+                return Ok(crate::stepcode_config::get_stepcode_skills_dir()?);
+            }
             AppType::Agy => {
                 return Ok(crate::agy_config::customizations_dir().join("skills"));
             }
@@ -950,6 +954,7 @@ impl SkillService {
             AppType::Hermes => crate::hermes_config::get_hermes_dir().join("skills"),
             AppType::Pi => crate::pi_config::get_pi_agent_dir()?.join("skills"),
             AppType::Omp => crate::omp_config::get_omp_agent_dir()?.join("skills"),
+            AppType::StepCode => crate::stepcode_config::get_stepcode_skills_dir()?,
             AppType::Agy => crate::agy_config::customizations_dir().join("skills"),
             AppType::ZCode => crate::zcode_config::get_zcode_dir().join("skills"),
         })
@@ -1022,6 +1027,7 @@ impl SkillService {
     }
 
     fn validate_skill_storage_destination(ssot_dir: &Path) -> Result<()> {
+        // 不看启用：只比较路径；存储目录撞上任何一个应用的 Skills 目录都不行，停用的也一样
         for app in AppType::all() {
             if matches!(app, AppType::ClaudeDesktop) {
                 continue;
@@ -1350,6 +1356,7 @@ impl SkillService {
                         AppType::WorkBuddy,
                         AppType::Codebuddy,
                         AppType::Qoder,
+                        AppType::StepCode,
                     ] {
                         if skill.apps.is_enabled_for(&app) {
                             let destination = Self::get_distinct_app_skills_dir(&ssot_dir, &app)?
@@ -1446,6 +1453,7 @@ impl SkillService {
                     }
 
                     // 其他应用沿用既有的逐项容错行为。
+                    // 不看启用：卸载要清掉 CC Switch 自己部署的副本，否则停用的应用里会留下指向已删目录的链接
                     for app in AppType::all() {
                         if matches!(
                             app,
@@ -1459,7 +1467,21 @@ impl SkillService {
                                 | AppType::Omp
                                 | AppType::Copilot
                                 | AppType::Qoder
+                                | AppType::StepCode
                         ) {
+                            continue;
+                        }
+                        // 没勾选的应用里只清 CC Switch 放的，用户自己的同名 Skill 留着
+                        if !skill.apps.is_enabled_for(&app)
+                            && !Self::get_app_skills_dir(&app).is_ok_and(|dir| {
+                                Self::is_own_deployment(
+                                    &ssot_dir,
+                                    &dir.join(&directory),
+                                    &directory,
+                                    &app,
+                                )
+                            })
+                        {
                             continue;
                         }
                         let _ =
@@ -1561,6 +1583,7 @@ impl SkillService {
         let Some(ssot_dir) = Self::ssot_dir_matching_db(db)? else {
             return Ok(Vec::new());
         };
+        // 不看启用：和卸载一样，要清掉 CC Switch 自己建的失效链接，停用的应用里也不留
         let app_dirs: Vec<(AppType, PathBuf)> = AppType::all()
             .filter(|app| !matches!(app, AppType::ClaudeDesktop))
             .filter_map(|app| Self::get_app_skills_dir(&app).ok().map(|dir| (app, dir)))
@@ -1732,6 +1755,7 @@ impl SkillService {
                 AppType::WorkBuddy,
                 AppType::Codebuddy,
                 AppType::Qoder,
+                AppType::StepCode,
             ] {
                 if skills
                     .values()
@@ -1804,6 +1828,10 @@ impl SkillService {
                 result.errors.push(format!("{directory}: {error}"));
             }
         }
+
+        // 4. 刷新所有应用目录的 symlink（指向新 SSOT）
+        // 旧目录已经搬走：哪个应用没重链成功，它的 Skill 就指向不存在的路径，必须报出来。
+        // 不看启用：停用的应用里的链接也指向旧目录，不重链就全断了
         for app in AppType::all() {
             match Self::sync_to_app_unlocked(db, &app) {
                 Ok(failures) => result.errors.extend(failures.into_iter().map(|failure| {
@@ -1892,6 +1920,7 @@ impl SkillService {
     /// 启用：复制到应用目录
     /// 禁用：从应用目录删除
     pub fn toggle_app(db: &Arc<Database>, id: &str, app: &AppType, enabled: bool) -> Result<()> {
+        Feature::Skills.require_for(app)?;
         let _state_guard = skill_state_write_guard();
         if Self::indexed_ids(app)?.contains(id) {
             return Err(anyhow!(
@@ -1913,6 +1942,7 @@ impl SkillService {
                 | AppType::WorkBuddy
                 | AppType::Codebuddy
                 | AppType::Qoder
+                | AppType::StepCode
         ) {
             if !enabled && !skill.apps.is_enabled_for(app) {
                 return Ok(());
@@ -2008,7 +2038,7 @@ impl SkillService {
 
         // 收集所有待扫描的目录及其来源标签
         let mut scan_sources: Vec<(PathBuf, String)> = Vec::new();
-        for app in AppType::all() {
+        for app in Feature::Skills.apps() {
             if let Ok(d) = Self::get_app_skills_dir(&app) {
                 scan_sources.push((d, app.as_str().to_string()));
             }
@@ -2075,6 +2105,9 @@ impl SkillService {
         let mut imported = Vec::new();
         let mut skipped_native = Vec::new();
         let mut projection_failures = Vec::new();
+        let mut failed = Vec::new();
+        let mut skipped_mcode = Vec::new();
+        let mut not_enabled = Vec::new();
 
         // 将 lock 文件中发现的仓库保存到 skill_repos
         save_repos_from_lock(
@@ -2085,7 +2118,7 @@ impl SkillService {
 
         // 收集所有候选搜索目录
         let mut search_sources: Vec<(PathBuf, String)> = Vec::new();
-        for app in AppType::all() {
+        for app in Feature::Skills.apps() {
             if let Ok(d) = Self::get_app_skills_dir(&app) {
                 search_sources.push((d, app.as_str().to_string()));
             }
@@ -2132,10 +2165,15 @@ impl SkillService {
                 continue;
             }
 
-            // 复制到 SSOT
+            // 复制到 SSOT。先暂存再改名：中途失败若留下半份，下次导入会因为目录已存在
+            // 跳过复制，把半份当成完整的 Skill 入库
             let dest = ssot_dir.join(&dir_name);
             if !dest.exists() {
-                Self::copy_dir_recursive(&source, &dest)?;
+                if let Err(error) = Self::replace_dir_staged(&source, &dest) {
+                    log::warn!("导入 Skill {dir_name} 失败: {error:#}");
+                    failed.push(format!("{dir_name}: {error:#}"));
+                    continue;
+                }
             }
 
             // 解析元数据
@@ -2158,6 +2196,7 @@ impl SkillService {
                 AppType::WorkBuddy,
                 AppType::Codebuddy,
                 AppType::Qoder,
+                AppType::StepCode,
             ] {
                 if apps.is_enabled_for(&app) {
                     let projection = (|| -> Result<()> {
@@ -2196,6 +2235,35 @@ impl SkillService {
                         skipped_native.push(format!("{dir_name} ({}): {error}", app.as_str()));
                         continue 'imports;
                     }
+                }
+            }
+            // 勾选的应用里还没有这个 Skill（它是在别处发现的）：导入时就投影过去。
+            // 只存标志的话，界面显示已启用、应用却读不到，要等下次切换供应商才补上。
+            // 已经在应用目录里的保持原样；投影失败就不记这个应用的启用，
+            // 让库里的标志始终等于磁盘上的事实。
+            for app in Feature::Skills.apps() {
+                if matches!(
+                    app,
+                    AppType::Pi
+                        | AppType::Mcode
+                        | AppType::Agy
+                        | AppType::Kimi
+                        | AppType::Dsh
+                        | AppType::Codebuddy
+                        | AppType::Omp
+                        | AppType::Copilot
+                        | AppType::WorkBuddy
+                        | AppType::Qoder
+                        | AppType::StepCode
+                ) || !apps.is_enabled_for(&app)
+                    || Self::skill_exists_in_app(&dir_name, &app)
+                {
+                    continue;
+                }
+                if let Err(error) = Self::sync_to_app_dir(&dir_name, &app) {
+                    log::warn!("导入 Skill {dir_name} 时同步到 {app:?} 失败: {error:#}");
+                    apps.set_enabled_for(&app, false);
+                    not_enabled.push(format!("{dir_name} ({}): {error:#}", app.as_str()));
                 }
             }
 
@@ -2241,6 +2309,7 @@ impl SkillService {
                             | AppType::WorkBuddy
                             | AppType::Codebuddy
                             | AppType::Qoder
+                            | AppType::StepCode
                     )
                 {
                     continue;
@@ -2306,6 +2375,15 @@ impl SkillService {
         log::info!("成功导入 {} 个 Skills", imported.len());
 
         let mut problems = Vec::new();
+        if !failed.is_empty() {
+            problems.push(format!("failed to import: {}", failed.join("; ")));
+        }
+        if !skipped_mcode.is_empty() {
+            problems.push(format!(
+                "skipped MiniMax Code entries: {}",
+                skipped_mcode.join("; ")
+            ));
+        }
         if !skipped_native.is_empty() {
             problems.push(format!(
                 "skipped native Skill entries: {}",
@@ -2317,6 +2395,9 @@ impl SkillService {
                 "could not apply app projection: {}",
                 projection_failures.join("; ")
             ));
+        }
+        if !not_enabled.is_empty() {
+            problems.push(format!("could not enable: {}", not_enabled.join("; ")));
         }
 
         if problems.is_empty() {
@@ -2470,7 +2551,7 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
     }
 
     // 扫描各应用目录
-    for app in AppType::all() {
+    for app in Feature::Skills.apps() {
         let app_dir = match SkillService::get_app_skills_dir(&app) {
             Ok(d) => d,
             Err(_) => continue,

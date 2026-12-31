@@ -6,7 +6,7 @@ import type { SessionMeta, SessionTextRange } from "@/types";
 
 export const UNKNOWN_PROJECT_DIR_KEY = "__unknown_project_dir__";
 
-/** 会话来源：18 个应用（Claude Desktop 没有自己的会话记录，用 Claude Code 的）。 */
+/** 会话来源：19 个应用（Claude Desktop 没有自己的会话记录，用 Claude Code 的）。 */
 export const SESSION_APP_IDS = [
   "claude",
   "codex",
@@ -26,6 +26,7 @@ export const SESSION_APP_IDS = [
   "workbuddy",
   "zcode",
   "qoder",
+  "stepcode",
 ] as const satisfies readonly AppId[];
 
 export type SessionAppId = (typeof SESSION_APP_IDS)[number];
@@ -64,6 +65,7 @@ export const SESSION_SOURCE_PATHS: Record<SessionAppId, string[]> = {
     "<app data>/orca/agy-sessions/<chat>/brain/<conversation>/.system_generated/logs",
   ],
   copilot: ["~/.copilot/session-state"],
+  stepcode: ["~/.stepcode/agent/sessions"],
 };
 
 export const isReadOnlySession = (session: SessionMeta) =>

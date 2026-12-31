@@ -1,14 +1,5 @@
 {
-  "languages": [
-    "zh",
-    "zh-TW",
-    "en",
-    "de",
-    "ja",
-    "ko",
-    "ru",
-    "tr"
-  ],
+  "languages": ["zh", "zh-TW", "en", "de", "ja", "ko", "ru", "tr", "pt-BR"],
   "localeToLanguage": {
     "": "zh",
     "zh": "zh",
@@ -40,6 +31,6 @@
     "en-US": "en",
     "fr-FR": "en",
     "es": "en",
-    "pt-BR": "en"
+    "pt-BR": "pt-BR"
   }
 }

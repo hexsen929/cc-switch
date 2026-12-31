@@ -103,6 +103,7 @@ import {
   type FetchedModel,
 } from "@/lib/api/model-fetch";
 import { CustomUserAgentField } from "./CustomUserAgentField";
+import { ProviderProxyField } from "./ProviderProxyField";
 import {
   FetchedModelPicker,
   type FetchedModelSelection,
@@ -255,6 +256,8 @@ interface CodexFormFieldsProps {
   /** DeepSeek 峰谷计价；不传 onPeakPricingChange 就不显示 */
   peakPricing?: boolean;
   onPeakPricingChange?: (value: boolean | undefined) => void;
+  proxyUrl: string;
+  onProxyUrlChange: (value: string) => void;
   localProxyHeadersOverride: string;
   onLocalProxyHeadersOverrideChange: (value: string) => void;
   localProxyBodyOverride: string;
@@ -524,6 +527,8 @@ export function CodexFormFields({
   onBillingMultiplierChange,
   peakPricing,
   onPeakPricingChange,
+  proxyUrl,
+  onProxyUrlChange,
   localProxyHeadersOverride,
   onLocalProxyHeadersOverrideChange,
   localProxyBodyOverride,
@@ -636,6 +641,7 @@ export function CodexFormFields({
       !!customUserAgent ||
       !!billingMultiplier ||
       peakPricing !== undefined ||
+      !!proxyUrl.trim() ||
       hasRequestOverrides ||
       toolCallBridge ||
       modelAliases.length > 0,
@@ -791,8 +797,11 @@ export function CodexFormFields({
         runModelFetch(
           () =>
             selectedGitHubAccountId
-              ? copilotGetModelsForAccount(selectedGitHubAccountId)
-              : copilotGetModels(),
+              ? copilotGetModelsForAccount(
+                  selectedGitHubAccountId,
+                  proxyUrl.trim() || undefined,
+                )
+              : copilotGetModels(proxyUrl.trim() || undefined),
           (options) => {
             const usableModels = options.models.filter((model) =>
               isCopilotModelSupportedByCodex(model, copilotApiFormat),
@@ -935,6 +944,7 @@ export function CodexFormFields({
               requestHeaders: modelFetchRequestHeaders(
                 localProxyHeadersOverride,
               ),
+              proxyUrl: proxyUrl.trim() || undefined,
             },
           ),
         receiveModels,
@@ -951,6 +961,7 @@ export function CodexFormFields({
       isFullUrl,
       isGeminiNativeFormat,
       customUserAgent,
+      proxyUrl,
       isCopilotPreset,
       copilotApiFormat,
       isCopilotAuthenticated,
@@ -2244,6 +2255,7 @@ export function CodexFormFields({
       showFullUrlToggle ||
       (showFormatFields && isAnthropicFormat) ||
       showReasoning ||
+      !!proxyUrl.trim() ||
       (appId === "codex" && isChatFormat && !!onToolCallBridgeChange) ||
       !!onModelAliasesChange ||
       userAgentAndOverrides !== null;
@@ -2337,6 +2349,11 @@ export function CodexFormFields({
                   geminiNative={isGeminiNativeFormat}
                 />
               )}
+              <ProviderProxyField
+                id="codex-provider-proxy-url"
+                value={proxyUrl}
+                onChange={onProxyUrlChange}
+              />
               {showFormatFields &&
                 isAnthropicFormat &&
                 impersonateClaudeCodeToggle}
@@ -2688,6 +2705,11 @@ export function CodexFormFields({
             )}
 
             {aliasField}
+            <ProviderProxyField
+              id="codex-provider-proxy-url"
+              value={proxyUrl}
+              onChange={onProxyUrlChange}
+            />
 
             {userAgentAndOverrides && (
               <div

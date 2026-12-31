@@ -6,6 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 import { CodexFormFields } from "@/components/providers/forms/CodexFormFields";
 import { Form } from "@/components/ui/form";
 
+vi.mock("@/hooks/useGlobalProxy", () => ({
+  useGlobalProxyUrl: () => ({ data: null }),
+  useTestProxy: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/hooks/useModelMetadataFill", () => ({
   useModelMetadataFill: () => () => {},
 }));
@@ -51,6 +56,8 @@ function codexFormProps(
     speedTestEndpoints: [],
     customUserAgent: "",
     onCustomUserAgentChange: vi.fn(),
+    proxyUrl: "",
+    onProxyUrlChange: vi.fn(),
     localProxyHeadersOverride: "",
     onLocalProxyHeadersOverrideChange: vi.fn(),
     localProxyBodyOverride: "",
@@ -338,6 +345,30 @@ describe("CodexFormFields Auto Review model", () => {
     );
     expect(autoReviewInput()).toHaveValue("reviewer-not-in-list");
     expect(onAutoReviewModelChange).not.toHaveBeenCalled();
+  });
+
+  it("shows a pick that left the list as the default", () => {
+    renderCodexForm({
+      catalogModels: [{ model: "deepseek-v4-pro" }],
+      onCatalogModelsChange: vi.fn(),
+      autoReviewModel: "deepseek-v4-flash",
+      onAutoReviewModelChange: vi.fn(),
+    });
+    expect(autoReviewSelect()!.textContent).toBe("主模型自己审批（默认）");
+  });
+
+  it("is disabled with Codex's default and an explanation when the card has no list", () => {
+    renderCodexForm({
+      catalogModels: [],
+      onCatalogModelsChange: vi.fn(),
+      onAutoReviewModelChange: vi.fn(),
+    });
+    const trigger = autoReviewSelect()!;
+    expect(trigger).toBeDisabled();
+    expect(trigger.textContent).toBe("Codex 默认（codex-auto-review）");
+    expect(
+      screen.getByText(/没有模型列表时用官方的 codex-auto-review 审批/),
+    ).toBeTruthy();
   });
 
   it("is hidden for the official card", () => {

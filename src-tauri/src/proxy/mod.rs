@@ -48,6 +48,7 @@ pub mod session;
 pub mod smart_intent;
 pub(crate) mod sse;
 pub(crate) mod switch_lock;
+mod system_position_error;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;

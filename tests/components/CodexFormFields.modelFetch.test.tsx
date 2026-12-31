@@ -25,6 +25,11 @@ import {
   type FetchedModel,
 } from "@/lib/api/model-fetch";
 
+vi.mock("@/hooks/useGlobalProxy", () => ({
+  useGlobalProxyUrl: () => ({ data: null }),
+  useTestProxy: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/lib/api/copilot", () => ({
   copilotGetModels: vi.fn(),
   copilotGetModelsForAccount: vi.fn(),
@@ -134,6 +139,8 @@ function makeProps(kind: ProviderKind): Props {
     speedTestEndpoints: [],
     customUserAgent: "",
     onCustomUserAgentChange: vi.fn(),
+    proxyUrl: "",
+    onProxyUrlChange: vi.fn(),
     localProxyHeadersOverride: "",
     onLocalProxyHeadersOverrideChange: vi.fn(),
     localProxyBodyOverride: "",
@@ -260,6 +267,7 @@ describe("Codex model-fetch lifecycle", () => {
       if (kind === "copilot") {
         expect(copilotGetModelsForAccount).toHaveBeenCalledWith(
           "github-account",
+          undefined,
         );
       } else if (kind === "xai") {
         expect(fetchXaiOauthModels).toHaveBeenCalledWith("xai-account");
@@ -476,6 +484,7 @@ describe("Codex model-fetch lifecycle", () => {
     const props = {
       ...makeProps("copilot"),
       selectedGitHubAccountId: null,
+      proxyUrl: "socks5://localhost:7890",
       codexModel: "unavailable",
       catalogModels: [{ model: "model-1", contextWindow: 200_000 }],
     };
@@ -486,6 +495,7 @@ describe("Codex model-fetch lifecycle", () => {
       expect(props.onModelChange).toHaveBeenCalledWith("model-1"),
     );
     expect(copilotGetModels).toHaveBeenCalledTimes(1);
+    expect(copilotGetModels).toHaveBeenCalledWith("socks5://localhost:7890");
     expect(copilotGetModelsForAccount).not.toHaveBeenCalled();
     expect(props.onCatalogModelsChange).toHaveBeenCalledWith([
       expect.objectContaining({ model: "model-1", contextWindow: 400_000 }),
