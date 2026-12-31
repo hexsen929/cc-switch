@@ -2296,7 +2296,7 @@ impl SkillService {
             // provider 禁用不能把它改成关闭，provider 启用也可放开未勾选的应用。
             // 有效且已存在的原目录保持原样；明确禁用的投影可移除，源已复制到 SSOT。
             // 没勾选且没有 provider 禁用时，保留既有的导入源目录语义。
-            for app in AppType::all() {
+            for app in crate::scope::enabled_apps() {
                 if !Self::is_sync_managed_app(&app)
                     || matches!(
                         app,

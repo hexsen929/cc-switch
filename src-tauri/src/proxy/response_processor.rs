@@ -171,8 +171,11 @@ fn prepare_streaming_headers(
         timeout_config.keepalive_secs = 0;
         timeout_config.loop_guard = false;
     }
-    // Keep completion logging observable even when the upstream supplied a Content-Length.
-    headers.remove(axum::http::header::CONTENT_LENGTH);
+    // Preserve the exact length for opaque compressed bytes. For readable streams,
+    // remove a stale length so the completion event is polled and usage logging finishes.
+    if get_content_encoding(&headers).is_none() {
+        headers.remove(axum::http::header::CONTENT_LENGTH);
+    }
     headers
 }
 

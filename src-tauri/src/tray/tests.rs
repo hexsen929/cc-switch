@@ -313,16 +313,19 @@ fn languages_match_shared_fixture() {
             )
         })
         .collect();
-    let expected = serde_json::to_string_pretty(&serde_json::json!({
+    let expected = serde_json::json!({
         "languages": crate::settings::LANGUAGES,
         "localeToLanguage": locale_to_language,
-    }))
-    .unwrap()
-        + "\n";
+    });
     if std::env::var_os("CC_SWITCH_UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &expected).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&expected).unwrap() + "\n",
+        )
+        .unwrap();
     }
-    let actual = std::fs::read_to_string(&path).unwrap();
+    let actual: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+        .expect("tests/config/languages.json must be valid JSON");
     assert_eq!(
         actual, expected,
         "tests/config/languages.json 和后端语言表不一致；确认改动后用 CC_SWITCH_UPDATE_GOLDEN=1 重新生成，再同步 src/i18n/languages.ts"

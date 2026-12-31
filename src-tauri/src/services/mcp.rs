@@ -682,6 +682,7 @@ impl McpService {
                     | AppType::Omp
                     | AppType::Copilot
                     | AppType::WorkBuddy
+                    | AppType::StepCode
             ) {
                 continue; // Already removed before deleting the managed record.
             }
@@ -879,6 +880,7 @@ impl McpService {
                     | AppType::Omp
                     | AppType::Copilot
                     | AppType::WorkBuddy
+                    | AppType::StepCode
             ) {
                 Self::remove_server_from_app(state, &server.id, app)
             } else {

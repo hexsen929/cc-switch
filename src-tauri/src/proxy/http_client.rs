@@ -305,20 +305,19 @@ pub(crate) fn upstream_for_provider(
     provider_proxy: Option<&str>,
 ) -> Result<(Option<String>, Client), String> {
     if is_loopback_url(url) {
-        return Ok((None, direct_client()));
+        return Ok((None, direct_no_redirect_client()?));
     }
-    let (global_proxy, global_client) = PROXY_STATE
-        .read()
-        .ok()
-        .map(|state| (state.proxy_url.clone(), state.client.clone()))
-        .unwrap_or((None, None));
+    let (global_proxy, global_client) = get_or_init_secondary(SecondarySlot::NoRedirect)?;
     if let Some(proxy) = global_proxy {
-        return Ok((Some(proxy), global_client.unwrap_or_else(fallback_client)));
+        return Ok((Some(proxy), global_client));
     }
     if let Some(proxy) = normalize_provider_proxy(provider_proxy) {
-        return Ok((Some(proxy.to_string()), cached_provider_client(proxy)?));
+        return Ok((
+            Some(proxy.to_string()),
+            cached_no_redirect_provider_client(proxy)?,
+        ));
     }
-    Ok((None, global_client.unwrap_or_else(fallback_client)))
+    Ok((None, global_client))
 }
 
 /// 供应商级代理客户端缓存容量上限：避免测速/拉取模型试错时无限累积连接池
