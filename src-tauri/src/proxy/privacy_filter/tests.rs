@@ -1143,6 +1143,7 @@ fn custom_keyword_and_regex_rules_work_with_placeholders() {
     let config = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![
             // 含正则元字符，字面匹配不应被当成正则解释
             custom_rule(
@@ -1210,6 +1211,7 @@ fn custom_rules_take_priority_and_remain_idempotent_across_passes() {
     let config = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![
             // 与内置邮箱规则起点相同，自定义占位符优先
             custom_rule(
@@ -1301,6 +1303,7 @@ fn custom_rules_take_priority_and_remain_idempotent_across_passes() {
     let builtin_ph_filter = Filter::from_config(&PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![custom_rule(
             "email-word",
             PrivacyRuleMatchType::Keyword,
@@ -1362,6 +1365,7 @@ fn builtin_rule_overrides_cover_pii_heuristics_and_gitleaks() {
     let config = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: Vec::new(),
         builtin_overrides: overrides,
     };
@@ -1390,6 +1394,7 @@ fn builtin_rule_overrides_cover_pii_heuristics_and_gitleaks() {
     let ctx_filter = Filter::from_config(&PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: Vec::new(),
         builtin_overrides: disable_ctx,
     });
@@ -1446,6 +1451,7 @@ fn builtin_catalog_normalization_and_validation() {
     let mut config = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: Vec::new(),
         builtin_overrides: noop_overrides,
     };
@@ -1465,6 +1471,7 @@ fn builtin_catalog_normalization_and_validation() {
     let bad_config = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![
             custom_rule("empty", PrivacyRuleMatchType::Keyword, "  ", false, ""),
             custom_rule(
@@ -1498,6 +1505,7 @@ fn builtin_catalog_normalization_and_validation() {
     let regex_ci_cfg = PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![custom_rule(
             "re-flag-ignored",
             PrivacyRuleMatchType::Regex,
@@ -1521,6 +1529,7 @@ fn unbracketed_custom_placeholders_do_not_exempt_plain_words_in_source() {
     let plain_filter = Filter::from_config(&PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![custom_rule(
             "alice-to-admin",
             PrivacyRuleMatchType::Keyword,
@@ -1547,6 +1556,7 @@ fn unbracketed_custom_placeholders_do_not_exempt_plain_words_in_source() {
     let bracketed_filter = Filter::from_config(&PrivacyFilterConfig {
         enabled: true,
         filter_tool_results: false,
+        restore_reversible: false,
         custom_rules: vec![
             custom_rule(
                 "alice-bracketed",

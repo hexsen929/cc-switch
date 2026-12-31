@@ -1465,7 +1465,7 @@ impl RequestForwarder {
                         provider: Some(provider.clone()),
                         outbound_model: None,
                     })?;
-                    self.prepare_provider_body(&mut provider_body, provider);
+                    self.prepare_provider_body(&mut provider_body, &attempt);
                     continue;
                 }
 

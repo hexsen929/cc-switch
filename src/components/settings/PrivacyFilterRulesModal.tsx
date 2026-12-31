@@ -250,12 +250,14 @@ export function PrivacyFilterRulesModal({
     () => ({
       enabled: config.enabled,
       filterToolResults: config.filterToolResults,
+      restoreReversible: config.restoreReversible ?? false,
       customRules: draftCustomRules,
       builtinOverrides: normalizedOverrides,
     }),
     [
       config.enabled,
       config.filterToolResults,
+      config.restoreReversible,
       draftCustomRules,
       normalizedOverrides,
     ],

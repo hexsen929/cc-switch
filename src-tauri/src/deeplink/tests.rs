@@ -400,9 +400,9 @@ fn test_disabled_claude_prompt_import_does_not_rewrite_live_files() {
     let db = Arc::new(Database::memory().expect("create memory db"));
     let state = AppState::new(db);
 
-    let prompt_id = import_prompt_from_deeplink(&state, request).expect("import prompt");
+    let imported = import_prompt_from_deeplink(&state, request).expect("import prompt");
     let prompts = state.db.get_prompts(&AppType::Claude).expect("get prompts");
-    let prompt = prompts.get(&prompt_id).expect("prompt saved");
+    let prompt = prompts.get(&imported.id).expect("prompt saved");
 
     assert!(!prompt.enabled);
     let append_config = crate::claude_append_instructions::get_config(&state.db)

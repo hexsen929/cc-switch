@@ -6,12 +6,12 @@ use crate::config::write_text_file;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::validate_prompt_content;
+use crate::prompt_files::warn_if_prompt_shadowed;
 use crate::prompt_files::{
     claude_managed_prompt_file_path, claude_managed_prompt_path_from_target,
     ensure_claude_managed_import, prompt_file_path, read_live_prompt_content,
     remove_claude_managed_import,
 };
-use crate::prompt_files::{prompt_file_path, validate_prompt_content, warn_if_prompt_shadowed};
 use crate::provider::{Provider, ProviderPromptOverrideMode};
 use crate::scope::Feature;
 use crate::services::pi_prompt_files::PiAgentsFileGuard;

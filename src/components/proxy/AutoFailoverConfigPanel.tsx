@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { HelpTip } from "@/components/ui/help-tip";
-import { Info, Save, Loader2 } from "lucide-react";
+import { Save, Loader2 } from "lucide-react";
 import { toast } from "@/lib/toast";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
 import { proxyApi } from "@/lib/api/proxy";
@@ -358,16 +358,6 @@ export function AutoFailoverConfigPanel({
             <AlertDescription>{String(error)}</AlertDescription>
           </Alert>
         )}
-
-        <Alert className="border-border-strong bg-subtle">
-          <Info className="h-4 w-4" />
-          <AlertDescription className="text-sm">
-            {t(
-              "proxy.autoFailover.info",
-              "当故障转移队列中配置了多个供应商时，系统会在请求失败时按优先级顺序依次尝试。当某个供应商连续失败达到阈值时，熔断器会打开并在一段时间内跳过该供应商。",
-            )}
-          </AlertDescription>
-        </Alert>
 
         {/* Provider 级路由策略（Fork 扩展） */}
         <div className="space-y-3 rounded-lg border border-white/10 bg-subtle p-4">

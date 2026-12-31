@@ -153,7 +153,7 @@ where
         .map(|(retry_quota, _)| retry_quota)
 }
 
-async fn query_codex_oauth_quota_for(
+pub(crate) async fn query_codex_oauth_quota_for(
     manager: &CodexOAuthManager,
     id: &str,
 ) -> Result<SubscriptionQuota, String> {

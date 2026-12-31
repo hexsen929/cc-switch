@@ -507,7 +507,7 @@ impl ReversibleMask {
         placeholders: &Placeholders,
     ) -> Result<(String, usize), ReversibleMaskError> {
         self.touch()?;
-        let spans = global().detect(text);
+        let spans = global().detect(text, placeholders);
         if spans.is_empty() {
             return Ok((text.to_owned(), 0));
         }
@@ -539,7 +539,7 @@ impl ReversibleMask {
             let original = &text[span.start..span.end];
             // Existing one-way placeholders are already masked and must stay
             // idempotent across the forwarder's several filtering passes.
-            if placeholders.label(span.kind) == original {
+            if span.replacement.resolve(placeholders) == original {
                 continue;
             }
             // Our own opaque token may look like a high-entropy secret to a
@@ -1044,7 +1044,6 @@ struct Redactor<'a> {
 }
 
 /// 使用默认规则脱敏请求体里的文本内容，返回命中数。
-#[cfg(test)]
 pub fn redact_request_body(
     body: &mut Value,
     placeholders: &Placeholders,
@@ -1076,6 +1075,8 @@ pub fn redact_request_body_with_config(
         filter: custom_filter.as_deref().unwrap_or_else(|| global()),
         placeholders,
         tool_results: config.filter_tool_results,
+        reversible: None,
+        failure: Mutex::new(None),
     };
     redact_body(&r, body)
 }

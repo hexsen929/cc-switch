@@ -295,6 +295,7 @@ impl PanelTexts {
                 open_panel: "Abrir painel rápido",
                 config_tab: "Configuração",
                 usage_tab: "Uso",
+                route_tab: "Rotas",
                 resets_in: "Redefine em {when}",
                 duration_days: "{n}d",
                 duration_hours: "{n}h",

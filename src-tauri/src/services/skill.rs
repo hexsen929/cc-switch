@@ -2105,9 +2105,6 @@ impl SkillService {
         let mut imported = Vec::new();
         let mut skipped_native = Vec::new();
         let mut projection_failures = Vec::new();
-        let mut failed = Vec::new();
-        let mut skipped_mcode = Vec::new();
-        let mut not_enabled = Vec::new();
 
         // 将 lock 文件中发现的仓库保存到 skill_repos
         save_repos_from_lock(
@@ -2375,15 +2372,6 @@ impl SkillService {
         log::info!("成功导入 {} 个 Skills", imported.len());
 
         let mut problems = Vec::new();
-        if !failed.is_empty() {
-            problems.push(format!("failed to import: {}", failed.join("; ")));
-        }
-        if !skipped_mcode.is_empty() {
-            problems.push(format!(
-                "skipped MiniMax Code entries: {}",
-                skipped_mcode.join("; ")
-            ));
-        }
         if !skipped_native.is_empty() {
             problems.push(format!(
                 "skipped native Skill entries: {}",
@@ -2395,9 +2383,6 @@ impl SkillService {
                 "could not apply app projection: {}",
                 projection_failures.join("; ")
             ));
-        }
-        if !not_enabled.is_empty() {
-            problems.push(format!("could not enable: {}", not_enabled.join("; ")));
         }
 
         if problems.is_empty() {

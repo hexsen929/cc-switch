@@ -26,6 +26,9 @@ test = false
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }
 
+[features]
+test-hooks = []
+
 [dependencies]
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde = { version = "1.0", features = ["derive"] }

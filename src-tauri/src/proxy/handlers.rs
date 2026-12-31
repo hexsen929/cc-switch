@@ -6440,6 +6440,7 @@ data: [DONE]\n\n";
                     upstream_model: "m".into(),
                     original_model: "m".into(),
                 }),
+                None,
             )
             .await
             .unwrap();

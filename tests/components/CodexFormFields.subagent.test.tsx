@@ -347,28 +347,25 @@ describe("CodexFormFields Auto Review model", () => {
     expect(onAutoReviewModelChange).not.toHaveBeenCalled();
   });
 
-  it("shows a pick that left the list as the default", () => {
+  it("keeps an auto-review model that is not in the catalog", () => {
     renderCodexForm({
       catalogModels: [{ model: "deepseek-v4-pro" }],
       onCatalogModelsChange: vi.fn(),
       autoReviewModel: "deepseek-v4-flash",
       onAutoReviewModelChange: vi.fn(),
     });
-    expect(autoReviewSelect()!.textContent).toBe("主模型自己审批（默认）");
+    expect(autoReviewInput()).toHaveValue("deepseek-v4-flash");
   });
 
-  it("is disabled with Codex's default and an explanation when the card has no list", () => {
+  it("leaves the auto-review model empty when the card has no list", () => {
     renderCodexForm({
       catalogModels: [],
       onCatalogModelsChange: vi.fn(),
       onAutoReviewModelChange: vi.fn(),
     });
-    const trigger = autoReviewSelect()!;
-    expect(trigger).toBeDisabled();
-    expect(trigger.textContent).toBe("Codex 默认（codex-auto-review）");
-    expect(
-      screen.getByText(/没有模型列表时用官方的 codex-auto-review 审批/),
-    ).toBeTruthy();
+    expect(autoReviewInput()).toHaveValue("");
+    expect(autoReviewInput()).not.toBeDisabled();
+    expect(screen.getByText(/无需添加到模型列表/)).toBeTruthy();
   });
 
   it("is hidden for the official card", () => {

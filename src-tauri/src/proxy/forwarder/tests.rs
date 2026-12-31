@@ -63,6 +63,7 @@ async fn ordinary_forwarding_does_not_follow_credentialed_redirects() {
             false,
             false,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -142,6 +143,7 @@ fn opencode_classifier_disables_thinking_and_allows_rectifier_replay() {
         "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/go/anthropic"
     }}));
     let attempt = Attempt {
+        smart: None,
         app_type: &AppType::Claude,
         method: &http::Method::POST,
         provider: &provider,
@@ -184,6 +186,7 @@ fn opencode_classifier_respects_request_shape_and_upstream_model() {
         "ANTHROPIC_MODEL": "claude-sonnet-5.6"
     }}));
     let attempt = Attempt {
+        smart: None,
         app_type: &AppType::Claude,
         method: &http::Method::POST,
         provider: &provider,
@@ -390,6 +393,7 @@ async fn gateway_official_codex_is_rejected_before_native_session_access() {
             &Attempt {
                 smart: None,
                 app_type: &AppType::Codex,
+                provider_proxy: None,
                 method: &http::Method::POST,
                 provider: &provider,
                 endpoint: "/v1/responses",
@@ -6196,6 +6200,7 @@ mod bookkeeping {
             enabled: true,
             filter_tool_results: false,
             restore_reversible: false,
+            ..Default::default()
         });
 
         let result = send(
@@ -7540,6 +7545,7 @@ mod bookkeeping {
         local.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!(up.base_url);
         card.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!("https://opencode.ai/zen/go");
         let attempt = Attempt {
+            smart: None,
             app_type: &AppType::Claude,
             method: &http::Method::POST,
             provider: &card,

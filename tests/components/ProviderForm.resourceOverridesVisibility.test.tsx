@@ -17,6 +17,11 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+vi.mock("@/hooks/useGlobalProxy", () => ({
+  useGlobalProxyUrl: () => ({ data: null }),
+  useTestProxy: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/hooks/useOpenClaw", () => ({
   useOpenClawLiveProviderIds: () => ({ data: [], isLoading: false }),
 }));

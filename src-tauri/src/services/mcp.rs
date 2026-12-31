@@ -196,12 +196,7 @@ impl McpService {
         let live_apps = live_flags(&server.apps);
 
         // Keep our disabled OMP tombstone in step with edits while the checkbox is off.
-        let managed_omp = Feature::Mcp.enabled_for(&AppType::Omp)
-            && (live_apps.omp
-                || prev_apps.omp
-                || previous.as_ref().is_some_and(|saved| {
-                    mcp::omp::is_disabled_managed(&saved.id, &saved.server).unwrap_or(false)
-                }));
+        let managed_omp = server.apps.omp || prev_apps.omp;
         // Native MCP writes and managed state commit together.
         let save_with_copilot = || {
             if live_apps.copilot || prev_apps.copilot {
@@ -474,11 +469,6 @@ impl McpService {
                 }
             }
 
-            if !server.apps.omp && Feature::Mcp.enabled_for(&AppType::Omp) {
-                if let Err(err) = mcp::omp::remove_disabled_if_managed(id, &server.server) {
-                    log::warn!("Cleaning disabled Oh My Pi MCP '{id}' failed: {err}");
-                }
-            }
             // 从所有应用的 live 配置中移除
             Self::remove_server_from_all_apps(state, id, &server)?;
             Ok(true)

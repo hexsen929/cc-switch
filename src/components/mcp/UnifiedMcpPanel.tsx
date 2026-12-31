@@ -322,7 +322,16 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
       status: "refreshed" | "notRunning" | "unsupported" | "failed";
     }>,
   ) => {
-    const pending = outcomes.find((outcome) => outcome.status !== "refreshed");
+    const knownStatuses = new Set([
+      "refreshed",
+      "notRunning",
+      "unsupported",
+      "failed",
+    ]);
+    const pending = outcomes.find(
+      (outcome) =>
+        knownStatuses.has(outcome.status) && outcome.status !== "refreshed",
+    );
     if (pending) {
       toast.warning(t(`mcpPage.codexReload.${pending.status}`), {
         closeButton: true,

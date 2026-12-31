@@ -121,6 +121,7 @@ import { PeakPricingField } from "./PeakPricingField";
 import { cn } from "@/lib/utils";
 import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
+import { useTypedModelId } from "@/hooks/useTypedModelId";
 import { codexPresetModelSources } from "@/config/presetModelMetadata";
 import {
   fillCodexCatalogModel,
@@ -976,6 +977,7 @@ export function CodexFormFields({
     ],
   );
 
+  const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
     baseUrl: codexBaseUrl,
     presets: codexPresetModelSources,
@@ -1768,6 +1770,9 @@ export function CodexFormFields({
                           model: event.target.value,
                         })
                       }
+                      {...typedModelId((id) =>
+                        fillCatalogRowMetadata(row.rowId, id.trim()),
+                      )}
                       placeholder={t("codexConfig.catalogModelPlaceholder", {
                         defaultValue: "例如: deepseek-flash",
                       })}

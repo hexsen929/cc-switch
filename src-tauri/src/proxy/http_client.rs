@@ -268,11 +268,7 @@ pub(crate) fn upstream_for_url(url: &str) -> Result<(Option<String>, Client), St
     if is_loopback_url(url) {
         return Ok((None, direct_no_redirect_client()?));
     }
-    let proxy_url = PROXY_STATE
-        .read()
-        .ok()
-        .and_then(|state| state.proxy_url.clone());
-    Ok((proxy_url, get_or_init_secondary(SecondarySlot::NoRedirect)?))
+    get_or_init_secondary(SecondarySlot::NoRedirect)
 }
 
 /// 供应商级代理地址：trim 后为空视为未设置

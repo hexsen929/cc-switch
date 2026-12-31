@@ -56,7 +56,8 @@ function runBlock(source: string, name: string, stepIndent: string) {
     .map((line) =>
       line.startsWith(bodyIndent) ? line.slice(bodyIndent.length) : line,
     )
-    .join("\n");
+    .join("\n")
+    .replaceAll("${{ secrets.APPLE_CERTIFICATE }}", "$APPLE_CERTIFICATE");
 }
 
 it("keeps shell syntax in the Tauri signing password literal", () => {
