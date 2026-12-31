@@ -2036,7 +2036,8 @@
       "alltokens": "AllTokens 秉持「穩定為基，真實為本」，致力於讓每一次 AI 呼叫都穩定、真實、值得託付：服務可靠、計費透明，一個平台接入 GPT、Claude、Gemini、Grok、DeepSeek、GLM、Kimi 等主流模型，按量計費、支援額度上限。註冊即送 1 美元體驗金！",
       "alltokens_si": "AllTokens SI 秉持「穩定為基，真實為本」，是專為企業打造的 AI Token 中轉與團隊協作平台：成員、金鑰、用量與餘額統一納入企業控制台，以清晰的權限與額度設定，讓團隊協作有據可查、安心可控。",
       "openmodel": "OpenModel 為 Codex 和 Claude Code 提供客戶端專屬折扣，所支援的模型透過 Codex 呼叫最高優惠 90%、透過 Claude Code 呼叫最高優惠 60%。CC Switch 使用者透過此連結註冊並使用優惠碼「cc-switch」，即可享受首次儲值九折優惠！",
-      "buytoken": "BuyToken 提供 Claude Code、Codex、DeepSeek 等各類中轉服務，支援企業級並發、可極速開票，專注做穩定長久站。CC Switch 使用者透過此連結註冊可得 3 元體驗額度，首充享 9 折！"
+      "buytoken": "BuyToken 提供 Claude Code、Codex、DeepSeek 等各類中轉服務，支援企業級並發、可極速開票，專注做穩定長久站。CC Switch 使用者透過此連結註冊可得 3 元體驗額度，首充享 9 折！",
+      "ospreyai": "OpenAI"
     },
     "presets": {
       "ucloud": "優雲智算",

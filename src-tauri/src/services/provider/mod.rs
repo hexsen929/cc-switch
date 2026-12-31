@@ -147,6 +147,7 @@ pub fn reapply_current_codex_session_routing(state: &AppState) -> Result<bool, A
 /// 关掉时把 `auth.json` 里的官方登录暂存走、`requires_openai_auth` 改写成 false，和重新切换
 /// 一次一样，不必先切回官方卡再切回来（#9367）。开关只管直连切到第三方：代理模式、当前是
 /// 官方卡或没有当前供应商时为 no-op。
+#[cfg(test)]
 pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
     if !crate::scope::app_enabled(&AppType::Codex) {
         return Ok(false);

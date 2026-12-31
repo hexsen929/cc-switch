@@ -83,7 +83,6 @@ struct PreparedManagedAccount {
     provider: Provider,
     auth_provider: &'static str,
     account_id: String,
-    token: String,
 }
 
 fn provider_with_managed_account(
@@ -1193,7 +1192,7 @@ impl RequestForwarder {
         };
         // Resolve credentials before model/endpoint discovery. A rejected refresh must
         // advance the account loop even if no inference request could be sent yet.
-        let token = match auth.strategy {
+        let _preflight_token = match auth.strategy {
             AuthStrategy::GitHubCopilot => {
                 let state = app_handle.state::<CopilotAuthState>();
                 let manager = state.0.read().await;
@@ -1240,7 +1239,6 @@ impl RequestForwarder {
             provider: provider_with_managed_account(provider, auth_provider, &account_id),
             auth_provider,
             account_id,
-            token,
         }))
     }
 

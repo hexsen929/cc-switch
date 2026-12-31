@@ -2036,7 +2036,8 @@
       "alltokens": "AllTokens setzt auf Stabilität und Ehrlichkeit und will jeden KI-Aufruf stabil, echt und vertrauenswürdig machen: zuverlässiger Service, transparente Abrechnung und eine Plattform für GPT, Claude, Gemini, Grok, DeepSeek, GLM, Kimi und weitere führende Modelle, mit nutzungsbasierter Abrechnung und Ausgabenlimits. Bei der Registrierung gibt es 1 $ Testguthaben gratis!",
       "alltokens_si": "AllTokens SI setzt auf Stabilität und Ehrlichkeit: eine Token-Relay- und Team-Kollaborationsplattform für Unternehmen. Mitglieder, Schlüssel, Nutzung und Guthaben liegen in einer einzigen Firmenkonsole, und klare Berechtigungen und Ausgabenlimits halten die Teamnutzung nachvollziehbar und unter Kontrolle.",
       "openmodel": "OpenModel bietet clientspezifische Rabatte von bis zu 90 % für Codex und 60 % für Claude Code auf unterstützte Modelle. CC-Switch-Nutzer, die sich über diesen Link registrieren und den Promo-Code „cc-switch“ verwenden, erhalten 10 % Rabatt auf ihre erste Aufladung!",
-      "buytoken": "BuyToken bietet Relay-Zugang für Claude Code, Codex, DeepSeek und mehr, mit Nebenläufigkeit auf Unternehmensniveau und schneller Rechnungsstellung – gebaut als stabiler Dauerdienst. CC-Switch-Nutzer, die sich über diesen Link registrieren, erhalten ¥3 Testguthaben und 10 % Rabatt auf ihre erste Aufladung!"
+      "buytoken": "BuyToken bietet Relay-Zugang für Claude Code, Codex, DeepSeek und mehr, mit Nebenläufigkeit auf Unternehmensniveau und schneller Rechnungsstellung – gebaut als stabiler Dauerdienst. CC-Switch-Nutzer, die sich über diesen Link registrieren, erhalten ¥3 Testguthaben und 10 % Rabatt auf ihre erste Aufladung!",
+      "ospreyai": "OpenAI"
     },
     "presets": {
       "ucloud": "Compshare",

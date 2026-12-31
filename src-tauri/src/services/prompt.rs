@@ -899,6 +899,7 @@ fn upsert_atomic_prompt(
     })
 }
 
+#[cfg(test)]
 fn upsert_mcode_prompt(
     state: &AppState,
     id: &str,
@@ -908,6 +909,7 @@ fn upsert_mcode_prompt(
     upsert_atomic_prompt(state, &AppType::Mcode, id, prompt, target_path)
 }
 
+#[cfg(test)]
 fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result<(), AppError> {
     enable_atomic_prompt(state, &AppType::Mcode, id, target_path)
 }
