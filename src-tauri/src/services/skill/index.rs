@@ -77,7 +77,9 @@ impl SkillService {
     }
 
     fn index_clients() -> impl Iterator<Item = AppType> {
-        AppType::all().filter(Self::supports_index)
+        crate::scope::Feature::Skills
+            .apps()
+            .filter(Self::supports_index)
     }
 
     fn index_file_dir(state: &IndexReceipt) -> Option<&Path> {

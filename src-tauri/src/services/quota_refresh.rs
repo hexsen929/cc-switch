@@ -63,7 +63,8 @@ async fn run_once(app: &tauri::AppHandle) {
     };
 
     // 1) 门控：收集「启用 smart/pace」的代理应用。无一启用 → 零网络，直接返回。
-    let quota_apps: Vec<AppType> = AppType::all()
+    let quota_apps: Vec<AppType> = crate::scope::Feature::Routing
+        .apps()
         .filter(|app_type| app_type.supports_local_proxy())
         .filter(|app_type| {
             matches!(
