@@ -8,9 +8,35 @@ use axum::{routing::post, Json, Router};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-#[tokio::test]
+#[test]
 #[serial_test::serial]
-async fn responses_routes_real_turns_and_does_not_reclassify_tools() {
+fn responses_routes_real_turns_and_does_not_reclassify_tools() {
+    run_on_large_stack(
+        "smart-intent-codex-responses",
+        responses_routes_real_turns_and_does_not_reclassify_tools_inner(),
+    );
+}
+
+fn run_on_large_stack<T>(name: &'static str, future: T)
+where
+    T: std::future::Future<Output = ()> + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(future)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn responses_routes_real_turns_and_does_not_reclassify_tools_inner() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let observed = Arc::new(Mutex::new(Vec::new()));
     let seen = observed.clone();
